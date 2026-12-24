@@ -118,52 +118,48 @@ const apiRoutes = new Hono()
       })),
     });
   })
-  .post(
-    "/projects/:projectId/materials",
-    zValidator("json", createMaterialBodySchema),
-    (c) => {
-      const projectId = c.req.param("projectId");
-      const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
-      if (!project) {
-        return c.json({ error: "项目不存在" }, 404);
-      }
+  .post("/projects/:projectId/materials", zValidator("json", createMaterialBodySchema), (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
 
-      const body = c.req.valid("json");
-      const existingCount = db
-        .select()
-        .from(sourceMaterials)
-        .where(eq(sourceMaterials.projectId, projectId))
-        .all().length;
+    const body = c.req.valid("json");
+    const existingCount = db
+      .select()
+      .from(sourceMaterials)
+      .where(eq(sourceMaterials.projectId, projectId))
+      .all().length;
 
-      const now = Date.now();
-      const materialId = `mat-user-${crypto.randomUUID().slice(0, 8)}`;
-      const recordedAt =
-        body.recordedAt ??
-        new Date(now).toLocaleString("zh-CN", {
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          hour12: false,
-        });
+    const now = Date.now();
+    const materialId = `mat-user-${crypto.randomUUID().slice(0, 8)}`;
+    const recordedAt =
+      body.recordedAt ??
+      new Date(now).toLocaleString("zh-CN", {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      });
 
-      const created = {
-        id: materialId,
-        projectId,
-        type: body.type,
-        title: body.title,
-        sourceAuthor: body.sourceAuthor,
-        recordedAt,
-        content: body.content,
-        isUserAdded: true,
-        sortOrder: existingCount + 1,
-        updatedAt: now,
-      };
+    const created = {
+      id: materialId,
+      projectId,
+      type: body.type,
+      title: body.title,
+      sourceAuthor: body.sourceAuthor,
+      recordedAt,
+      content: body.content,
+      isUserAdded: true,
+      sortOrder: existingCount + 1,
+      updatedAt: now,
+    };
 
-      db.insert(sourceMaterials).values(created).run();
-      return c.json({ material: created }, 201);
-    },
-  )
+    db.insert(sourceMaterials).values(created).run();
+    return c.json({ material: created }, 201);
+  })
   .put(
     "/projects/:projectId/materials/:materialId",
     zValidator("json", updateMaterialBodySchema),
@@ -256,138 +252,134 @@ const apiRoutes = new Hono()
       return c.json({ ok: true, actions: updatedActions });
     },
   )
-  .post(
-    "/projects/:projectId/agent/run",
-    zValidator("json", runAgentBodySchema),
-    (c) => {
-      const projectId = c.req.param("projectId");
-      const body = c.req.valid("json");
+  .post("/projects/:projectId/agent/run", zValidator("json", runAgentBodySchema), (c) => {
+    const projectId = c.req.param("projectId");
+    const body = c.req.valid("json");
 
-      const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
-      if (!project) {
-        return c.json({ error: "项目不存在" }, 404);
-      }
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
 
-      const materials = db
-        .select()
-        .from(sourceMaterials)
-        .where(eq(sourceMaterials.projectId, projectId))
-        .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
-        .all();
+    const materials = db
+      .select()
+      .from(sourceMaterials)
+      .where(eq(sourceMaterials.projectId, projectId))
+      .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
+      .all();
 
-      const previousRun = db
-        .select()
-        .from(agentRuns)
-        .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
-        .orderBy(desc(agentRuns.createdAt))
-        .limit(1)
-        .get();
+    const previousRun = db
+      .select()
+      .from(agentRuns)
+      .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
+      .orderBy(desc(agentRuns.createdAt))
+      .limit(1)
+      .get();
 
-      return streamSSE(c, async (stream) => {
-        const abortController = new AbortController();
-        stream.onAbort(() => {
-          abortController.abort();
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      stream.onAbort(() => {
+        abortController.abort();
+      });
+
+      const sendEvent = async (event: AgentTraceEvent) => {
+        await stream.writeSSE({
+          event: event.type,
+          data: JSON.stringify(event),
+        });
+      };
+
+      const runId = `run-${crypto.randomUUID().slice(0, 10)}`;
+      const triggerReason = body.triggerReason ?? "用户手动触发重新整理知识卡片仓库";
+
+      try {
+        const result = await runKnowledgeVaultAgent({
+          project,
+          materials,
+          triggerReason,
+          llmOverride: body.llmOverride,
+          signal: abortController.signal,
+          onTrace: (ev) => {
+            void sendEvent(ev);
+          },
         });
 
-        const sendEvent = async (event: AgentTraceEvent) => {
-          await stream.writeSSE({
-            event: event.type,
-            data: JSON.stringify(event),
-          });
-        };
+        const { diffSummary, changeMap } = computeVaultDiff(
+          previousRun?.vaultSnapshot,
+          result.vault,
+        );
 
-        const runId = `run-${crypto.randomUUID().slice(0, 10)}`;
-        const triggerReason = body.triggerReason ?? "用户手动触发重新整理知识卡片仓库";
-
-        try {
-          const result = await runKnowledgeVaultAgent({
-            project,
-            materials,
-            triggerReason,
-            llmOverride: body.llmOverride,
-            signal: abortController.signal,
-            onTrace: (ev) => {
-              void sendEvent(ev);
-            },
-          });
-
-          const { diffSummary, changeMap } = computeVaultDiff(
-            previousRun?.vaultSnapshot,
-            result.vault,
-          );
-
-          const now = Date.now();
-          db.insert(agentRuns)
-            .values({
-              id: runId,
-              projectId,
-              status: "completed",
-              triggerReason,
-              modelName: result.modelName,
-              traceEvents: result.traceEvents,
-              diffSummary,
-              vaultSnapshot: result.vault,
-              policyViolationsIntercepted: result.policyViolationsIntercepted,
-              durationMs: result.durationMs,
-              createdAt: now,
-            })
-            .run();
-
-          persistVaultCards({
+        const now = Date.now();
+        db.insert(agentRuns)
+          .values({
+            id: runId,
             projectId,
-            runId,
-            vault: result.vault,
-            changeMap,
-          });
-
-          db.update(projects)
-            .set({
-              currentStage: result.vault.truthReconciliation.projectStage,
-              updatedAt: now,
-            })
-            .where(eq(projects.id, projectId))
-            .run();
-
-          await sendEvent({
-            type: "complete",
-            runId,
-            durationMs: result.durationMs,
+            status: "completed",
+            triggerReason,
+            modelName: result.modelName,
+            traceEvents: result.traceEvents,
             diffSummary,
-            timestamp: Date.now(),
-          });
-        } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          db.insert(agentRuns)
-            .values({
-              id: runId,
-              projectId,
-              status: "failed",
-              triggerReason,
-              modelName: resolveLlmSettings(body.llmOverride).model,
-              traceEvents: [
-                {
-                  type: "error",
-                  message,
-                  timestamp: Date.now(),
-                },
-              ],
-              diffSummary: [],
-              vaultSnapshot: null,
-              policyViolationsIntercepted: 0,
-              durationMs: 0,
-              createdAt: Date.now(),
-            })
-            .run();
+            vaultSnapshot: result.vault,
+            policyViolationsIntercepted: result.policyViolationsIntercepted,
+            durationMs: result.durationMs,
+            createdAt: now,
+          })
+          .run();
 
-          await sendEvent({
-            type: "error",
-            message,
-            timestamp: Date.now(),
-          });
-        }
-      });
-    },
-  )
+        persistVaultCards({
+          projectId,
+          runId,
+          vault: result.vault,
+          changeMap,
+        });
+
+        db.update(projects)
+          .set({
+            currentStage: result.vault.truthReconciliation.projectStage,
+            updatedAt: now,
+          })
+          .where(eq(projects.id, projectId))
+          .run();
+
+        await sendEvent({
+          type: "complete",
+          runId,
+          durationMs: result.durationMs,
+          diffSummary,
+          timestamp: Date.now(),
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        db.insert(agentRuns)
+          .values({
+            id: runId,
+            projectId,
+            status: "failed",
+            triggerReason,
+            modelName: resolveLlmSettings(body.llmOverride).model,
+            traceEvents: [
+              {
+                type: "error",
+                message,
+                timestamp: Date.now(),
+              },
+            ],
+            diffSummary: [],
+            vaultSnapshot: null,
+            policyViolationsIntercepted: 0,
+            durationMs: 0,
+            createdAt: Date.now(),
+          })
+          .run();
+
+        await sendEvent({
+          type: "error",
+          message,
+          timestamp: Date.now(),
+        });
+      }
+    });
+  })
   .post("/projects/:projectId/ask", zValidator("json", askBodySchema), async (c) => {
     const projectId = c.req.param("projectId");
     const body = c.req.valid("json");

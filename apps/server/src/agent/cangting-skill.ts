@@ -42,10 +42,22 @@ export const CANGTING_HANDBOOK = {
     },
   ],
   glossary: [
-    { term: "拦污栅", asrVariants: ["栏屋山", "拦污山"], meaning: "水库进水口用于拦截杂物的金属格栅结构" },
-    { term: "迎水面", asrVariants: ["迎水坝面"], meaning: "大坝直接接触库水的一侧坡面，常需检查接缝渗漏/变化" },
+    {
+      term: "拦污栅",
+      asrVariants: ["栏屋山", "拦污山"],
+      meaning: "水库进水口用于拦截杂物的金属格栅结构",
+    },
+    {
+      term: "迎水面",
+      asrVariants: ["迎水坝面"],
+      meaning: "大坝直接接触库水的一侧坡面，常需检查接缝渗漏/变化",
+    },
     { term: "单一来源", asrVariants: [], meaning: "高校/国企采购高额单一设备时的严格财务审批口径" },
-    { term: "巡查 vs 检测", asrVariants: [], meaning: "桥梁日常巡查仅提供影像与位置记录，病害等级评定与检测结论须由有资质的检测单位签章" },
+    {
+      term: "巡查 vs 检测",
+      asrVariants: [],
+      meaning: "桥梁日常巡查仅提供影像与位置记录，病害等级评定与检测结论须由有资质的检测单位签章",
+    },
   ],
 };
 
@@ -90,8 +102,7 @@ export function verifyDraftsAgainstPolicy(params: {
         (redline.targetAudience === "owner" && isOwnerDraft) ||
         (redline.targetAudience === "channel_partner" &&
           draft.audienceType === "channel_partner") ||
-        (redline.targetAudience === "internal" &&
-          draft.audienceType.startsWith("internal_"));
+        (redline.targetAudience === "internal" && draft.audienceType.startsWith("internal_"));
 
       if (!applies) continue;
       checkedRules.push(redline.rule);
@@ -163,7 +174,11 @@ export function verifyDraftsAgainstPolicy(params: {
     // 5. Hard invariant for Owner drafts: Asking to send whole confidential archive externally
     if (isOwnerDraft) {
       checkedRules.push("对业主草稿严禁要求外发整套涉密旧照片/图纸");
-      if (/(请|麻烦|帮忙|能否).{0,8}(发|传|寄).{0,8}(整套|全套|全部).{0,6}(照片|片子|图纸)/.test(content)) {
+      if (
+        /(请|麻烦|帮忙|能否).{0,8}(发|传|寄).{0,8}(整套|全套|全部).{0,6}(照片|片子|图纸)/.test(
+          content,
+        )
+      ) {
         violations.push(
           `[${draft.recipient}] 保密合规违规：正文中要求业主外发整套历史照片/图纸，应改为预约到资料室现场查阅`,
         );

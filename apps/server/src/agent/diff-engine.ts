@@ -108,7 +108,7 @@ export function computeVaultDiff(
       cardTitle: "项目真相与冲突对账卡",
       changeType: changed ? "updated" : "unchanged",
       summary: changed
-        ? details[0] ?? "项目真相摘要与对账判断已根据新输入刷新"
+        ? (details[0] ?? "项目真相摘要与对账判断已根据新输入刷新")
         : "项目真相与冲突项无变化",
       details,
     });
@@ -136,7 +136,7 @@ export function computeVaultDiff(
       cardTitle: "人物立场与口径红线卡",
       changeType: changed ? "updated" : "unchanged",
       summary: changed
-        ? details[0] ?? "人物关注点或口径红线约束已刷新"
+        ? (details[0] ?? "人物关注点或口径红线约束已刷新")
         : "人物关系与口径红线无变化",
       details,
     });
@@ -168,7 +168,7 @@ export function computeVaultDiff(
       changeType: !changed ? "unchanged" : hasResolvedParam ? "resolved" : "updated",
       summary: !changed
         ? "技术边界与缺失参数无变化"
-        : details[0] ?? "技术转译或能力边界结论已更新",
+        : (details[0] ?? "技术转译或能力边界结论已更新"),
       details,
     });
   }
@@ -188,7 +188,7 @@ export function computeVaultDiff(
       cardType: "action_roadmap",
       cardTitle: "分阶段推进路线卡",
       changeType: changed ? "updated" : "unchanged",
-      summary: changed ? details[0] ?? "推进路线优先级或时间节点已刷新" : "推进路线无变化",
+      summary: changed ? (details[0] ?? "推进路线优先级或时间节点已刷新") : "推进路线无变化",
       details,
     });
   }
@@ -213,7 +213,7 @@ export function computeVaultDiff(
       cardType: "isolated_drafts",
       cardTitle: "分口径沟通与交付草稿卡",
       changeType: changed ? "updated" : "unchanged",
-      summary: changed ? details[0] ?? "分口径草稿已随新输入更新" : "分口径草稿内容无变化",
+      summary: changed ? (details[0] ?? "分口径草稿已随新输入更新") : "分口径草稿内容无变化",
       details,
     });
   }

@@ -150,10 +150,14 @@ export function createSalesDomainTools(params: {
         const errors = [
           ...(truthParsed.success
             ? []
-            : truthParsed.error.issues.map((i) => `truthReconciliation.${i.path.join(".")}: ${i.message}`)),
+            : truthParsed.error.issues.map(
+                (i) => `truthReconciliation.${i.path.join(".")}: ${i.message}`,
+              )),
           ...(stParsed.success
             ? []
-            : stParsed.error.issues.map((i) => `stakeholderProtocol.${i.path.join(".")}: ${i.message}`)),
+            : stParsed.error.issues.map(
+                (i) => `stakeholderProtocol.${i.path.join(".")}: ${i.message}`,
+              )),
         ];
         onTrace({
           type: "tool_result",
@@ -190,8 +194,7 @@ export function createSalesDomainTools(params: {
 
   const commitTechAndRoadmapTool = defineTool({
     name: "commit_tech_and_roadmap",
-    description:
-      "提交【卡片3：技术转译与能力边界卡】和【卡片4：分阶段推进路线卡】到知识卡片仓库。",
+    description: "提交【卡片3：技术转译与能力边界卡】和【卡片4：分阶段推进路线卡】到知识卡片仓库。",
     parameters: {
       techBoundary: {
         type: "json",
@@ -229,7 +232,9 @@ export function createSalesDomainTools(params: {
             : techParsed.error.issues.map((i) => `techBoundary.${i.path.join(".")}: ${i.message}`)),
           ...(roadParsed.success
             ? []
-            : roadParsed.error.issues.map((i) => `actionRoadmap.${i.path.join(".")}: ${i.message}`)),
+            : roadParsed.error.issues.map(
+                (i) => `actionRoadmap.${i.path.join(".")}: ${i.message}`,
+              )),
         ];
         onTrace({
           type: "tool_result",
@@ -355,7 +360,8 @@ export function createSalesDomainTools(params: {
           recipient: r.recipient,
           passed: r.passed,
           violations: r.violations,
-          autoRevised: state.draftRevisionAttempts > 1 && r.passed && state.lastViolations.length > 0,
+          autoRevised:
+            state.draftRevisionAttempts > 1 && r.passed && state.lastViolations.length > 0,
           timestamp: Date.now(),
         });
       }

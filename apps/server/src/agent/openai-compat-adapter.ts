@@ -37,10 +37,7 @@ function joinText(blocks: readonly ContentBlock[]): string {
     .join("\n");
 }
 
-function mapMessagesToOpenAI(
-  messages: RequestMessage[],
-  topSystem?: string,
-): OpenAIMessage[] {
+function mapMessagesToOpenAI(messages: RequestMessage[], topSystem?: string): OpenAIMessage[] {
   const out: OpenAIMessage[] = [];
   if (topSystem?.trim()) {
     out.push({ role: "system", content: topSystem });

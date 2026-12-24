@@ -3,11 +3,10 @@ dist/
 build/
 .env
 .env.local
-data/*.db
-data/*.db-wal
-data/*.db-shm
-data/sessions/
-materials/*.docx
-materials/sceneB_sheet.json
+*.db
+*.db-wal
+*.db-shm
+**/data/sessions/
+materials/
 .DS_Store
 *.log

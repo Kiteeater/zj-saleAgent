@@ -56,7 +56,10 @@ const SYSTEM_PERSONA = `你是「沧汀水下科技」的高级 AI 销售项目�
 - 每一条冲突、人物、红线、技术判断、行动项都必须附带真实存在的 \`materialId\` 和原文逐字引用（\`quote\`），严禁编造原文未出现的数字或承诺。
 - 如果用户的最新补充消息改变了事实（例如客户提供了水深、变更了预算、或取消了某限制），你必须同步更新所有受影响的卡片与草稿。`;
 
-async function bootHarnessContext(llmSettings: RuntimeLlmSettings, persona: string): Promise<Context> {
+async function bootHarnessContext(
+  llmSettings: RuntimeLlmSettings,
+  persona: string,
+): Promise<Context> {
   const ctx = new Context();
   ctx.plugin(LlmRuntime);
   ctx.plugin(SessionDataService, []);
@@ -333,7 +336,9 @@ ${params.materials.map((m) => `### ${m.title}（${m.recordedAt}）\n${m.content}
     messages: [
       {
         role: "user",
-        content: [{ type: "text", text: `${contextText}\n\n【销售林可的追问】\n${params.question}` }],
+        content: [
+          { type: "text", text: `${contextText}\n\n【销售林可的追问】\n${params.question}` },
+        ],
       },
     ],
     temperature: 0.25,

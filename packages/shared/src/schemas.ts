@@ -92,7 +92,12 @@ export const TechBoundaryPayloadSchema = z.object({
       id: z.string(),
       customerPhrase: z.string(),
       plainTranslation: z.string(),
-      boundaryStatus: z.enum(["standard_s2", "engineering_schedule", "rd_evaluation", "out_of_scope"]),
+      boundaryStatus: z.enum([
+        "standard_s2",
+        "engineering_schedule",
+        "rd_evaluation",
+        "out_of_scope",
+      ]),
       ownerDept: z.string(),
       explanation: z.string(),
       evidence: z.array(EvidenceQuoteSchema),
