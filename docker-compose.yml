@@ -1,0 +1,18 @@
+services:
+  cangting-sales-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-3001}:3001"
+    env_file:
+      - .env
+    environment:
+      - PORT=3001
+      - DATABASE_URL=/app/data/cangting.db
+    volumes:
+      - cangting_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  cangting_data:

@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+**/dist
+.git
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+data
+apps/server/data
+materials
+*.log
+.DS_Store
+eval-report.md

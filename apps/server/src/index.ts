@@ -32,8 +32,10 @@ if (fs.existsSync(webDistDir)) {
 }
 
 const port = Number(process.env.PORT ?? 3001);
-console.log(`[cangting-agent] Server listening on http://localhost:${port}`);
+const hostname = process.env.HOST ?? "0.0.0.0";
+console.log(`[cangting-agent] Server listening on http://${hostname}:${port}`);
 serve({
   fetch: app.fetch,
+  hostname,
   port,
 });

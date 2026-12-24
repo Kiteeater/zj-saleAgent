@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: cangting-sales-agent
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "3001"
+      - key: DATABASE_URL
+        value: /tmp/cangting.db
+      - key: LLM_BASE_URL
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
