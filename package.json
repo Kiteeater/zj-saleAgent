@@ -1,0 +1,31 @@
+{
+  "name": "zhujian-sale-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.30.0",
+  "scripts": {
+    "dev": "pnpm --parallel -r dev",
+    "dev:server": "pnpm --filter @cangting/server dev",
+    "dev:web": "pnpm --filter @cangting/web dev",
+    "build": "pnpm --filter @cangting/shared build && pnpm --filter @cangting/web build && pnpm --filter @cangting/server build",
+    "start": "pnpm --filter @cangting/server start",
+    "db:gen": "pnpm --filter @cangting/server db:gen",
+    "db:push": "pnpm --filter @cangting/server db:push",
+    "db:seed": "pnpm --filter @cangting/server db:seed",
+    "eval": "pnpm --filter @cangting/server eval",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "typescript": "^5.8.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  }
+}
