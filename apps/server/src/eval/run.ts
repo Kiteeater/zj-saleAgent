@@ -14,6 +14,7 @@ import {
   evaluateSceneCBaselineVault,
   runDeterministicVerifierUnitTests,
 } from "./cases.js";
+import { runStepAVaultSuite } from "./step-a-vault.js";
 
 function toProjectRow(): ProjectRow {
   return {
@@ -80,6 +81,12 @@ async function runDeterministicSuite(): Promise<boolean> {
   );
   printScorecard(goldenScore);
   if (goldenScore.scorePercent < 100) {
+    allPassed = false;
+  }
+
+  // D. Step A Obsidian Vault, File Parser, People Graph & Patch API suite
+  const stepAOk = await runStepAVaultSuite();
+  if (!stepAOk) {
     allPassed = false;
   }
 

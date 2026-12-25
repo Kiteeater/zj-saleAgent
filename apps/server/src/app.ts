@@ -2,6 +2,9 @@ import crypto from "node:crypto";
 import {
   type ActionRoadmapPayload,
   type AgentTraceEvent,
+  type ChatStreamEvent,
+  type ParsedFileResult,
+  PersonRoleTypeSchema,
   SourceMaterialTypeSchema,
 } from "@cangting/shared";
 import { zValidator } from "@hono/zod-validator";
@@ -10,15 +13,43 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import { verifyDraftsAgainstPolicy } from "./agent/cangting-skill.js";
 import { computeVaultDiff } from "./agent/diff-engine.js";
 import {
   askVaultAdvisor,
   resolveLlmSettings,
   runKnowledgeVaultAgent,
 } from "./agent/harness-runner.js";
+import { runVaultChatTurn } from "./agent/vault-chat-runner.js";
 import { db } from "./db/index.js";
-import { agentRuns, knowledgeCards, projects, sourceMaterials } from "./db/schema.js";
+import {
+  type MaterialRow,
+  agentRuns,
+  chatMessages,
+  knowledgeCards,
+  projects,
+  sourceMaterials,
+} from "./db/schema.js";
 import { persistVaultCards, seedSceneC } from "./db/seed.js";
+import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
+import {
+  type StructuredVaultPatch,
+  applyVaultPatch,
+  buildDeterministicFactsWithAnchors,
+  flagPeopleUnreadFromMaterials,
+  getLatestCompletedVault,
+  getPeopleGraph,
+  getPersonDetail,
+  getVaultNote,
+  getVaultTree,
+  markAllPeopleRead,
+  markPersonRead,
+  searchVault,
+  syncObsidianVaultFromRun,
+} from "./vault/vault-manager.js";
+
+// Idempotent initialization so direct app.request() calls always see tables & Scene C seed
+seedSceneC(false);
 
 const createMaterialBodySchema = z.object({
   type: SourceMaterialTypeSchema,
@@ -56,6 +87,47 @@ const askBodySchema = z.object({
 const toggleActionBodySchema = z.object({
   completed: z.boolean(),
 });
+
+const patchVaultNoteBodySchema = z.object({
+  projectId: z.string().min(1).default("scene-c-yanhu"),
+  path: z.string().min(1),
+  operation: z.enum(["replace_text", "append_section", "overwrite_full"]).optional(),
+  oldText: z.string().optional(),
+  newText: z.string().optional(),
+  heading: z.string().optional(),
+  structuredPatch: z.record(z.unknown()).optional(),
+  reason: z.string().min(1).max(300).default("用户手动编辑 Vault 笔记"),
+});
+
+const checkRedlinesBodySchema = z.object({
+  projectId: z.string().min(1).default("scene-c-yanhu"),
+  audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
+  recipient: z.string().min(1),
+  title: z.string().default("沟通草稿"),
+  content: z.string(),
+});
+
+const markAllReadBodySchema = z
+  .object({
+    projectId: z.string().optional(),
+  })
+  .optional();
+
+function collectUploadedFiles(body: Record<string, unknown>): File[] {
+  const files: File[] = [];
+  for (const val of Object.values(body)) {
+    if (val instanceof File) {
+      files.push(val);
+    } else if (Array.isArray(val)) {
+      for (const item of val) {
+        if (item instanceof File) {
+          files.push(item);
+        }
+      }
+    }
+  }
+  return files;
+}
 
 const apiRoutes = new Hono()
   .use("*", cors())
@@ -333,6 +405,15 @@ const apiRoutes = new Hono()
           changeMap,
         });
 
+        syncObsidianVaultFromRun({
+          project,
+          materials,
+          vault: result.vault,
+          previousVault: previousRun?.vaultSnapshot ?? null,
+          source: "agent_ingest",
+          resetVault: false,
+        });
+
         db.update(projects)
           .set({
             currentStage: result.vault.truthReconciliation.projectStage,
@@ -417,6 +498,379 @@ const apiRoutes = new Hono()
       const message = err instanceof Error ? err.message : String(err);
       return c.json({ error: message }, 400);
     }
+  })
+  // ========================================================================
+  // Step A: Obsidian People Graph, Vault Explorer, File Import & Chat SSE
+  // ========================================================================
+  .get("/people/graph", (c) => {
+    const projectId = c.req.query("projectId") || undefined;
+    const rawRole = c.req.query("roleType");
+    const roleParsed = rawRole ? PersonRoleTypeSchema.safeParse(rawRole) : null;
+    const roleType = roleParsed?.success ? roleParsed.data : undefined;
+    const onlyUnread = c.req.query("onlyUnread") === "true" || c.req.query("onlyUnread") === "1";
+    const onlyAlert = c.req.query("onlyAlert") === "true" || c.req.query("onlyAlert") === "1";
+    const q = c.req.query("q") || undefined;
+
+    const graph = getPeopleGraph({ projectId, roleType, onlyUnread, onlyAlert, q });
+    return c.json(graph);
+  })
+  .post("/people/mark-all-read", async (c) => {
+    let projectId: string | undefined;
+    try {
+      const raw = await c.req.json();
+      const parsed = markAllReadBodySchema.safeParse(raw);
+      if (parsed.success) {
+        projectId = parsed.data?.projectId;
+      }
+    } catch {
+      // Allow empty POST body
+    }
+    const result = markAllPeopleRead(projectId);
+    return c.json({ ok: true, ...result });
+  })
+  .get("/people/:personId", (c) => {
+    const personId = c.req.param("personId");
+    const detail = getPersonDetail(personId);
+    if (!detail) {
+      return c.json({ error: "人物不存在" }, 404);
+    }
+    return c.json(detail);
+  })
+  .post("/people/:personId/mark-read", (c) => {
+    const personId = c.req.param("personId");
+    const updated = markPersonRead(personId);
+    if (!updated) {
+      return c.json({ error: "人物不存在" }, 404);
+    }
+    return c.json({ ok: true, person: updated });
+  })
+  .get("/vault/tree", (c) => {
+    const projectId = c.req.query("projectId") || undefined;
+    const notes = getVaultTree(projectId);
+    return c.json({ notes });
+  })
+  .get("/vault/note", (c) => {
+    const notePath = c.req.query("path");
+    if (!notePath) {
+      return c.json({ error: "缺少 path 查询参数" }, 400);
+    }
+    try {
+      const note = getVaultNote(notePath);
+      if (!note) {
+        return c.json({ error: "笔记不存在" }, 404);
+      }
+      return c.json({ note });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  })
+  .patch("/vault/note", zValidator("json", patchVaultNoteBodySchema), (c) => {
+    const body = c.req.valid("json");
+    const result = applyVaultPatch({
+      projectId: body.projectId,
+      notePath: body.path,
+      operation: body.operation,
+      oldText: body.oldText,
+      newText: body.newText,
+      heading: body.heading,
+      structuredPatch: body.structuredPatch as StructuredVaultPatch | undefined,
+      source: "user_edit",
+      reason: body.reason,
+    });
+    if (result.policyBlocked) {
+      return c.json(result, 422);
+    }
+    if (!result.ok) {
+      return c.json(result, 400);
+    }
+    return c.json(result);
+  })
+  .post("/vault/check-redlines", zValidator("json", checkRedlinesBodySchema), (c) => {
+    const body = c.req.valid("json");
+    const vault = getLatestCompletedVault(body.projectId);
+    const audit = verifyDraftsAgainstPolicy({
+      drafts: [
+        {
+          id: "live-check",
+          audienceType: body.audienceType,
+          recipient: body.recipient,
+          channel: "wechat",
+          title: body.title,
+          purpose: "实时红线检测",
+          content: body.content,
+          policyCheck: { passed: true, checkedRules: [], violationsFound: [], autoRevised: false },
+        },
+      ],
+      stakeholderProtocol: vault?.stakeholderProtocol,
+      truthReconciliation: vault?.truthReconciliation,
+    });
+    const first = audit.draftResults[0];
+    return c.json({
+      passed: audit.passed,
+      checkedRules: first?.checkedRules ?? [],
+      violations: audit.allViolations,
+    });
+  })
+  .get("/vault/search", (c) => {
+    const q = c.req.query("q") ?? "";
+    const projectId = c.req.query("projectId") || undefined;
+    const rawCat = c.req.query("category");
+    const category =
+      rawCat === "notes" || rawCat === "materials" || rawCat === "people" ? rawCat : "all";
+    const hits = searchVault({ query: q, projectId, category });
+    return c.json({ query: q, hits });
+  })
+  .get("/projects/:projectId/vault-overview", (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+    const notes = getVaultTree(projectId);
+    const people = getPeopleGraph({ projectId }).people;
+    const materials = db
+      .select()
+      .from(sourceMaterials)
+      .where(eq(sourceMaterials.projectId, projectId))
+      .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
+      .all();
+    const runs = db
+      .select()
+      .from(agentRuns)
+      .where(eq(agentRuns.projectId, projectId))
+      .orderBy(desc(agentRuns.createdAt))
+      .limit(20)
+      .all();
+    const latestVault = getLatestCompletedVault(projectId);
+    const deterministicFacts = latestVault
+      ? buildDeterministicFactsWithAnchors(latestVault, materials)
+      : [];
+
+    return c.json({
+      project,
+      notes,
+      people,
+      snapshots: runs.map((r) => ({
+        id: r.id,
+        status: r.status,
+        triggerReason: r.triggerReason,
+        modelName: r.modelName,
+        diffSummary: r.diffSummary,
+        policyViolationsIntercepted: r.policyViolationsIntercepted,
+        durationMs: r.durationMs,
+        createdAt: r.createdAt,
+      })),
+      deterministicFacts,
+      materials,
+    });
+  })
+  .post("/projects/:projectId/files/parse", async (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+
+    try {
+      const contentType = c.req.header("content-type") ?? "";
+      const parsed: ParsedFileResult[] = [];
+
+      if (contentType.includes("multipart/form-data")) {
+        const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+        const files = collectUploadedFiles(formBody);
+        if (files.length === 0) {
+          return c.json({ error: "未检测到上传文件" }, 400);
+        }
+        for (const f of files) {
+          const buf = Buffer.from(await f.arrayBuffer());
+          parsed.push(await parseUploadedFileBuffer({ fileName: f.name, buffer: buf }));
+        }
+      } else {
+        const json = (await c.req.json()) as {
+          fileName?: string;
+          base64?: string;
+          rawText?: string;
+        };
+        if (json.base64 && json.fileName) {
+          const buf = Buffer.from(json.base64, "base64");
+          parsed.push(await parseUploadedFileBuffer({ fileName: json.fileName, buffer: buf }));
+        } else if (json.rawText) {
+          parsed.push(parseRawTextImport({ rawText: json.rawText, fileName: json.fileName }));
+        } else {
+          return c.json({ error: "请提供上传文件、base64 或 rawText" }, 400);
+        }
+      }
+
+      return c.json({ parsed });
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  })
+  .post("/projects/:projectId/materials/import", async (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+
+    try {
+      const contentType = c.req.header("content-type") ?? "";
+      const parsed: ParsedFileResult[] = [];
+
+      if (contentType.includes("multipart/form-data")) {
+        const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+        const files = collectUploadedFiles(formBody);
+        const rawText = typeof formBody.rawText === "string" ? formBody.rawText : "";
+        for (const f of files) {
+          const buf = Buffer.from(await f.arrayBuffer());
+          parsed.push(await parseUploadedFileBuffer({ fileName: f.name, buffer: buf }));
+        }
+        if (rawText.trim()) {
+          parsed.push(parseRawTextImport({ rawText }));
+        }
+      } else {
+        const json = (await c.req.json()) as {
+          fileName?: string;
+          base64?: string;
+          rawText?: string;
+          title?: string;
+          sourceAuthor?: string;
+        };
+        if (json.base64 && json.fileName) {
+          const buf = Buffer.from(json.base64, "base64");
+          parsed.push(await parseUploadedFileBuffer({ fileName: json.fileName, buffer: buf }));
+        } else if (json.rawText) {
+          parsed.push(
+            parseRawTextImport({
+              rawText: json.rawText,
+              fileName: json.fileName,
+              title: json.title,
+              sourceAuthor: json.sourceAuthor,
+            }),
+          );
+        }
+      }
+
+      if (parsed.length === 0) {
+        return c.json({ error: "未提供可导入的文件或文本" }, 400);
+      }
+
+      const existingCount = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, projectId))
+        .all().length;
+      const now = Date.now();
+      const created: MaterialRow[] = parsed.map((p, idx) => ({
+        id: `mat-imp-${crypto.randomUUID().slice(0, 8)}`,
+        projectId,
+        type: p.inferredType,
+        title: p.inferredTitle,
+        sourceAuthor: p.inferredAuthor,
+        recordedAt: p.inferredRecordedAt,
+        content: p.content,
+        isUserAdded: true,
+        sortOrder: existingCount + idx + 1,
+        updatedAt: now,
+      }));
+
+      for (const row of created) {
+        db.insert(sourceMaterials).values(row).run();
+      }
+      const affectedPeople = flagPeopleUnreadFromMaterials(projectId, created);
+
+      return c.json({ materials: created, parsed, affectedPeople }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  })
+  .get("/projects/:projectId/chat/messages", (c) => {
+    const projectId = c.req.param("projectId");
+    const messages = db
+      .select()
+      .from(chatMessages)
+      .where(eq(chatMessages.projectId, projectId))
+      .orderBy(asc(chatMessages.createdAt))
+      .all();
+    return c.json({ messages });
+  })
+  .post("/projects/:projectId/chat/stream", async (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+
+    const contentType = c.req.header("content-type") ?? "";
+    let message = "";
+    let mode: "auto" | "chat" | "ingest" = "auto";
+    let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
+    const uploads: Array<{ fileName: string; buffer: Buffer }> = [];
+
+    if (contentType.includes("multipart/form-data")) {
+      const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+      message = typeof formBody.message === "string" ? formBody.message : "";
+      const rawMode = typeof formBody.mode === "string" ? formBody.mode : "auto";
+      mode = rawMode === "chat" || rawMode === "ingest" ? rawMode : "auto";
+      if (typeof formBody.llmOverride === "string" && formBody.llmOverride.trim()) {
+        try {
+          llmOverride = JSON.parse(formBody.llmOverride) as typeof llmOverride;
+        } catch {
+          // ignore malformed override json
+        }
+      }
+      for (const f of collectUploadedFiles(formBody)) {
+        uploads.push({
+          fileName: f.name,
+          buffer: Buffer.from(await f.arrayBuffer()),
+        });
+      }
+    } else {
+      const json = (await c.req.json()) as {
+        message?: string;
+        mode?: "auto" | "chat" | "ingest";
+        llmOverride?: { apiKey?: string; baseURL?: string; model?: string };
+      };
+      message = json.message ?? "";
+      mode = json.mode ?? "auto";
+      llmOverride = json.llmOverride;
+    }
+
+    if (!message.trim() && uploads.length === 0) {
+      return c.json({ error: "消息内容和上传文件不能同时为空" }, 400);
+    }
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      stream.onAbort(() => {
+        abortController.abort();
+      });
+
+      const sendEvent = async (ev: ChatStreamEvent) => {
+        await stream.writeSSE({
+          event: ev.type,
+          data: JSON.stringify(ev),
+        });
+      };
+
+      try {
+        await runVaultChatTurn({
+          project,
+          message,
+          mode,
+          uploads,
+          llmOverride,
+          signal: abortController.signal,
+          onEvent: sendEvent,
+        });
+      } catch (err) {
+        await sendEvent({
+          type: "error",
+          message: err instanceof Error ? err.message : String(err),
+          timestamp: Date.now(),
+        });
+      }
+    });
   });
 
 export const app = new Hono().route("/api", apiRoutes);

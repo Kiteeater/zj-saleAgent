@@ -40,6 +40,8 @@
     "drizzle-orm": "^0.41.0",
     "drizzle-zod": "^0.7.1",
     "hono": "^4.7.6",
+    "mammoth": "^1.13.1",
+    "xlsx": "0.18.5",
     "zod": "^3.24.2"
   },
   "devDependencies": {

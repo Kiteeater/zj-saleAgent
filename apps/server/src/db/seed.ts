@@ -1,7 +1,18 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { KnowledgeCardType, KnowledgeVault } from "@cangting/shared";
-import { eq } from "drizzle-orm";
-import { db, ensureTables } from "./index.js";
-import { agentRuns, knowledgeCards, projects, sourceMaterials } from "./schema.js";
+import { and, asc, desc, eq } from "drizzle-orm";
+import { syncObsidianVaultFromRun } from "../vault/vault-manager.js";
+import { db, ensureTables, getVaultDir } from "./index.js";
+import {
+  agentRuns,
+  chatMessages,
+  knowledgeCards,
+  peopleProfiles,
+  projects,
+  sourceMaterials,
+  vaultNotes,
+} from "./schema.js";
 import { SCENE_C_INITIAL_VAULT, SCENE_C_MATERIALS, SCENE_C_PROJECT } from "./seed-data.js";
 
 const CARD_META: Array<{
@@ -66,10 +77,87 @@ export function persistVaultCards(params: {
   }
 }
 
+function seedWelcomeChatMessage(
+  projectId: string,
+  updatedNotes: Array<{
+    notePath: string;
+    action: "created" | "updated" | "patched";
+    summary: string;
+  }>,
+  affectedPeople: Array<{
+    personId: string;
+    name: string;
+    hasUnreadUpdate: boolean;
+    hasRedlineAlert: boolean;
+    summary: string;
+  }>,
+  now: number,
+): void {
+  const existingChat = db
+    .select()
+    .from(chatMessages)
+    .where(eq(chatMessages.projectId, projectId))
+    .all();
+  if (existingChat.length > 0) return;
+
+  db.insert(chatMessages)
+    .values({
+      id: `msg-seed-welcome-${projectId}`,
+      projectId,
+      role: "assistant",
+      mode: "ingest",
+      content:
+        "已初始化 **砚湖水库（CT-26114）** Obsidian 知识库：已归档 5 份原始材料、索引 4 位关联人物（[[邱主任]]、[[贺旭]] 存在最新动态与口径红线提醒）、生成规则手册与 4 份项目核心笔记。\n\n你可以直接在这里：\n1. **拖入/导入新文件**（`.docx` / `.xlsx` / `.xls` / `.csv` / `.txt` / `.md`）或粘贴微信/录音片段，由后台自动整理并刷新知识库与人物蓝点；\n2. **直接追问进度或事实**（如“周五前先回谁？”、“16万是谁说的？”）；\n3. **直接纠错改稿**（如“把水深补充为 12 米，并更新给研发的草稿”）。",
+      attachments: [],
+      traceEvents: [],
+      updatedNotes,
+      affectedPeople,
+      runId: "run-seed-scene-c-v1",
+      createdAt: now,
+    })
+    .run();
+}
+
 export function seedSceneC(forceReset = false): void {
   ensureTables();
   const existing = db.select().from(projects).where(eq(projects.id, SCENE_C_PROJECT.id)).get();
   if (existing && !forceReset) {
+    // Upgrade/backfill safety for existing SQLite databases created before Step A
+    const existingNotes = db
+      .select()
+      .from(vaultNotes)
+      .where(eq(vaultNotes.projectId, existing.id))
+      .all();
+    const existingPeople = db.select().from(peopleProfiles).all();
+    const handbookDiskPath = path.join(getVaultDir(), "_rules", "cangting-s2-handbook.md");
+    if (
+      existingNotes.length === 0 ||
+      existingPeople.length === 0 ||
+      !fs.existsSync(handbookDiskPath)
+    ) {
+      const materials = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, existing.id))
+        .orderBy(asc(sourceMaterials.sortOrder))
+        .all();
+      const latestRun = db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, existing.id), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .limit(1)
+        .get();
+      const vault = latestRun?.vaultSnapshot ?? SCENE_C_INITIAL_VAULT;
+      const syncRes = syncObsidianVaultFromRun({
+        project: existing,
+        materials,
+        vault,
+        source: "seed",
+        resetVault: false,
+      });
+      seedWelcomeChatMessage(existing.id, syncRes.updatedNotes, syncRes.affectedPeople, Date.now());
+    }
     return;
   }
 
@@ -85,21 +173,21 @@ export function seedSceneC(forceReset = false): void {
     })
     .run();
 
-  for (const mat of SCENE_C_MATERIALS) {
-    db.insert(sourceMaterials)
-      .values({
-        id: mat.id,
-        projectId: SCENE_C_PROJECT.id,
-        type: mat.type,
-        title: mat.title,
-        sourceAuthor: mat.sourceAuthor,
-        recordedAt: mat.recordedAt,
-        content: mat.content,
-        isUserAdded: false,
-        sortOrder: mat.sortOrder,
-        updatedAt: now,
-      })
-      .run();
+  const insertedMaterials = SCENE_C_MATERIALS.map((mat) => ({
+    id: mat.id,
+    projectId: SCENE_C_PROJECT.id,
+    type: mat.type,
+    title: mat.title,
+    sourceAuthor: mat.sourceAuthor,
+    recordedAt: mat.recordedAt,
+    content: mat.content,
+    isUserAdded: false,
+    sortOrder: mat.sortOrder,
+    updatedAt: now,
+  }));
+
+  for (const mat of insertedMaterials) {
+    db.insert(sourceMaterials).values(mat).run();
   }
 
   const initialRunId = "run-seed-scene-c-v1";
@@ -157,6 +245,15 @@ export function seedSceneC(forceReset = false): void {
     runId: initialRunId,
     vault: SCENE_C_INITIAL_VAULT,
   });
+
+  const syncRes = syncObsidianVaultFromRun({
+    project: { ...SCENE_C_PROJECT, updatedAt: now },
+    materials: insertedMaterials,
+    vault: SCENE_C_INITIAL_VAULT,
+    source: "seed",
+    resetVault: true,
+  });
+  seedWelcomeChatMessage(SCENE_C_PROJECT.id, syncRes.updatedNotes, syncRes.affectedPeople, now);
 }
 
 // Allow direct CLI execution: pnpm db:seed

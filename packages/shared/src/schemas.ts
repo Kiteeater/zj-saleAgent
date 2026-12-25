@@ -234,3 +234,229 @@ export const AgentTraceEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type AgentTraceEvent = z.infer<typeof AgentTraceEventSchema>;
+
+// ============================================================================
+// Step A: Obsidian Vault, People Graph, Anchored Facts & Embedded Chat Schemas
+// ============================================================================
+
+export const VaultFolderCategorySchema = z.enum(["rules", "people", "projects"]);
+export type VaultFolderCategory = z.infer<typeof VaultFolderCategorySchema>;
+
+export const VaultNoteMetaSchema = z.object({
+  path: z.string(),
+  projectId: z.string().nullable(),
+  personId: z.string().nullable(),
+  category: VaultFolderCategorySchema,
+  title: z.string(),
+  tags: z.array(z.string()),
+  wikilinks: z.array(z.string()),
+  manualOverride: z.boolean(),
+  version: z.number(),
+  updatedAt: z.number(),
+});
+export type VaultNoteMeta = z.infer<typeof VaultNoteMetaSchema>;
+
+export const VaultNoteDetailSchema = VaultNoteMetaSchema.extend({
+  content: z.string(),
+});
+export type VaultNoteDetail = z.infer<typeof VaultNoteDetailSchema>;
+
+export const VaultRevisionSourceSchema = z.enum([
+  "seed",
+  "agent_ingest",
+  "agent_patch",
+  "user_edit",
+]);
+export type VaultRevisionSource = z.infer<typeof VaultRevisionSourceSchema>;
+
+export const VaultRevisionItemSchema = z.object({
+  id: z.string(),
+  notePath: z.string(),
+  projectId: z.string().nullable(),
+  source: VaultRevisionSourceSchema,
+  summary: z.string(),
+  beforeExcerpt: z.string(),
+  afterExcerpt: z.string(),
+  createdAt: z.number(),
+});
+export type VaultRevisionItem = z.infer<typeof VaultRevisionItemSchema>;
+
+export const VaultSearchHitSchema = z.object({
+  kind: z.enum(["note", "material", "person"]),
+  id: z.string(),
+  pathOrMaterialId: z.string(),
+  projectId: z.string().nullable(),
+  title: z.string(),
+  lineStart: z.number(),
+  snippet: z.string(),
+  score: z.number(),
+});
+export type VaultSearchHit = z.infer<typeof VaultSearchHitSchema>;
+
+export const PersonRoleTypeSchema = z.enum([
+  "owner_decision",
+  "owner_ops",
+  "channel_partner",
+  "internal",
+  "sales",
+]);
+export type PersonRoleType = z.infer<typeof PersonRoleTypeSchema>;
+
+export const PersonProjectLinkSchema = z.object({
+  projectId: z.string(),
+  projectCode: z.string(),
+  projectName: z.string(),
+  relationLabel: z.string(),
+  isCrossProject: z.boolean().default(false),
+});
+export type PersonProjectLink = z.infer<typeof PersonProjectLinkSchema>;
+
+export const PersonProfileSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  aliases: z.array(z.string()),
+  org: z.string(),
+  roleType: PersonRoleTypeSchema,
+  stance: z.string(),
+  coreConcerns: z.array(z.string()),
+  redlines: z.array(z.string()),
+  mustNotMention: z.array(z.string()),
+  linkedProjects: z.array(PersonProjectLinkSchema),
+  notePath: z.string(),
+  hasUnreadUpdate: z.boolean(),
+  hasRedlineAlert: z.boolean(),
+  unreadSummary: z.string().nullable(),
+  updatedAt: z.number(),
+});
+export type PersonProfile = z.infer<typeof PersonProfileSchema>;
+
+export const PeopleGraphProjectNodeSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  code: z.string(),
+  name: z.string(),
+  isCrossProject: z.boolean(),
+});
+export type PeopleGraphProjectNode = z.infer<typeof PeopleGraphProjectNodeSchema>;
+
+export const PeopleGraphEdgeSchema = z.object({
+  id: z.string(),
+  source: z.string(),
+  target: z.string(),
+  relation: z.string(),
+  isAlert: z.boolean(),
+});
+export type PeopleGraphEdge = z.infer<typeof PeopleGraphEdgeSchema>;
+
+export const AnchoredEvidenceLocationSchema = EvidenceQuoteSchema.extend({
+  matched: z.boolean(),
+  startOffset: z.number().nullable(),
+  endOffset: z.number().nullable(),
+  lineStart: z.number().nullable(),
+});
+export type AnchoredEvidenceLocation = z.infer<typeof AnchoredEvidenceLocationSchema>;
+
+export const DeterministicFactCategorySchema = z.enum([
+  "conflict_ruling",
+  "redline_rule",
+  "capability_boundary",
+  "missing_param",
+  "confirmed_action",
+  "asr_correction",
+]);
+export type DeterministicFactCategory = z.infer<typeof DeterministicFactCategorySchema>;
+
+export const DeterministicFactItemSchema = z.object({
+  id: z.string(),
+  category: DeterministicFactCategorySchema,
+  title: z.string(),
+  statement: z.string(),
+  severity: z.enum(["critical", "high", "medium", "normal"]),
+  relatedPeople: z.array(z.string()),
+  anchors: z.array(AnchoredEvidenceLocationSchema),
+});
+export type DeterministicFactItem = z.infer<typeof DeterministicFactItemSchema>;
+
+export const ParsedFileResultSchema = z.object({
+  fileName: z.string(),
+  extension: z.string(),
+  inferredType: SourceMaterialTypeSchema,
+  inferredTitle: z.string(),
+  inferredAuthor: z.string(),
+  inferredRecordedAt: z.string(),
+  detectedPeople: z.array(z.string()),
+  crossProjectHints: z.array(z.string()),
+  charCount: z.number(),
+  content: z.string(),
+});
+export type ParsedFileResult = z.infer<typeof ParsedFileResultSchema>;
+
+export const ChatNoteChangeSchema = z.object({
+  notePath: z.string(),
+  action: z.enum(["created", "updated", "patched"]),
+  summary: z.string(),
+});
+export type ChatNoteChange = z.infer<typeof ChatNoteChangeSchema>;
+
+export const ChatPersonAlertChangeSchema = z.object({
+  personId: z.string(),
+  name: z.string(),
+  hasUnreadUpdate: z.boolean(),
+  hasRedlineAlert: z.boolean(),
+  summary: z.string(),
+});
+export type ChatPersonAlertChange = z.infer<typeof ChatPersonAlertChangeSchema>;
+
+export const ChatAttachmentItemSchema = z.object({
+  materialId: z.string(),
+  fileName: z.string(),
+  fileType: z.string(),
+  charCount: z.number(),
+});
+export type ChatAttachmentItem = z.infer<typeof ChatAttachmentItemSchema>;
+
+export const ChatMessageSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  role: z.enum(["user", "assistant"]),
+  mode: z.enum(["chat", "ingest"]),
+  content: z.string(),
+  attachments: z.array(ChatAttachmentItemSchema),
+  traceEvents: z.array(AgentTraceEventSchema),
+  updatedNotes: z.array(ChatNoteChangeSchema),
+  affectedPeople: z.array(ChatPersonAlertChangeSchema),
+  runId: z.string().nullable(),
+  createdAt: z.number(),
+});
+export type ChatMessage = z.infer<typeof ChatMessageSchema>;
+
+export const ChatStreamEventSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("trace"),
+    event: AgentTraceEventSchema,
+  }),
+  z.object({
+    type: z.literal("text_delta"),
+    delta: z.string(),
+    timestamp: z.number(),
+  }),
+  z.object({
+    type: z.literal("vault_updated"),
+    updatedNotes: z.array(ChatNoteChangeSchema),
+    affectedPeople: z.array(ChatPersonAlertChangeSchema),
+    timestamp: z.number(),
+  }),
+  z.object({
+    type: z.literal("done"),
+    userMessage: ChatMessageSchema,
+    assistantMessage: ChatMessageSchema,
+    timestamp: z.number(),
+  }),
+  z.object({
+    type: z.literal("error"),
+    message: z.string(),
+    timestamp: z.number(),
+  }),
+]);
+export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;
