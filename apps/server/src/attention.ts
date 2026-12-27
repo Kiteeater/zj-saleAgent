@@ -4,6 +4,9 @@ import {
   type Attention,
   type AttentionCommand,
   actionDate,
+  actionTime,
+  followState,
+  resting,
 } from "@cangting/shared";
 import { and, eq } from "drizzle-orm";
 import { db, sqlite } from "./db/index.js";
@@ -30,7 +33,7 @@ export function routeAttention(job: ArchiveJobItem, now = Date.now()): Attention
   const duplicate = ["link-only", "no-op"].includes(plan.overallDecision);
   const ids = duplicate ? [] : (job.resultSummary?.factIds ?? []);
   const actions = readRoadmap(projectId)
-    .actions.filter((a) => ids.includes(a.id) && !a.completed)
+    .actions.filter((a) => ids.includes(a.id) && !resting(a, now))
     .sort((a, b) => (actionDate(a.deadline) ?? "~").localeCompare(actionDate(b.deadline) ?? "~"));
   const action = actions[0];
   const decision = !!(pending || job.pendingConfirmation);
@@ -48,12 +51,14 @@ export function routeAttention(job: ArchiveJobItem, now = Date.now()): Attention
   const key =
     pending?.id ?? (action ? `${projectId}:${action.id}` : (event?.id ?? `${projectId}:${taskId}`));
   const due = action && actionDate(action.deadline);
-  const deadline = due ? Date.parse(`${due}T00:00:00+08:00`) : null;
+  const deadline = action ? (action.follow?.at ?? actionTime(action.deadline)) : null;
   const reason = pending
     ? "预算上限待确认，旧报价先别用"
     : (job.pendingConfirmation?.prompt ??
       (action
-        ? `${action.title} · ${action.deadline}`
+        ? action.follow
+          ? `${action.title} · ${followState(action, now)} · ${action.follow.note}`
+          : `${action.title} · ${action.deadline}`
         : level === "silent"
           ? "内容已记录，没有新增待办"
           : level === "brief"

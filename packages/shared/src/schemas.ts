@@ -127,6 +127,45 @@ export type TechBoundaryPayload = z.infer<typeof TechBoundaryPayloadSchema>;
 // Card 4: 推进路线卡
 export const ActionSideSchema = z.enum(["我方", "客户", "内部", "待确认"]);
 
+export const FollowCommandSchema = z
+  .object({
+    key: z.string().min(1).max(128),
+    kind: z.enum([
+      "已联系",
+      "等待中",
+      "部分回复",
+      "完整回复",
+      "复核",
+      "继续",
+      "终止",
+      "解决",
+      "撤销",
+      "关联草稿",
+    ]),
+    person: z.string().trim().max(100).optional(),
+    channel: z.string().trim().max(40).optional(),
+    note: z.string().trim().min(1).max(1000),
+    at: z.number().int().positive().max(8640000000000000).optional(),
+    materialId: z.string().optional(),
+    quote: z.string().trim().min(1).max(2000).optional(),
+    draftId: z.string().optional(),
+  })
+  .strict();
+export type FollowCommand = z.infer<typeof FollowCommandSchema>;
+const FollowStateSchema = z.object({
+  phase: z.enum(["已联系", "等待中", "部分回复", "完整回复", "终止"]),
+  person: z.string(),
+  channel: z.string(),
+  note: z.string(),
+  at: z.number().optional(),
+  contactedAt: z.number(),
+});
+const FollowSnapshotSchema = z.object({
+  follow: FollowStateSchema.optional(),
+  completed: z.boolean(),
+  reviewReason: z.string().optional(),
+  binding: z.object({ draftId: z.string(), memberId: z.string() }).optional(),
+});
 export const ActionRoadmapPayloadSchema = z.object({
   actions: z.array(
     z.object({
@@ -134,6 +173,19 @@ export const ActionRoadmapPayloadSchema = z.object({
       title: z.string(),
       side: ActionSideSchema.optional(),
       confirmed: z.boolean().optional(),
+      ...FollowSnapshotSchema.omit({ completed: true }).shape,
+      history: z
+        .array(
+          z.object({
+            command: FollowCommandSchema,
+            actor: z.string(),
+            recordedAt: z.number(),
+            version: z.number(),
+            previous: FollowSnapshotSchema,
+            evidence: EvidenceQuoteSchema.optional(),
+          }),
+        )
+        .optional(),
       actionVersion: z.number().int().nonnegative().optional(),
       manual: z.boolean().optional(),
       sourceKey: z.string().optional(),

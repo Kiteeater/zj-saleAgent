@@ -139,6 +139,11 @@ export function mergeActions(
       continue;
     const next = {
       ...item,
+      follow: undefined,
+      history: undefined,
+      binding: undefined,
+      reviewReason: undefined,
+      actionVersion: previous ? (previous.actionVersion ?? 0) + 1 : 0,
       evidence,
       id: previous?.id ?? id,
       sourceKey: key,
@@ -158,6 +163,17 @@ export function applyScopeChanges(
 ) {
   for (const f of facts) {
     if (f.predicate === "业务原话/清理范围") {
+      for (const a of roadmap.actions)
+        if (
+          a.follow &&
+          !a.completed &&
+          a.follow.phase !== "终止" &&
+          a.title.includes("清理") &&
+          !a.reviewReason
+        ) {
+          a.reviewReason = "清理暂缓，请复核原安排";
+          a.actionVersion = (a.actionVersion ?? 0) + 1;
+        }
       for (const a of roadmap.actions)
         if (!a.completed && !a.manual && a.title.includes("清理") && !a.details.includes("暂缓")) {
           a.details += " · 清理暂缓，原承诺仍计到期，请协商复核";

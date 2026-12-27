@@ -4,6 +4,7 @@ import {
   type ChatCitationItem,
   type TruthReconciliationPayload,
   actionDate,
+  resting,
 } from "@cangting/shared";
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
@@ -177,7 +178,7 @@ export function dailyBriefing({
       for (const a of actions) {
         const todo = isTodo(a);
         if (
-          a.completed ||
+          resting(a) ||
           a.category === "cross_project" ||
           (!todo && todoTitles.has(key(id, a.title)))
         )

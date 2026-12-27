@@ -55,6 +55,7 @@ import {
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
 import { DecisionChainView } from "./DecisionChainView";
+import { FollowUp } from "./FollowUp";
 import {
   AnimatedCollapse,
   AnimatedModal,
@@ -133,47 +134,14 @@ function matchDraftForAction(
   action: ActionRoadmapPayload["actions"][number],
   drafts: IsolatedDraftItem[],
 ): IsolatedDraftItem | null {
-  const hay = `${action.targetParty} ${action.title}`;
-  for (const d of drafts) {
-    const recipientName = d.recipient.split(/[（(/]/)[0]?.trim() ?? "";
-    if (recipientName.length >= 2 && hay.includes(recipientName)) {
-      return d;
-    }
-  }
-  if (action.category === "owner_delivery") {
-    return drafts.find((d) => d.audienceType === "owner") ?? null;
-  }
-  if (action.category === "channel_sync") {
-    return drafts.find((d) => d.audienceType === "channel_partner") ?? null;
-  }
-  if (action.category === "internal_align") {
-    return drafts.find((d) => d.audienceType.startsWith("internal_")) ?? null;
-  }
-  return null;
-}
-
-function matchPendingActionForDraft(
-  draft: IsolatedDraftItem,
-  actions: ActionRoadmapPayload["actions"],
-): ActionRoadmapPayload["actions"][number] | null {
-  const pending = actions.filter((a) => !a.completed);
-  const recipientName = draft.recipient.split(/[（(/]/)[0]?.trim() ?? "";
-  if (recipientName.length >= 2) {
-    const direct = pending.find(
-      (a) => a.targetParty.includes(recipientName) || a.title.includes(recipientName),
-    );
-    if (direct) return direct;
-  }
-  if (draft.audienceType === "owner") {
-    return pending.find((a) => a.category === "owner_delivery") ?? null;
-  }
-  if (draft.audienceType === "channel_partner") {
-    return pending.find((a) => a.category === "channel_sync") ?? null;
-  }
-  if (draft.audienceType.startsWith("internal_")) {
-    return pending.find((a) => a.category === "internal_align") ?? null;
-  }
-  return null;
+  return (
+    drafts.find(
+      (d) =>
+        !d.invalidReason &&
+        d.id === action.binding?.draftId &&
+        d.memberId === action.binding.memberId,
+    ) ?? null
+  );
 }
 
 function matchOtherProject(
@@ -376,7 +344,7 @@ function DraftEditorPanel({
     loadProject,
     selectVaultNote,
     selectedNotePath,
-    toggleActionItem,
+
     completeOnboardingStep,
     pushToast,
   } = useWorkspaceStore();
@@ -448,7 +416,6 @@ function DraftEditorPanel({
       getProjectNotePaths(project).progress,
   };
   const forbiddenSample = applicableForbiddenTerms[0] ?? "16万打包清干净方案";
-  const matchedPendingAction = matchPendingActionForDraft(activeDraft, actions);
 
   const requestSwitchDraft = (nextId: string) => {
     if (nextId === activeDraft.id) return;
@@ -532,9 +499,7 @@ function DraftEditorPanel({
       setCopied(true);
       completeOnboardingStep("copiedSafeDraft");
       pushToast("success", "已通过红线体检并安全复制到剪贴板");
-      if (matchedPendingAction) {
-        setCopiedActionPromptId(matchedPendingAction.id);
-      }
+      setCopiedActionPromptId(activeDraft.id);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       reset();
@@ -714,38 +679,25 @@ function DraftEditorPanel({
           }}
         />
 
-        {copiedActionPromptId &&
-          matchedPendingAction &&
-          matchedPendingAction.id === copiedActionPromptId &&
-          !matchedPendingAction.completed && (
-            <div className="post-copy-closure">
-              <span>
-                已安全复制！是否顺手勾选关联待办「
-                <strong>{cleanActionTitle(matchedPendingAction.title)}</strong>」？
-              </span>
-              <div className="post-copy-closure-actions">
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => {
-                    void toggleActionItem(matchedPendingAction.id, true);
-                    setCopiedActionPromptId(null);
-                    pushToast("success", "已勾选完成关联待办，项目进度已更新");
-                  }}
-                >
-                  <CheckCircle2 size={13} aria-hidden="true" />
-                  一键标为已完成
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setCopiedActionPromptId(null)}
-                >
-                  稍后再勾
-                </button>
-              </div>
-            </div>
-          )}
+        {project && (
+          <details>
+            <summary>
+              {copiedActionPromptId ? "已复制，联系后再记录" : "关联待办或记录联系"}
+            </summary>
+            {actions
+              .filter((a) => !a.completed && (!a.binding || a.binding.draftId === activeDraft.id))
+              .map((a) => (
+                <div key={a.id}>
+                  {a.title} · {a.targetParty}
+                  <FollowUp
+                    projectId={project.id}
+                    action={a}
+                    draftId={a.binding ? undefined : activeDraft.id}
+                  />
+                </div>
+              ))}
+          </details>
+        )}
 
         <div className="draft-footer">
           <div className="draft-footer-meta">
@@ -1708,6 +1660,7 @@ export function ProjectVaultView() {
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
+                disabled={!!topAction.follow || !!topAction.reviewReason}
                 onClick={() => void toggleActionItem(topAction.id, true)}
               >
                 <CheckCircle2 size={14} aria-hidden="true" />
@@ -1715,6 +1668,7 @@ export function ProjectVaultView() {
               </button>
             </div>
 
+            {project && <FollowUp projectId={project.id} action={topAction} />}
             <h3 className="next-action-hero-title">{cleanActionTitle(topAction.title)}</h3>
 
             <div className="next-action-hero-cta">
@@ -1791,6 +1745,7 @@ export function ProjectVaultView() {
                         <input
                           type="checkbox"
                           className="compact-row-check"
+                          disabled={!!action.follow || !!action.reviewReason}
                           checked={action.completed}
                           aria-label={`完成待办：${cleanActionTitle(action.title)}`}
                           onChange={(e) => void toggleActionItem(action.id, e.target.checked)}
@@ -1824,6 +1779,7 @@ export function ProjectVaultView() {
                       {expanded && (
                         <div className="compact-row-detail with-check-indent">
                           <p className="muted-copy">{action.details}</p>
+                          {project && <FollowUp projectId={project.id} action={action} />}
                           <span className="action-item-meta">
                             <WikilinkText text={`[[${action.owner}]]`} /> → {action.targetParty}
                           </span>

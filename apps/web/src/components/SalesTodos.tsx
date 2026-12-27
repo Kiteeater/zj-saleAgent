@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { apiClient } from "../lib/api";
 import { cleanActionTitle } from "../lib/projectProgress";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { FollowUp } from "./FollowUp";
 import { AnimatedCollapse, SPRING_PILL } from "./MotionPrimitives";
 import "./sales-todos.css";
 
@@ -87,6 +88,11 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
   const [error, setError] = useState("");
   const [loadedKey, setLoadedKey] = useState("");
   const [reload, setReload] = useState(0);
+  useEffect(() => {
+    const refresh = () => setReload((x) => x + 1);
+    window.addEventListener("attention-change", refresh);
+    return () => window.removeEventListener("attention-change", refresh);
+  }, []);
   const jobs = useWorkspaceStore((s) => s.archiveJobs);
   const jobKey = jobs.map((j) => j.publishedRevisionId).join();
   const requestKey = `${reload}:${jobKey}`;
@@ -281,7 +287,7 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
                         type="checkbox"
                         className="compact-row-check"
                         checked={a.completed}
-                        disabled={busy || loading}
+                        disabled={busy || loading || !!a.follow || !!a.reviewReason}
                         aria-label={`完成：${a.title}`}
                         onChange={() => void update(row, { completed: !a.completed })}
                       />
@@ -347,6 +353,7 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
                       </div>
                     </div>
 
+                    <FollowUp projectId={projectId} action={a} />
                     <AnimatedCollapse open={editing === id}>
                       <Editor
                         action={a}

@@ -17,6 +17,7 @@ import {
   CreateConversationInputSchema,
   CreateConversationTurnInputSchema,
   DraftReviewInputSchema,
+  FollowCommandSchema,
   type ParsedFileResult,
   PersonRoleTypeSchema,
   ProjectCreateInputSchema,
@@ -79,6 +80,7 @@ import { syncMaterialSegmentsForProject } from "./vault/derived-index.js";
 import { computeVaultDiff } from "./vault/diff-engine.js";
 import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
+import { transition } from "./vault/follow-up.js";
 import { attentionEnabled } from "./vault/impact-planner.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import { lockVaultNoteBlock } from "./vault/note-blocks.js";
@@ -147,6 +149,7 @@ const askBodySchema = z.object({
 
 const patchActionBodySchema = z
   .object({
+    followUp: FollowCommandSchema.optional(),
     expectedVersion: z.number().int().nonnegative().optional(),
     completed: z.boolean().optional(),
     confirmed: z.boolean().optional(),
@@ -656,7 +659,11 @@ const apiRoutes = new Hono()
     return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
   })
   .get("/actions", (c) => {
-    const items = listSalesActions().filter((i) => allowed(i.projectId));
+    const op = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!op.ok) return c.json({ error: "无权访问" }, 403);
+    const items = listSalesActions().filter(
+      (i) => allowed(i.projectId) && op.context.allowedProjectIds.has(i.projectId),
+    );
     const refs = new Map(
       [...new Set(items.map((i) => i.projectId))]
         .filter(attentionEnabled)
@@ -688,7 +695,10 @@ const apiRoutes = new Hono()
     zValidator("json", patchActionBodySchema),
     (c) => {
       const { projectId, actionId } = c.req.param();
-      const { expectedVersion, ...patch } = c.req.valid("json");
+      const { expectedVersion, followUp, ...patch } = c.req.valid("json");
+      const operator = resolveOperatorContext(c.req.header("x-operator-id"));
+      if (!operator.ok || !operator.context.allowedProjectIds.has(projectId))
+        return c.json({ error: "无权访问" }, 403);
       return sqlite
         .transaction(() => {
           const card = db
@@ -708,19 +718,46 @@ const apiRoutes = new Hono()
           const payload = card.payload as unknown as ActionRoadmapPayload;
           const current = payload.actions.find((a) => a.id === actionId);
           if (!current) return c.json({ error: "待办不存在" }, 404);
-          const enabled = attentionEnabled(projectId);
+          const enabled = attentionEnabled(projectId) || !!followUp || !!current.history?.length;
+          const prior = followUp && current.history?.find((h) => h.command.key === followUp.key);
+          if (prior)
+            return JSON.stringify(prior.command) === JSON.stringify(followUp) &&
+              prior.actor === operator.context.operatorId
+              ? c.json({ ok: true, actions: payload.actions })
+              : c.json({ error: "重复操作不一致" }, 409);
+          if (followUp && (expectedVersion === undefined || Object.keys(patch).length))
+            return c.json({ error: "请单独核对跟进版本" }, 400);
           if (
+            !followUp &&
+            patch.completed !== undefined &&
+            (current.follow || current.reviewReason) &&
+            patch.completed !== current.completed
+          )
+            return c.json({ error: "请在跟进里确认解决或撤销" }, 409);
+          if (
+            !followUp &&
+            patch.targetParty &&
+            patch.targetParty !== current.targetParty &&
+            current.binding
+          )
+            return c.json({ error: "请先撤销草稿关联" }, 409);
+          if (
+            !followUp &&
             current.manual &&
             Object.entries(patch).every(([k, v]) => current[k as keyof typeof current] === v)
           )
             return c.json({ ok: true, actions: payload.actions });
           if (enabled && (expectedVersion ?? 0) !== (current.actionVersion ?? 0))
             return c.json({ error: "行动版本已变化，请刷新后重新比较" }, 409);
+          const changed = followUp
+            ? transition(projectId, current, followUp, operator.context.operatorId)
+            : patch;
+          if (!changed) return c.json({ error: "状态、版本或原话不匹配，请重新核对" }, 409);
           const updatedActions = payload.actions.map((a) =>
             a.id === actionId
               ? {
                   ...a,
-                  ...patch,
+                  ...changed,
                   manual: true,
                   ...(enabled ? { actionVersion: (a.actionVersion ?? 0) + 1 } : {}),
                 }

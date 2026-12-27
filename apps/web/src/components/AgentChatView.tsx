@@ -32,6 +32,7 @@ import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { AttentionControls } from "./AttentionControls";
 import { DailyBriefing } from "./DailyBriefing";
+import { FollowUp } from "./FollowUp";
 import { HarnessAnswerRenderer } from "./HarnessAnswerRenderer";
 import { ImpactReceipt } from "./ImpactReceipt";
 import { AnimatedCollapse, EASE_OUT } from "./MotionPrimitives";
@@ -637,6 +638,7 @@ export function AgentChatView() {
     selectConversation,
     setConversationAudience,
     archiveJobs,
+    getRoadmapCard,
     pendingProjectCreation,
     requestProjectCreationFromChat,
     confirmPendingProjectCreation,
@@ -1036,6 +1038,25 @@ export function AgentChatView() {
           )}
         </div>
       )}
+      {project &&
+        !compare &&
+        !entity &&
+        (!activeConversationId ||
+          !conversations.find((c) => c.id === activeConversationId)?.isLegacyReadonly) &&
+        !!getRoadmapCard()?.payload.actions.length && (
+          <details
+            key={threadKey}
+            style={{ maxHeight: "35vh", overflow: "auto", padding: "6px 16px" }}
+          >
+            <summary>记录跟进 · {project.name}</summary>
+            {getRoadmapCard()?.payload.actions.map((a) => (
+              <div key={a.id}>
+                {a.title} · {a.targetParty}
+                <FollowUp key={inputText} projectId={project.id} action={a} entry={inputText} />
+              </div>
+            ))}
+          </details>
+        )}
       <div className="agent-stream">
         <div className="agent-stream-inner">
           {compare ? (

@@ -3,6 +3,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "../../../db/index.js";
 import { agentRuns, knowledgeCards, structuredFacts } from "../../../db/schema.js";
 import { invalidateDrafts } from "../../draft-review.js";
+import { applyReplies } from "../../follow-up.js";
 import { attentionEnabled } from "../../impact-planner.js";
 import { actionEvidence, applyScopeChanges, mergeActions } from "../../sales-actions.js";
 import type { CommitContext } from "./context.js";
@@ -101,6 +102,14 @@ export function commitSnapshot(
         if (index >= 0) missing.splice(index, 1);
       }
     }
+    applyReplies(
+      candidate.projectId,
+      compatVault.actionRoadmap.actions,
+      candidate.facts
+        .filter((f) => businessFactIds.includes(f.id))
+        .flatMap((f) => f.anchors.map(actionEvidence)),
+      now,
+    );
     applyScopeChanges(
       compatVault.actionRoadmap,
       candidate.facts.map((f) => ({ ...f, evidence: f.anchors.map(actionEvidence) })),

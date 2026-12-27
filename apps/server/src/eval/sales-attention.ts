@@ -181,6 +181,116 @@ try {
     }
   }
   console.log("SA-01 passed");
+  if (process.argv[2] === "SA-06") {
+    const jobs = await create("SA6");
+    const id = jobs.split("/")[1];
+    const { readRoadmap } = await import("../vault/sales-actions.js");
+    const { followState, resting, actionTime } = await import("@cangting/shared");
+    const now = Date.now;
+    let tick = Date.parse("2026-12-23T11:00:00+08:00");
+    Date.now = () => tick++;
+    const at = Date.parse("2026-12-25T10:00:00+08:00");
+    assert.equal(actionTime("2026年12月25日 上午10点"), at);
+    await paste(jobs, "王工承诺周五交付清理方案。");
+    await paste(jobs, "王工承诺另交报价。");
+    const list = () => readRoadmap(id).actions;
+    const first = list().find((a) => a.title.includes("清理"));
+    assert(first);
+    const item = () => list().find((a) => a.id === first.id) ?? first;
+    const patch = async (body: object, status = 200, project = id) => {
+      const res = await app.request(`/api/projects/${project}/actions/${first.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      assert.equal(res.status, status, await res.text());
+    };
+    const send = (kind: string, extra: object = {}, status = 200) =>
+      patch(
+        {
+          expectedVersion: item().actionVersion ?? 0,
+          followUp: { key: crypto.randomUUID(), kind, note: "核对缺页", ...extra },
+        },
+        status,
+      );
+    await patch({
+      targetParty: "贺工",
+      details: "保留人工修订",
+      expectedVersion: first.actionVersion ?? 0,
+    });
+    const cmd = {
+      expectedVersion: item().actionVersion,
+      followUp: {
+        key: "one",
+        kind: "已联系",
+        person: "贺工",
+        channel: "微信",
+        note: "维修框架清单",
+        at,
+      },
+    };
+    await patch(cmd);
+    await patch(cmd);
+    assert.equal(item().history?.length, 1);
+    assert(!item().completed && resting(item(), at - 1));
+    assert.equal(followState(item(), at), "到期跟进");
+    assert.equal(followState(item(), at + 100), "到期跟进");
+    await patch({ completed: true, expectedVersion: item().actionVersion }, 409);
+    await patch(cmd, 404, other.split("/")[1]);
+    process.env.SALES_ATTENTION_SCOPE = other.split("/")[1];
+    await patch(cmd, 403);
+    process.env.SALES_ATTENTION_SCOPE = id;
+    await send("等待中", { at: at + 60000 });
+    await send("撤销");
+    assert.equal(item().follow?.at, at);
+    tick = at - 1200000;
+    const quote = "贺工：清单先给一半。";
+    const reply = await paste(jobs, quote);
+    await send("部分回复", { materialId: budget.materialId, quote }, 409);
+    await send("部分回复", { materialId: reply.materialId, quote });
+    assert.equal(followState(item(), at), "部分回复");
+    await send("解决", {}, 409);
+    await paste(jobs, "清理暂缓，查坝独立推进。");
+    assert(item().reviewReason);
+    await send("继续");
+    const full = "贺工：缺页已补齐。";
+    const final = await paste(jobs, full);
+    await send("完整回复", { materialId: final.materialId, quote: full });
+    assert(!item().completed);
+    await send("解决");
+    await paste(jobs, quote);
+    assert(item().completed);
+    assert.equal(item().details, "保留人工修订");
+    assert(list().some((a) => a.title.includes("报价") && !a.completed && !a.follow));
+    const water = await create("WATER");
+    const waterId = water.split("/")[1];
+    process.env.SALES_ATTENTION_SCOPE = waterId;
+    await paste(water, "请收集现场资料。");
+    const task = readRoadmap(waterId).actions[0];
+    assert(task);
+    const contact = await app.request(`/api/projects/${waterId}/actions/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expectedVersion: 0,
+        followUp: {
+          key: "water",
+          kind: "已联系",
+          person: "吕师傅",
+          channel: "微信",
+          at,
+          note: "水深、接缝点位、旧照年份",
+        },
+      }),
+    });
+    assert.equal(contact.status, 200);
+    await paste(water, "吕师傅：进水口水深 11–12 米，露出旧绳，有缠绕风险。");
+    const updates = readRoadmap(waterId).actions;
+    assert.equal(updates.find((a) => a.id === task.id)?.follow?.note, "接缝点位、旧照年份");
+    assert(updates.some((a) => a.title.includes("研发评估")));
+    Date.now = now;
+    console.log("SA-06 passed");
+  }
   if (process.argv[2] === "SA-05") {
     const id = base.split("/")[1];
     const second = other.split("/")[1];
