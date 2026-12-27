@@ -19,10 +19,10 @@ import type { JsonValue } from "@deepseek-ai/dsh-util-values";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, sqlite } from "../db/index.js";
 import {
+  type ArchivePlanItemRow,
   type ChatMessageRow,
   type ConversationRow,
   type ProjectRow,
-  archivePlanItems,
   chatMessages,
   conversationTurns,
   conversations,
@@ -32,6 +32,7 @@ import {
   sourceMaterials,
   structuredFacts,
 } from "../db/schema.js";
+import { listEffectivePendingPlanItems } from "../vault/archive/queries.js";
 import {
   type SearchMaterialMessagesResult,
   readMaterialSegmentContext,
@@ -360,7 +361,10 @@ export function getOrCreateProjectDefaultConversation(params: {
   return created;
 }
 
-function buildScopedCatalogSnapshot(scope: BoundTurnScope): ScopedCatalogSnapshot {
+function buildScopedCatalogSnapshot(
+  scope: BoundTurnScope,
+  precomputedPendingItems?: ArchivePlanItemRow[],
+): ScopedCatalogSnapshot {
   const proj = db.select().from(projects).where(eq(projects.id, scope.projectId)).get();
 
   const allMats = db
@@ -410,16 +414,9 @@ function buildScopedCatalogSnapshot(scope: BoundTurnScope): ScopedCatalogSnapsho
     .all()
     .filter((f) => !f.supersededByFactId).length;
 
-  const pendingConfirmationCount = db
-    .select({ id: archivePlanItems.id })
-    .from(archivePlanItems)
-    .where(
-      and(
-        eq(archivePlanItems.projectId, scope.projectId),
-        eq(archivePlanItems.status, "pending_confirmation"),
-      ),
-    )
-    .all().length;
+  const pendingConfirmationCount = scope.allowedMaterialIds
+    ? 0
+    : (precomputedPendingItems ?? listEffectivePendingPlanItems(scope.projectId)).length;
 
   return {
     projectId: scope.projectId,
@@ -433,7 +430,7 @@ function buildScopedCatalogSnapshot(scope: BoundTurnScope): ScopedCatalogSnapsho
     },
     members: scope.allowedMaterialIds ? [] : members,
     activeFactCount: scope.allowedMaterialIds ? 0 : activeFactCount,
-    pendingConfirmationCount: scope.allowedMaterialIds ? 0 : pendingConfirmationCount,
+    pendingConfirmationCount,
   };
 }
 
@@ -488,6 +485,7 @@ function loadIsolatedConversationHistory(params: {
 
 function createScopedToolbox(params: {
   scope: BoundTurnScope;
+  effectivePendingItems?: ArchivePlanItemRow[];
   onSearchProgress: (stats: { candidates: number; segmentsRead: number; round: number }) => void;
   onTrace: (ev: AgentTraceEvent) => void;
 }): {
@@ -504,7 +502,7 @@ function createScopedToolbox(params: {
     nextCursor: string | null;
   };
 } {
-  const { scope, onSearchProgress, onTrace } = params;
+  const { scope, effectivePendingItems, onSearchProgress, onTrace } = params;
   let searchRounds = 0;
   let totalCandidates = 0;
   let segmentsRead = 0;
@@ -672,24 +670,20 @@ function createScopedToolbox(params: {
         revisionId: f.revisionId,
       }));
 
-    const pendingItems = db
-      .select()
-      .from(archivePlanItems)
-      .where(
-        and(
-          eq(archivePlanItems.projectId, valid.projectId),
-          eq(archivePlanItems.status, "pending_confirmation"),
-        ),
-      )
-      .all()
-      .map((item) => ({
-        id: item.id,
-        title: item.title,
-        summary: item.summary,
-        beforeValue: item.beforeValue,
-        afterValue: item.afterValue,
-        waitReason: item.waitReason,
-      }));
+    const effectivePending =
+      effectivePendingItems && valid.projectId === scope.projectId
+        ? effectivePendingItems
+        : listEffectivePendingPlanItems(valid.projectId, {
+            allowedMaterialIds: valid.allowedMaterialIds,
+          });
+    const pendingItems = effectivePending.map((item) => ({
+      id: item.id,
+      title: item.title,
+      summary: item.summary,
+      beforeValue: item.beforeValue,
+      afterValue: item.afterValue,
+      waitReason: item.waitReason,
+    }));
 
     return { ok: true, facts, pendingItems };
   };
@@ -1849,7 +1843,10 @@ export async function runScopedConversationTurn(params: {
     .run();
 
   try {
-    const catalog = buildScopedCatalogSnapshot(boundScope);
+    const effectivePendingItems = listEffectivePendingPlanItems(boundScope.projectId, {
+      allowedMaterialIds: boundScope.allowedMaterialIds,
+    });
+    const catalog = buildScopedCatalogSnapshot(boundScope, effectivePendingItems);
     const { historyMessages, summaryUsed, expectedSummaryKey } = loadIsolatedConversationHistory({
       conv,
       scope: boundScope,
@@ -1906,6 +1903,7 @@ export async function runScopedConversationTurn(params: {
     }> => {
       const toolEnv = createScopedToolbox({
         scope: boundScope,
+        effectivePendingItems,
         onSearchProgress: (stats) => {
           void emitRetrievalProgress(stats);
         },
@@ -2034,6 +2032,7 @@ export async function runScopedConversationTurn(params: {
             scope: boundScope,
             draft,
             isFinalAttempt: false,
+            effectivePendingItems,
           });
 
     if (!verification.ok) {
@@ -2054,6 +2053,7 @@ export async function runScopedConversationTurn(params: {
         scope: boundScope,
         draft,
         isFinalAttempt: true,
+        effectivePendingItems,
       });
     }
 
@@ -2077,6 +2077,7 @@ export async function runScopedConversationTurn(params: {
         scope: boundScope,
         draft: fallbackDraft,
         isFinalAttempt: true,
+        effectivePendingItems,
       });
       if (fallbackVerification.ok) {
         verification = fallbackVerification;
@@ -2093,6 +2094,7 @@ export async function runScopedConversationTurn(params: {
           searchStatus: "not_found",
         },
         isFinalAttempt: true,
+        effectivePendingItems,
       });
     }
 

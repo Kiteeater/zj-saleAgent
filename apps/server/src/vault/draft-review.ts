@@ -5,14 +5,10 @@ import type {
   IsolatedDraftItem,
   KnowledgeVault,
 } from "@cangting/shared";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import {
-  archivePlanItems,
-  peopleProfiles,
-  personProjectMemberships,
-  structuredFacts,
-} from "../db/schema.js";
+import { peopleProfiles, personProjectMemberships, structuredFacts } from "../db/schema.js";
+import { listEffectivePendingPlanItems } from "./archive/queries.js";
 import { verifyDraftsAgainstPolicy } from "./cangting-policy.js";
 import { attentionEnabled } from "./impact-planner.js";
 
@@ -181,16 +177,7 @@ export function reviewDraft(
     .where(eq(structuredFacts.projectId, projectId))
     .all();
   const activeFacts = allProjectFacts.filter((f) => !f.supersededByFactId && !f.validUntil);
-  const pendingPlanItems = db
-    .select()
-    .from(archivePlanItems)
-    .where(
-      and(
-        eq(archivePlanItems.projectId, projectId),
-        eq(archivePlanItems.status, "pending_confirmation"),
-      ),
-    )
-    .all();
+  const pendingPlanItems = listEffectivePendingPlanItems(projectId);
   const facts = allProjectFacts.filter(
     (f) =>
       deps.includes(f.id) ||

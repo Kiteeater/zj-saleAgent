@@ -1,6 +1,6 @@
 import type { ArchivePlanItem } from "@cangting/shared";
 import type { ArchiveJobAttachmentItem, ArchiveJobItem } from "@cangting/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { explainImpact, routeAttention } from "../../attention.js";
 import { db } from "../../db/index.js";
 import { type ArchivePlanItemRow, archivePlanItems } from "../../db/schema.js";
@@ -62,6 +62,85 @@ function toPlanItem(row: ArchivePlanItemRow): ArchivePlanItem {
   };
 }
 
+function resolveEffectiveJobPlanItems(row: ArchiveJobRow, storedPlanItems: ArchivePlanItemRow[]) {
+  const refreshedWaiting =
+    row.status === "waiting" ? refreshWaitingArchiveJobProjection({ row, storedPlanItems }) : null;
+  return {
+    refreshedWaiting,
+    planItems: refreshedWaiting?.planItems ?? storedPlanItems,
+  };
+}
+
+export function listEffectivePendingPlanItems(
+  projectId: string,
+  options?: { allowedMaterialIds?: string[] | null },
+): ArchivePlanItemRow[] {
+  if (options?.allowedMaterialIds) return [];
+
+  const rawPending = db
+    .select()
+    .from(archivePlanItems)
+    .where(
+      and(
+        eq(archivePlanItems.projectId, projectId),
+        eq(archivePlanItems.status, "pending_confirmation"),
+      ),
+    )
+    .orderBy(asc(archivePlanItems.createdAt))
+    .all();
+  if (rawPending.length === 0) return [];
+
+  const taskIds = [...new Set(rawPending.map((row) => row.taskId))];
+  const jobs = db
+    .select()
+    .from(archiveJobs)
+    .where(and(eq(archiveJobs.projectId, projectId), inArray(archiveJobs.id, taskIds)))
+    .all();
+  const jobById = new Map(jobs.map((job) => [job.id, job]));
+
+  const waitingTaskIds = jobs.filter((job) => job.status === "waiting").map((job) => job.id);
+  const storedByTaskId = new Map<string, ArchivePlanItemRow[]>();
+  if (waitingTaskIds.length > 0) {
+    const storedRows = db
+      .select()
+      .from(archivePlanItems)
+      .where(
+        and(
+          eq(archivePlanItems.projectId, projectId),
+          inArray(archivePlanItems.taskId, waitingTaskIds),
+        ),
+      )
+      .orderBy(asc(archivePlanItems.createdAt))
+      .all();
+    for (const row of storedRows) {
+      const list = storedByTaskId.get(row.taskId);
+      if (list) list.push(row);
+      else storedByTaskId.set(row.taskId, [row]);
+    }
+  }
+
+  const rawByTaskId = new Map<string, ArchivePlanItemRow[]>();
+  for (const row of rawPending) {
+    const list = rawByTaskId.get(row.taskId);
+    if (list) list.push(row);
+    else rawByTaskId.set(row.taskId, [row]);
+  }
+
+  const effective: ArchivePlanItemRow[] = [];
+  for (const taskId of taskIds) {
+    const job = jobById.get(taskId);
+    if (job?.status === "waiting") {
+      const storedPlanItems = storedByTaskId.get(taskId) ?? rawByTaskId.get(taskId) ?? [];
+      const { planItems } = resolveEffectiveJobPlanItems(job, storedPlanItems);
+      effective.push(...planItems.filter((item) => item.status === "pending_confirmation"));
+      continue;
+    }
+    effective.push(...(rawByTaskId.get(taskId) ?? []));
+  }
+
+  return effective;
+}
+
 export function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
   const attachments = db
     .select()
@@ -76,9 +155,11 @@ export function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     .where(eq(archivePlanItems.taskId, row.id))
     .orderBy(asc(archivePlanItems.createdAt))
     .all();
-  const refreshedWaiting =
-    row.status === "waiting" ? refreshWaitingArchiveJobProjection({ row, storedPlanItems }) : null;
-  const planItems = (refreshedWaiting?.planItems ?? storedPlanItems).map(toPlanItem);
+  const { refreshedWaiting, planItems: effectivePlanItems } = resolveEffectiveJobPlanItems(
+    row,
+    storedPlanItems,
+  );
+  const planItems = effectivePlanItems.map(toPlanItem);
   const groupCounts = refreshedWaiting?.groupCounts ?? computeTaskGroupCounts(row.id);
   const job: ArchiveJobItem = {
     id: row.id,

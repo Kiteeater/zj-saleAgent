@@ -7,15 +7,16 @@ import type {
   HarnessEvidenceItem,
   KnownHarnessAnswerPart,
 } from "@cangting/shared";
-import { and, asc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
+  type ArchivePlanItemRow,
   archiveJobDecisions,
-  archivePlanItems,
   peopleProfiles,
   projects,
   vaultPublishRevisions,
 } from "../db/schema.js";
+import { listEffectivePendingPlanItems } from "../vault/archive/queries.js";
 import { verifyDraftsAgainstPolicy } from "../vault/cangting-policy.js";
 import { readMaterialSegmentContext, resolveScopedEvidence } from "../vault/derived-index.js";
 import { getProjectCurrentRevisionId } from "../vault/publish/queries.js";
@@ -444,19 +445,16 @@ export function checkAudienceAndPolicyRedlines(params: {
   return [...new Set(violations)];
 }
 
-export function buildServerPendingConfirmationParts(projectId: string): KnownHarnessAnswerPart[] {
+export function buildServerPendingConfirmationParts(
+  projectId: string,
+  precomputedPendingRows?: ArchivePlanItemRow[],
+): KnownHarnessAnswerPart[] {
   const currentRevision = getProjectCurrentRevisionId(projectId);
-  const pendingRows = db
-    .select()
-    .from(archivePlanItems)
-    .where(
-      and(
-        eq(archivePlanItems.projectId, projectId),
-        eq(archivePlanItems.status, "pending_confirmation"),
-      ),
-    )
-    .orderBy(asc(archivePlanItems.createdAt))
-    .all();
+  const pendingRows = precomputedPendingRows
+    ? precomputedPendingRows.filter(
+        (row) => row.projectId === projectId && row.status === "pending_confirmation",
+      )
+    : listEffectivePendingPlanItems(projectId);
 
   return pendingRows.map((row) => ({
     type: "confirmation" as const,
@@ -895,6 +893,7 @@ export function verifyAndFinalizeHarnessAnswer(params: {
   scope: BoundTurnScope;
   draft: DraftHarnessAnswerInput;
   isFinalAttempt?: boolean;
+  effectivePendingItems?: ArchivePlanItemRow[];
 }):
   | {
       ok: true;
@@ -908,7 +907,7 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       violations: string[];
       strippedReasons: string[];
     } {
-  const { scope, draft, isFinalAttempt = false } = params;
+  const { scope, draft, isFinalAttempt = false, effectivePendingItems } = params;
   const strippedReasons: string[] = [];
   const rawEvidences = Array.isArray(draft?.evidences) ? draft.evidences : [];
   const rawClaims = Array.isArray(draft?.claims) ? draft.claims : [];
@@ -1515,7 +1514,10 @@ export function verifyAndFinalizeHarnessAnswer(params: {
     scope.audience === "internal" &&
     draft.includePendingConfirmations !== false
   ) {
-    const serverConfirmations = buildServerPendingConfirmationParts(scope.projectId);
+    const serverConfirmations = buildServerPendingConfirmationParts(
+      scope.projectId,
+      effectivePendingItems,
+    );
     for (const confPart of serverConfirmations) {
       finalizedParts.push(confPart);
     }
