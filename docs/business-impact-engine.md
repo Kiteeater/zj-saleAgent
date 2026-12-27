@@ -14,6 +14,14 @@
 | 同一发布函数及[补丁](../apps/server/src/vault/vault-manager.ts) | 有输入稿时发布前检查。兼容运行快照的 missingParameters 和 isolatedDrafts.drafts 仍为空，不能据此说旧卡被清空。补丁另支持 resolveMissingParam 和 updateDraft，改稿服务端复检 | [简报](../apps/server/src/daily-briefing.ts)和[沟通准备](../apps/server/src/vault/contact-prep.ts)已能读缺参事实，仍缺从新证据自动消缺、同步卡片与逐稿失效的闭环 |
 | [项目编辑器](../apps/web/src/components/ProjectVaultView.tsx) 305–335、384–391、505–522 行 | 检测异常置 null，可显示通过 0 项。前端仅以业主违规限制保存，复制直接写剪贴板 | 检测中、失败、甚至已命中违规仍可点复制。服务端保存拦截无法保护该路径 |
 
+### 对照 8ebde1b 后的剩余问题
+
+以下为对照提交的静态核查，以上链接仍指本分支。归档提取、发布和行动合并服务未变。新版补齐的是部分交互和人工处理路径。
+
+- **草稿**。ProjectVaultView 的 DraftEditorPanel（442–475、547–558、785–800 行）已对所有受众锁定明确违规的复制和保存，并提供本地替换建议。锁定只看违反规则与否。检测异常置 null，检测中也未强制锁定，仍可能复制并提示安全。保留已有拦截，补齐只有当前内容明确通过才放行的校验。
+- **缺参**。handleConfirmMissingParam 已可人工确认、选填值并刷新进度。applyVaultPatch 按名称包含关系移除缺项，有值时追加 01 人工记录。handleUndoResolvedParam 用 upsertMissingParam 恢复缺项，没有同步撤回该记录。复用入口，改按参数 ID 和点位核对，接入证据、补偿版本及下游重算。
+- **行动**。toggleActionItem 已更新行动卡并刷新项目列表。人物详情 getPersonDetail 从关联项目的 getLatestCompletedVault 汇集稿件和行动，姓名、别名或角色类别只作候选。应核对当前版本、权限与成员 ID，防止人工勾选后旧快照仍提示待办。
+
 ## 从证据到同版结果
 
 1. **读原件**。沿用 KV-02/05 的原件、任务和 AH-02 的发言坐标。按项目、主体 ID、事项、范围、单位、受众找历史，回读上下文核对否定、转述、指代。记录原时区、发生时间、有效区间、入库时间与发布版本。未知留空，导入顺序不决定先后。迟到材料插入历史，纠错追加替代关系，后来变化保留原值当时有效。无法定序的相斥值并列待核。
