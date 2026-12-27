@@ -46,7 +46,7 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "get_cangting_handbook",
-        summary: "加载沧汀「汐眼 S2」产品边界规则与行业术语库",
+        summary: "查看「汐眼 S2」产品边界和行业术语",
         timestamp: Date.now(),
       });
       const result = {
@@ -56,7 +56,7 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "tool_result",
         toolName: "get_cangting_handbook",
-        summary: "已获取标准包配置、4条内部边界规范与行业词汇表",
+        summary: "已读取标配清单、4 条内部红线和术语表",
         timestamp: Date.now(),
       });
       return result;
@@ -139,7 +139,7 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "commit_truth_and_stakeholders",
-        summary: "写入【项目真相卡】与【人物口径红线卡】并执行 Schema 校验",
+        summary: "整理项目现状、冲突、相关人员与红线",
         timestamp: Date.now(),
       });
 
@@ -174,9 +174,9 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "stage",
         stage: "reconcile",
-        title: "真相对账与人物口径还原",
+        title: "核对现状冲突与人员红线",
         status: "done",
-        detail: `识别 ${truthParsed.data.conflicts.length} 项冲突、${truthParsed.data.crossProjectNoise.length} 条跨项目噪声、${stParsed.data.stakeholders.length} 位干系人、${stParsed.data.communicationRedlines.length} 条口径红线`,
+        detail: `发现 ${truthParsed.data.conflicts.length} 处前后矛盾、${truthParsed.data.crossProjectNoise.length} 条其他项目串台、${stParsed.data.stakeholders.length} 位相关人员、${stParsed.data.communicationRedlines.length} 条红线`,
         timestamp: Date.now(),
       });
 
@@ -218,7 +218,7 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "commit_tech_and_roadmap",
-        summary: "写入【技术转译与边界卡】与【分阶段推进路线卡】",
+        summary: "整理技术边界、缺项和下一步待办",
         timestamp: Date.now(),
       });
 
@@ -251,9 +251,9 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "stage",
         stage: "tech_and_roadmap",
-        title: "技术转译、能力边界与推进路线沉淀",
+        title: "整理技术边界与待办",
         status: "done",
-        detail: `纠偏 ${techParsed.data.asrCorrections.length} 处术语，标定 ${techParsed.data.capabilityItems.length} 项能力边界、${techParsed.data.missingParameters.length} 项缺失参数、${roadParsed.data.actions.length} 项推进动作`,
+        detail: `纠正 ${techParsed.data.asrCorrections.length} 处错词，列出 ${techParsed.data.capabilityItems.length} 项边界判断、${techParsed.data.missingParameters.length} 项待补参数、${roadParsed.data.actions.length} 项待办`,
         timestamp: Date.now(),
       });
 
@@ -292,7 +292,7 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "commit_and_verify_drafts",
-        summary: `执行第 ${state.draftRevisionAttempts} 次分口径草稿合规红线自检`,
+        summary: `第 ${state.draftRevisionAttempts} 次检查草稿是否触碰红线`,
         timestamp: Date.now(),
       });
 
@@ -389,11 +389,11 @@ export function createSalesDomainTools(params: {
       onTrace({
         type: "stage",
         stage: "verify",
-        title: "口径红线自检 Verifier",
+        title: "草稿红线检查",
         status: "done",
         detail: audit.passed
-          ? `${enrichedDrafts.length} 份隔离草稿全部通过合规红线自检${state.policyViolationsIntercepted > 0 ? `（累计拦截并自动修正 ${state.policyViolationsIntercepted} 处违规）` : ""}`
-          : `已完成自检，残留 ${audit.allViolations.length} 条告警已标注在草稿卡`,
+          ? `${enrichedDrafts.length} 份草稿全部通过红线检查${state.policyViolationsIntercepted > 0 ? `（共拦下并改好 ${state.policyViolationsIntercepted} 处违规）` : ""}`
+          : `检查完成，还有 ${audit.allViolations.length} 条提醒标在草稿里`,
         timestamp: Date.now(),
       });
 

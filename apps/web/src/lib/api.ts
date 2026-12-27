@@ -625,6 +625,7 @@ export async function fetchProjectVaultOverview(projectId: string, signal?: Abor
   }
   return (await res.json()) as {
     project: ProjectSummaryResponse;
+    attentionEnabled?: boolean;
     currentRevisionId?: string | null;
     notes: VaultNoteMeta[];
     people: PersonProfile[];

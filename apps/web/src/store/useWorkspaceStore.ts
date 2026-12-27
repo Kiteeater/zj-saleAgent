@@ -25,6 +25,7 @@ import type {
   VaultNoteMeta,
   VaultSearchHit,
 } from "@cangting/shared";
+import { toast } from "sonner";
 import { create } from "zustand";
 import {
   type LlmOverrideConfig,
@@ -161,6 +162,7 @@ export interface RunHistoryItemDTO {
 }
 
 export interface VaultOverviewDTO {
+  attentionEnabled?: boolean;
   project: ProjectDTO;
   currentRevisionId: string | null;
   notes: VaultNoteMeta[];
@@ -577,12 +579,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   pushToast: (kind, text) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === "success") {
+      toast.success(text, { id });
+    } else if (kind === "error") {
+      toast.error(text, { id });
+    } else if (kind === "warn") {
+      toast.warning(text, { id });
+    } else {
+      toast.info(text, { id });
+    }
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
     window.setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 3600);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) => {
+    toast.dismiss(id);
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
   setActiveNav: (nav) => {
     const prevNav = get().activeNav;
     const prevSubView = get().projectsSubView;
@@ -921,6 +935,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const raw = await fetchProjectVaultOverview(projectId, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
     const overview: VaultOverviewDTO = {
+      attentionEnabled: raw.attentionEnabled,
       project: raw.project,
       currentRevisionId: raw.currentRevisionId ?? null,
       notes: raw.notes,
@@ -1211,11 +1226,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }));
     }
     if (res.conflict) {
-      get().pushToast("warn", "基线版本已变化，已刷新影响范围，请重新确认");
+      get().pushToast("warn", "档案刚有新变化，已刷新影响范围，请再确认一次");
       return { ok: false, conflict: true, error: res.error };
     }
     if (!res.ok) {
-      get().pushToast("error", res.error ?? "确认裁决失败");
+      get().pushToast("error", res.error ?? "确认失败");
       return { ok: false, error: res.error };
     }
     if (input.action === "supplement") {

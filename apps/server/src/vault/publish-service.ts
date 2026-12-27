@@ -641,24 +641,24 @@ function renderMinimalBackgroundMarkdown(params: {
     .join("\n");
 
   return `---
-title: ${params.project.code ? `${params.project.code} ` : ""}项目背景与能力边界
+title: ${params.project.code ? `${params.project.code} ` : ""}项目背景与边界
 project_id: ${params.project.id}
 project_code: ${params.project.code}
 stage: ${JSON.stringify(params.stage)}
 tags: ${JSON.stringify(["项目背景", "能力边界", ...(params.project.code ? [params.project.code] : [])])}
 ---
 
-# ${params.project.name}${codeLabel}— 项目背景与能力边界
+# ${params.project.name}${codeLabel}— 项目背景与边界
 
-> 业主单位：${params.project.ownerOrg || "待补充"} · 渠道代理：${params.project.channelOrg ?? "待补充"} · 涉及人员：${peopleLinks}
+> 业主：${params.project.ownerOrg || "待补充"} · 代理：${params.project.channelOrg ?? "待补充"} · 相关人员：${peopleLinks}
 
-## 最新真相摘要
+**现状摘要**
 ${params.summary}
 
 - **当前阶段**：${params.stage || "待确认"}
 
-## 已核实事实要点
-${factLines || "- 暂无已核实事实"}
+**已核实要点**
+${factLines || "- 暂无"}
 `;
 }
 
@@ -676,13 +676,13 @@ function renderMinimalFactsMarkdown(params: {
           return `  - ${ref} ${a.speaker ? a.speaker : ""}${a.timestamp ? ` (${a.timestamp})` : ""}：「${a.quote}」`;
         })
         .join("\n");
-      const peopleLine =
+      const peopleText =
         f.relatedPeople.length > 0
-          ? `\n- 关联人物：${f.relatedPeople.map((p) => `[[${p}]]`).join(" ")}`
+          ? `（涉及：${f.relatedPeople.map((p) => `[[${p}]]`).join(" ")}）`
           : "";
-      return `### ${f.title}\n- ${f.statement}${peopleLine}\n${anchorLines}`;
+      return `- **${f.title}**：${f.statement}${peopleText}\n${anchorLines}`;
     })
-    .join("\n\n");
+    .join("\n");
 
   const materialLines = params.materials
     .map(
@@ -700,11 +700,11 @@ tags: ${JSON.stringify(["对话历史", "事实索引", "溯源", ...(params.pro
 
 # ${params.project.name}${codeLabel}— 对话历史与事实索引
 
-## 确定性关键事实（↔ 精确锚定原始对话）
-${factBlocks || "- 暂无事实记录"}
+**核实记录（对应原话）**
+${factBlocks || "- 暂无记录"}
 
-## 已同步原始材料目录
-${materialLines || "- 暂无原始材料"}
+**原始材料**
+${materialLines || "- 暂无材料"}
 `;
 }
 
@@ -733,25 +733,25 @@ tags: ${JSON.stringify(["人物档案", person.roleType, ...linkedProjects.map((
 
 # ${person.name}
 
-- **所属单位**：${person.org || "待补充"}
-- **角色类型**：\`${person.roleType}\`
+- **单位**：${person.org || "待补充"}
+- **角色**：\`${person.roleType}\`
 - **常用称呼**：${person.aliases.join("、") || person.name}
-- **状态标记**：🔵 有新信息待查阅${person.redlines.length > 0 ? " · 🔴 存在红线告警" : ""}
-- **最新动态摘要**：${person.unreadSummary}
+- **状态**：🔵 有新消息${person.redlines.length > 0 ? " · 🔴 有红线提醒" : ""}
+- **最新动态**：${person.unreadSummary}
 
-## 立场判断
+**态度与立场**
 ${person.stance || "待补充"}
 
-## 核心关切
+**最在意的事**
 ${person.coreConcerns.length > 0 ? person.coreConcerns.map((c) => `- ${c}`).join("\n") : "- 暂无"}
 
-## 关联项目
+**关联项目**
 ${linkedProjects
   .map((lp) => `- [[${lp.projectCode || lp.projectName}]] ${lp.projectName} — ${lp.relationLabel}`)
   .join("\n")}
 
-## 近期原话出处
-${quoteLines || "- 暂无原话引用"}
+**原话出处**
+${quoteLines || "- 暂无"}
 `;
 }
 
@@ -1322,14 +1322,14 @@ export function validateAndPlanPublishCandidate(params: {
     .join("\n");
 
   const assistantSummary = [
-    `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」的后台核实与发布：`,
+    `已整理并更新「${project.name}${project.code ? ` ${project.code}` : ""}」的项目资料：`,
     "",
-    actions.length ? "**归档事实与行动**" : "**新增已核实事实**",
+    actions.length ? "**更新的要点与待办**" : "**新增核实要点**",
     factSummaryLine,
-    actions.length ? `请在「待办」中核对 ${actions.length} 项行动的承诺方、对接方与截止时间。` : "",
-    validatedPeople.length > 0 ? `\n**人物动态更新**\n${peopleSummaryLine}` : "",
+    actions.length ? `请去「待办」核对 ${actions.length} 件事的负责人、对接人和截止时间。` : "",
+    validatedPeople.length > 0 ? `\n**相关人员动态**\n${peopleSummaryLine}` : "",
     "",
-    "点击下方快捷标签可直达项目背景、事实索引原文定位或人物档案。",
+    "点下面的标签可以直接看项目背景、原话出处或人物档案。",
   ]
     .filter(Boolean)
     .join("\n");

@@ -2,7 +2,6 @@ import type { dailyBriefing } from "@cangting/server/src/daily-briefing";
 import {
   AlarmClock,
   ArrowUpRight,
-  ChevronDown,
   ChevronRight,
   FileText,
   History,
@@ -12,16 +11,18 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AnimatedCollapse, AnimatedNumber } from "./MotionPrimitives";
 import "./DailyBriefing.css";
 
 type Report = ReturnType<typeof dailyBriefing>;
 let lastReport: { scope: string; data: Report } | undefined;
 const groups = [
-  ["urgent", "紧急与阻塞", AlarmClock],
-  ["follow", "建议跟进", ListChecks],
-  ["change", "昨日变化", History],
+  ["urgent", "紧急", AlarmClock],
+  ["follow", "跟进", ListChecks],
+  ["change", "变化", History],
 ] as const;
-const seenKey = "sales.dailyBriefing.seen";
+
+const PREVIEW_LIMIT = 3;
 
 function localWindow() {
   const now = new Date();
@@ -35,42 +36,33 @@ function localWindow() {
   };
 }
 
-function firstVisit() {
-  try {
-    return localStorage.getItem(seenKey) !== localWindow().day;
-  } catch {
-    return true;
-  }
+function shortProj(name: string): string {
+  if (name.includes("砚湖")) return "砚湖水库";
+  if (name.includes("望桐")) return "望桐桥";
+  if (name.includes("湾屿")) return "湾屿理工";
+  return name.length > 8 ? `${name.slice(0, 8)}…` : name;
 }
 
 export function DailyBriefing() {
-  const [open, setOpen] = useState(firstVisit);
+  const [open, setOpen] = useState(false);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [revision, refresh] = useState(0);
-  const [data, setData] = useState<Report>();
+  const [data, setData] = useState<Report | undefined>(() => lastReport?.data);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
   const busy = useWorkspaceStore((s) => s.isStreamingChat || s.submittingArchiveJob);
   const projects = useWorkspaceStore((s) => s.projectsList);
   const scope = JSON.stringify(projects.map((p) => p.id).sort());
+
   useEffect(() => {
-    function onFocus() {
-      if (firstVisit()) {
-        setOpen(true);
-        refresh((v) => v + 1);
-      }
-    }
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
-  useEffect(() => {
-    if (!open) return;
+    if (projects.length === 0) return;
     const controller = new AbortController();
     const range = localWindow();
     const allowed = new Set<string>(JSON.parse(scope));
     setLoading(true);
     setError(false);
     if (lastReport?.scope !== scope || lastReport.data.day !== range.day) lastReport = undefined;
-    setData(lastReport?.data);
+    if (lastReport?.data) setData(lastReport.data);
     async function load() {
       try {
         const res = await fetch(`/api/daily-briefing?${new URLSearchParams({ ...range, scope })}`, {
@@ -85,9 +77,6 @@ export function DailyBriefing() {
           data: { ...report, items: report.items.filter((item) => allowed.has(item.projectId)) },
         };
         setData(lastReport.data);
-        try {
-          localStorage.setItem(seenKey, range.day);
-        } catch {}
       } catch {
         if (!controller.signal.aborted) setError(true);
       } finally {
@@ -96,92 +85,141 @@ export function DailyBriefing() {
     }
     void load();
     return () => controller.abort();
-  }, [open, revision, scope]);
+  }, [revision, scope, projects.length]);
 
   async function jump(item: Report["items"][number], source = false) {
     const store = useWorkspaceStore.getState();
     await store.openProjectDetail(item.projectId);
     const current = useWorkspaceStore.getState();
-    if (source && item.citation && current.project?.id === item.projectId)
+    if (source && item.citation && current.project?.id === item.projectId) {
       await current.focusChatCitation(item.citation);
+    }
   }
 
+  const scopedItems = (data?.items ?? []).filter((item) =>
+    projects.some((p) => p.id === item.projectId),
+  );
+  const urgentCount = scopedItems.filter((i) => i.kind === "urgent").length;
+  const followCount = scopedItems.filter((i) => i.kind === "follow").length;
+  const changeCount = scopedItems.filter((i) => i.kind === "change").length;
+
   return (
-    <section className="daily-brief" aria-label="今日简报">
+    <section className={`daily-brief ${open ? "is-open" : ""}`} aria-label="今日简报">
       <div className="daily-line">
-        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <Sunrise size={15} />
-          今日简报{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        </button>
-        {open && (
-          <>
-            <span>
-              {localWindow().day.slice(5)} · {projects.length} 个项目 · 本地汇总
+        <button
+          type="button"
+          className="daily-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <Sunrise size={14} aria-hidden="true" />
+          <span className="daily-toggle-title">今日简报</span>
+          {!open && data && (
+            <span className="daily-pills num-tabular">
+              {urgentCount > 0 && (
+                <span className="badge badge-danger">
+                  紧急 <AnimatedNumber value={urgentCount} />
+                </span>
+              )}
+              {followCount > 0 && (
+                <span className="badge badge-warn">
+                  跟进 <AnimatedNumber value={followCount} />
+                </span>
+              )}
+              {changeCount > 0 && (
+                <span className="badge badge-neutral">
+                  变化 <AnimatedNumber value={changeCount} />
+                </span>
+              )}
+              {scopedItems.length === 0 && <span className="daily-clean-tag">暂无异常</span>}
             </span>
-            <button type="button" disabled={loading} onClick={() => refresh((v) => v + 1)}>
-              <RefreshCw size={12} />
-              {loading ? "读取中" : "刷新"}
-            </button>
-          </>
+          )}
+          <ChevronRight
+            size={13}
+            className={`chevron-rotatable ${open ? "is-open" : ""}`}
+            aria-hidden="true"
+          />
+        </button>
+
+        {open && (
+          <button
+            type="button"
+            className="daily-refresh"
+            disabled={loading}
+            onClick={() => refresh((v) => v + 1)}
+          >
+            <RefreshCw size={12} className={loading ? "spin" : undefined} aria-hidden="true" />
+            {loading ? "更新中" : "刷新"}
+          </button>
         )}
       </div>
-      {open && (
+
+      <AnimatedCollapse open={open}>
         <div className="daily-body">
-          {error && (
-            <output>
-              {data ? "离线或刷新失败，显示本次会话上次结果" : "暂时无法读取，请重试"}
-            </output>
-          )}
-          {data && !data.items.length && <p>暂无待跟进事项或昨日变化</p>}
+          {error && <output>{data ? "刷新失败，暂显示上次结果" : "读取失败，请重试"}</output>}
+          {data && !scopedItems.length && <p className="muted-copy">暂无待跟进事项或昨日变化。</p>}
           {data &&
             groups.map(([kind, label, Icon]) => {
-              const items = data.items.filter(
-                (item) => item.kind === kind && projects.some((p) => p.id === item.projectId),
-              );
+              const items = scopedItems.filter((item) => item.kind === kind);
               if (!items.length) return null;
+              const showAll = Boolean(expandedGroups[kind]);
+              const visible = showAll ? items : items.slice(0, PREVIEW_LIMIT);
+
               return (
-                <div key={kind} className={`daily-${kind}`}>
-                  <strong>
-                    <Icon size={14} />
-                    {label} · {items.length}
-                  </strong>
-                  {items.map((item) => (
-                    <details key={JSON.stringify([item.projectId, item.actionId, item.title])}>
+                <div key={kind} className={`daily-group daily-${kind}`}>
+                  <div className="daily-group-head">
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{label}</span>
+                    <span className="num-tabular">{items.length}</span>
+                  </div>
+                  {visible.map((item) => (
+                    <details
+                      key={JSON.stringify([item.projectId, item.actionId, item.title])}
+                      className="daily-row"
+                    >
                       <summary>
-                        <span>
-                          {item.project} · {item.title}
-                        </span>{" "}
-                        <small>{item.reason}</small>
+                        <span className="daily-row-proj">{shortProj(item.project)}</span>
+                        <span className="daily-row-title">{item.title}</span>
+                        <small className="daily-row-reason">{item.reason}</small>
                       </summary>
-                      <p>{item.detail}</p>
-                      {item.citation ? (
-                        <blockquote>「{item.citation.quote}」</blockquote>
-                      ) : (
-                        kind !== "change" && <p>暂无可核实原句</p>
-                      )}
-                      <div className="daily-links">
-                        <button type="button" disabled={busy} onClick={() => void jump(item)}>
-                          <ArrowUpRight size={13} />
-                          查看项目
-                        </button>
-                        {item.citation && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void jump(item, true)}
-                          >
-                            <FileText size={13} />
-                            查看原话
+                      <div className="daily-row-detail">
+                        {item.detail && <p>{item.detail}</p>}
+                        {item.citation && <blockquote>「{item.citation.quote}」</blockquote>}
+                        <div className="daily-links">
+                          <button type="button" disabled={busy} onClick={() => void jump(item)}>
+                            <ArrowUpRight size={12} aria-hidden="true" />
+                            进项目
                           </button>
-                        )}
+                          {item.citation && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void jump(item, true)}
+                            >
+                              <FileText size={12} aria-hidden="true" />
+                              看原话
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </details>
                   ))}
+                  {items.length > PREVIEW_LIMIT && (
+                    <button
+                      type="button"
+                      className="daily-more-btn"
+                      onClick={() =>
+                        setExpandedGroups((prev) => ({ ...prev, [kind]: !prev[kind] }))
+                      }
+                    >
+                      {showAll ? "收起" : `展开其余 ${items.length - PREVIEW_LIMIT} 项`}
+                    </button>
+                  )}
                 </div>
               );
             })}
         </div>
-      )}
+      </AnimatedCollapse>
     </section>
   );
 }

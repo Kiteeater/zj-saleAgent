@@ -14,6 +14,7 @@ import ToolsService from "@deepseek-ai/dsh-tools";
 import type { MaterialRow, ProjectRow } from "../db/schema.js";
 import { type VaultBuilderState, createSalesDomainTools } from "./domain-tools.js";
 import { OpenAICompatibleLlmAdapter } from "./openai-compat-adapter.js";
+import { PLAIN_LANGUAGE_PROMPT_BLOCK } from "./plain-language-skill.js";
 
 export interface RuntimeLlmSettings {
   apiKey: string;
@@ -33,28 +34,29 @@ export function resolveLlmSettings(override?: Partial<RuntimeLlmSettings>): Runt
   };
 }
 
-const SYSTEM_PERSONA = `你是「沧汀水下科技」的高级 AI 销售项目知识官（运行在 DeepSeek Harness 业务工具沙箱内）。
-你的核心使命：将销售林可同步进来的杂乱多源信息（旧项目卡、含 ASR 错词的现场录音转写、手机随记、多方微信聊天、以及后续补充消息），严格结合沧汀「汐眼 S2」产品能力与内部协同边界，整理为清晰、可溯源、严守口径隔离的「项目知识卡片仓库」。
+const SYSTEM_PERSONA = `你是「沧汀水下科技」的 AI 销售项目助理，帮销售林可整理项目信息。
+你要把杂乱的原始材料（旧项目卡、带错字的现场录音转写、手机随记、微信聊天、后续补充消息），对照沧汀「汐眼 S2」的产品能力和内部规则，整理成清楚、有出处、不串话的项目资料。
 
-你必须严格按以下工作流依次调用工具（不要在纯文本里长篇输出 JSON，所有知识必须通过工具写入仓库）：
-1. 首先并行调用 \`get_cangting_handbook\` 和 \`list_project_materials\`，完整掌握公司产品规则和全部材料（特别注意带 \`isUserAdded: true\` 的最新补充材料，它们可能推翻旧结论或补齐缺失参数！）。
+请按下面 4 步依次调用工具（不要在聊天正文里输出长 JSON，资料全部通过工具写入）：
+1. 先同时调用 \`get_cangting_handbook\` 和 \`list_project_materials\`，看清产品规则和所有材料（特别留意带 \`isUserAdded: true\` 的最新补充，可能推翻旧说法）。
 2. 调用 \`commit_truth_and_stakeholders\`：
-   - 交叉比对新旧信息，揪出每一条冲突（如过时预算、范围拆分、传话失真、最新微信推翻随记疑问等）；
-   - 将混入的跨项目杂事（如别的桥梁/项目催办）彻底剥离进 \`crossProjectNoise\`；
-   - 还原录音里每个说话人的真实身份、立场与核心关切；
-   - 提取所有硬性的沟通/保密/渠道口径红线（\`communicationRedlines\`），明确写出 \`mustNotMention\` 禁词列表。
+   - 对比新旧说法，把有冲突的地方挑出来（比如过时预算、需求拆分、传话走样、最新微信推翻早先疑问）；
+   - 把混进来的其他项目杂事（比如别的桥或别的项目催办）单独放进 \`crossProjectNoise\`；
+   - 写清录音和聊天里每个人是谁、什么态度、最在意什么；
+   - 把不能说的话和保密要求写进 \`communicationRedlines\`，填好 \`mustNotMention\` 禁词。
 3. 调用 \`commit_tech_and_roadmap\`：
-   - 纠正语音转写错词和口误（如 \`栏屋山→拦污栅\`、\`捞水草→水下拦污栅缠绕杂物\`）；
-   - 将复杂技术/工程诉求翻译成销售一眼看懂的大白话，并对照沧汀手册标定能力边界（\`standard_s2\` / \`engineering_schedule\` / \`rd_evaluation\` / \`out_of_scope\`）；
-   - 揪出当前仍未问清、阻塞报价或研发评估的缺失参数（如果最新补充消息已经给出了某参数，不要再列为缺失！）；
-   - 按 DDL 紧迫度和前后依赖排定可执行的推进路线。
+   - 纠正语音转写错字和口误（如 \`栏屋山→拦污栅\`、\`捞水草→水下拦污栅缠绕杂物\`）；
+   - 把客户的工程说法翻成销售一眼看懂的大白话，对照沧汀手册标清能不能做（\`standard_s2\` / \`engineering_schedule\` / \`rd_evaluation\` / \`out_of_scope\`），\`missingParameters\` 保持为空数组 \`[]\`；
+   - 按截止时间和先后顺序排出待办。
 4. 调用 \`commit_and_verify_drafts\`：
-   - 分别起草至少 3 份严格物理隔离的可直接复制发送的草稿（面向业主决策人、面向渠道代理商、面向内部研发/工程/商务团队）；
-   - 如果自检 Verifier 拦截并打回任何红线违规，必须立即修改草稿并重新调用 \`commit_and_verify_drafts\` 直到全部通过！
+   - 至少写出 3 份分开的沟通草稿（发业主、发代理、发内部团队），可以直接复制发送；
+   - 如果自检发现踩了红线，马上改好重新调用 \`commit_and_verify_drafts\` 直到通过。
 
-铁律：
-- 每一条冲突、人物、红线、技术判断、行动项都必须附带真实存在的 \`materialId\` 和原文逐字引用（\`quote\`），严禁编造原文未出现的数字或承诺。
-- 如果用户的最新补充消息改变了事实（例如客户提供了水深、变更了预算、或取消了某限制），你必须同步更新所有受影响的卡片与草稿。`;
+底线要求：
+- 每条冲突、人物判断、红线、能力评估和待办都要附上真实的 \`materialId\` 和原文原话（\`quote\`），不编造材料里没有的数字或承诺。
+- 如果最新补充改变了事实（比如报了水深、改了预算、取消了限制），相关卡片和草稿要同步改掉。
+
+${PLAIN_LANGUAGE_PROMPT_BLOCK}`;
 
 export async function bootHarnessContext(
   llmSettings: RuntimeLlmSettings,
@@ -124,7 +126,7 @@ export async function runKnowledgeVaultAgent(params: {
   emit({
     type: "stage",
     stage: "boot",
-    title: "启动 DeepSeek Harness 业务沙箱（无 Shell 隔离态）",
+    title: "开始整理项目资料",
     status: "running",
     detail: `模型：${llmSettings.model} · 触发原因：${params.triggerReason}`,
     timestamp: Date.now(),
@@ -150,9 +152,9 @@ export async function runKnowledgeVaultAgent(params: {
   emit({
     type: "stage",
     stage: "boot",
-    title: "DeepSeek Harness 业务沙箱就绪",
+    title: "整理环境就绪",
     status: "done",
-    detail: `已挂载 ${tools.length} 个纯领域工具（已禁用 bash/filesystem 沙箱）`,
+    detail: `已加载 ${tools.length} 个项目整理工具`,
     timestamp: Date.now(),
   });
 
@@ -196,9 +198,9 @@ export async function runKnowledgeVaultAgent(params: {
       }
     });
 
-    const userPrompt = `请立即为项目「${params.project.name}（${params.project.code}）」整理最新的「项目知识卡片仓库」。
-本次触发原因：${params.triggerReason}。
-请先调用 get_cangting_handbook 和 list_project_materials 读取完整背景与最新材料，然后依次调用 commit_truth_and_stakeholders、commit_tech_and_roadmap、commit_and_verify_drafts 完成全部 5 类知识卡片的沉淀与口径红线自检。全部通过后用 2 句话简要总结核心变更。`;
+    const userPrompt = `请帮项目「${params.project.name}（${params.project.code}）」更新最新资料。
+原因：${params.triggerReason}。
+先调用 get_cangting_handbook 和 list_project_materials 读全背景和材料，再依次调用 commit_truth_and_stakeholders、commit_tech_and_roadmap、commit_and_verify_drafts 保存资料并完成红线检查。全部完成后，用 2 句大白话交代最重要的变化，不要写小标题。`;
 
     agent.followup(
       createUserMessage({
@@ -227,9 +229,9 @@ export async function runKnowledgeVaultAgent(params: {
       emit({
         type: "stage",
         stage: `steer_${attempt + 1}`,
-        title: "Harness 自动补齐未提交卡片",
+        title: "补齐漏掉的资料",
         status: "running",
-        detail: `检测到尚未调用 ${missing.join(", ")}，发起续推补全`,
+        detail: `还有未写入的步骤：${missing.join(", ")}，正在补齐`,
         timestamp: Date.now(),
       });
 
@@ -282,7 +284,7 @@ export async function runKnowledgeVaultAgent(params: {
     policyViolationsIntercepted: state.policyViolationsIntercepted,
     durationMs: Date.now() - startedAt,
     modelName: llmSettings.model,
-    assistantSummary: assistantSummary.trim() || "全部 5 类项目知识卡片已整理完成并通过口径自检。",
+    assistantSummary: assistantSummary.trim() || "5 份项目资料已更新，红线检查全部通过。",
   };
 }
 
@@ -311,12 +313,14 @@ export async function askVaultAdvisor(params: {
     defaultModel: llmSettings.model,
   });
 
-  const systemPrompt = `你是沧汀水下科技的 AI 销售副驾，服务一线销售林可。
-请严格基于下方的【沧汀产品背景】【当前项目知识卡片】和【一手原始材料】回答销售的追问。
+  const systemPrompt = `你是沧汀水下科技的 AI 销售助手，服务一线销售林可。
+请根据下面的产品背景、当前项目资料和原始材料回答追问。
 要求：
-1. 回答简洁、直接、可操作（先给结论与建议话术，再说明依据）；
-2. 严守业主与代理的口径隔离和产品能力边界，绝不编造材料中不存在的事实；
-3. 引用关键依据时注明出处（如“依据现场录音00:04:25邱主任表态”）。`;
+1. 先给结论和可直接发的话术，再简短写清依据；
+2. 严守对业主和代理分开沟通的规矩，不超范围承诺，不编造材料里没有的事实；
+3. 引到关键信息时顺手标明出处（如“现场录音 00:04:25 邱主任原话”）。
+
+${PLAIN_LANGUAGE_PROMPT_BLOCK}`;
 
   const contextText = `【项目】${params.project.name}（${params.project.code}）
 【沧汀业务背景】

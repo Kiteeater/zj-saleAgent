@@ -31,7 +31,7 @@ export async function run(port) {
       await page.goto("http://127.0.0.1:19378");
       await page.locator(".rail-item").first().click();
       await page.locator(".project-dir-card").filter({ hasText: "SA3泵站" }).click();
-      await page.locator(".vault-module-tab").filter({ hasText: "发消息" }).click();
+      await page.locator(".vault-module-tab").filter({ hasText: "草稿" }).click();
       const text = page.locator(".draft-textarea");
       const copyButton = page.locator(".draft-footer-buttons button").first();
       const saveButton = page.locator(".draft-footer-buttons button").last();

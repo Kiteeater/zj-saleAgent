@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { TechBoundaryPayload, TruthReconciliationPayload } from "@cangting/shared";
+import type { TruthReconciliationPayload } from "@cangting/shared";
 import {
   type ActionRoadmapPayload,
   ActionSideSchema,
@@ -185,7 +185,6 @@ function isDemoSeedEnabled(): boolean {
 function computeProjectPipelineMeta(params: {
   stageText: string;
   materialCount: number;
-  missingCount: number;
   totalActions: number;
   completedActions: number;
 }): {
@@ -193,31 +192,30 @@ function computeProjectPipelineMeta(params: {
   stageLabel: string;
   readinessPct: number;
 } {
-  const { stageText, materialCount, missingCount, totalActions, completedActions } = params;
+  const { stageText, materialCount, totalActions, completedActions } = params;
   if (materialCount === 0) {
     return { stageIndex: 1, stageLabel: "初次摸底", readinessPct: 10 };
   }
   let stageIndex = 2;
   if (/(签约|合同|交付|验收|成交)/.test(stageText)) {
     stageIndex = 5;
-  } else if (/(排期|借测|进场|演示)/.test(stageText) && missingCount === 0) {
+  } else if (/(排期|借测|进场|演示)/.test(stageText)) {
     stageIndex = 4;
-  } else if (/(报价|估价|商务)/.test(stageText) && missingCount === 0 && !/暂缓/.test(stageText)) {
+  } else if (/(报价|估价|商务)/.test(stageText) && !/暂缓/.test(stageText)) {
     stageIndex = 3;
-  } else if (missingCount === 0 && totalActions > 0 && completedActions === totalActions) {
+  } else if (totalActions > 0 && completedActions === totalActions) {
     stageIndex = 3;
   } else {
     stageIndex = 2;
   }
-  const labels = ["", "初次摸底", "纠偏补参", "分项报价", "工程排期", "签约交付"];
+  const labels = ["", "初次摸底", "核实纠偏", "分项报价", "工程排期", "签约交付"];
   const actionRatio = totalActions > 0 ? completedActions / totalActions : 0;
-  const paramRatio = missingCount === 0 ? 1 : Math.max(0.15, 1 - missingCount * 0.2);
   const stageBase = (stageIndex - 1) * 20;
-  const withinStage = Math.round((actionRatio * 0.6 + paramRatio * 0.4) * 20);
+  const withinStage = Math.round(actionRatio * 20);
   const readinessPct = Math.min(98, Math.max(12, stageBase + withinStage));
   return {
     stageIndex,
-    stageLabel: labels[stageIndex] ?? "纠偏补参",
+    stageLabel: labels[stageIndex] ?? "核实纠偏",
     readinessPct,
   };
 }
@@ -312,11 +310,9 @@ const apiRoutes = new Hono()
       .map((p) => {
         const pCards = cardsByProject.get(p.id) ?? [];
         const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
-        const techCard = pCards.find((card) => card.cardType === "tech_boundary");
         const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
 
         const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
-        const tech = techCard?.payload as unknown as TechBoundaryPayload | undefined;
         const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
 
         const actions = Array.isArray(roadmap?.actions) ? roadmap.actions : [];
@@ -324,9 +320,6 @@ const apiRoutes = new Hono()
         const pendingActionCount = pendingActions.length;
         const totalActionCount = actions.length;
         const completedActionCount = totalActionCount - pendingActionCount;
-        const missingParamCount = Array.isArray(tech?.missingParameters)
-          ? tech.missingParameters.length
-          : 0;
         const highConflictCount = Array.isArray(truth?.conflicts)
           ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
           : 0;
@@ -341,7 +334,6 @@ const apiRoutes = new Hono()
         const pipeline = computeProjectPipelineMeta({
           stageText,
           materialCount,
-          missingCount: missingParamCount,
           totalActions: totalActionCount,
           completedActions: completedActionCount,
         });
@@ -358,9 +350,8 @@ const apiRoutes = new Hono()
             pendingActionCount,
             totalActionCount,
             completedActionCount,
-            missingParamCount,
             highConflictCount,
-            blockerCount: missingParamCount,
+            blockerCount: highConflictCount,
             urgentCount,
             materialCount,
             nextDeadline: topPending?.deadline ?? null,
@@ -375,11 +366,11 @@ const apiRoutes = new Hono()
       .sort((a, b) => {
         const aUrg =
           (a.stats.urgentCount ?? 0) * 10 +
-          (a.stats.missingParamCount ?? 0) * 2 +
+          (a.stats.highConflictCount ?? 0) * 3 +
           (a.stats.pendingActionCount ?? 0);
         const bUrg =
           (b.stats.urgentCount ?? 0) * 10 +
-          (b.stats.missingParamCount ?? 0) * 2 +
+          (b.stats.highConflictCount ?? 0) * 3 +
           (b.stats.pendingActionCount ?? 0);
         if (bUrg !== aUrg) return bUrg - aUrg;
         return b.updatedAt - a.updatedAt;
@@ -1002,6 +993,7 @@ const apiRoutes = new Hono()
 
     return c.json({
       project,
+      attentionEnabled: attentionEnabled(projectId),
       currentRevisionId: getProjectCurrentRevisionId(projectId),
       notes,
       people,

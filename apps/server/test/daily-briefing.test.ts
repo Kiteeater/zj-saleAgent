@@ -66,10 +66,15 @@ test("本地昨日边界、项目隔离、行动去重、证据复核和事实�
   for (const id of ["新", "旧"]) {
     sqlite
       .prepare(
-        "INSERT INTO structured_facts VALUES (?, 'a','rev','missing_param','','','','verified',?,'水深','normal','[]','[]','[]','23:30',NULL,NULL,?,0)",
+        "INSERT INTO structured_facts VALUES (?, 'a','rev','conflict_ruling','','','','disputed',?,'口径争议','normal','[]','[]','[]','23:30',NULL,NULL,?,0)",
       )
       .run(id, id, id === "旧" ? "新" : null);
   }
+  sqlite
+    .prepare(
+      "INSERT INTO structured_facts VALUES ('miss-ignored', 'a','rev','missing_param','','','','verified','忽略缺参','水深','high','[]','[]','[]','23:30',NULL,NULL,NULL,0)",
+    )
+    .run();
   const report = await (await request(["a"])).json();
   assert.deepEqual(
     report.items.map((i: { title: string }) => i.title),

@@ -6,8 +6,8 @@ export interface PipelineStageDef {
 
 export const PIPELINE_STAGES: PipelineStageDef[] = [
   { index: 1, label: "初次摸底", shortDesc: "收集首份记录" },
-  { index: 2, label: "纠偏补参", shortDesc: "核实冲突缺参" },
-  { index: 3, label: "分项报价", shortDesc: "按口径出概算" },
+  { index: 2, label: "核实需求", shortDesc: "核对冲突与边界" },
+  { index: 3, label: "分项报价", shortDesc: "按项目出估价" },
   { index: 4, label: "工程排期", shortDesc: "样机进场排期" },
   { index: 5, label: "签约交付", shortDesc: "确认方案验收" },
 ];
@@ -23,29 +23,28 @@ export interface ComputedProjectProgress {
 export function computeProjectProgress(params: {
   stageText: string;
   materialCount: number;
-  missingCount: number;
   totalActions: number;
   completedActions: number;
 }): ComputedProjectProgress {
-  const { stageText, materialCount, missingCount, totalActions, completedActions } = params;
+  const { stageText, materialCount, totalActions, completedActions } = params;
   if (materialCount === 0) {
     return {
       stageIndex: 1,
       stageLabel: "初次摸底",
-      nextStageLabel: "纠偏补参",
+      nextStageLabel: "核实需求",
       readinessPct: 10,
-      unlockHint: "导入首份录音、微信记录或表格后，自动解锁「纠偏补参」关卡",
+      unlockHint: "导入首份录音、微信记录或表格后，自动进入「核实需求」",
     };
   }
 
   let stageIndex = 2;
   if (/(签约|合同|交付|验收|成交)/.test(stageText)) {
     stageIndex = 5;
-  } else if (/(排期|借测|进场|演示)/.test(stageText) && missingCount === 0) {
+  } else if (/(排期|借测|进场|演示)/.test(stageText)) {
     stageIndex = 4;
-  } else if (/(报价|估价|商务)/.test(stageText) && missingCount === 0 && !/暂缓/.test(stageText)) {
+  } else if (/(报价|估价|商务)/.test(stageText) && !/(暂缓|暂不)/.test(stageText)) {
     stageIndex = 3;
-  } else if (missingCount === 0 && totalActions > 0 && completedActions === totalActions) {
+  } else if (totalActions > 0 && completedActions === totalActions) {
     stageIndex = 3;
   } else {
     stageIndex = 2;
@@ -53,25 +52,20 @@ export function computeProjectProgress(params: {
 
   const stage = PIPELINE_STAGES[stageIndex - 1] ?? {
     index: 2,
-    label: "纠偏补参",
-    shortDesc: "消冲突、补参数",
+    label: "核实需求",
+    shortDesc: "核对冲突与边界",
   };
   const nextStage = PIPELINE_STAGES[stageIndex] ?? null;
   const actionRatio = totalActions > 0 ? completedActions / totalActions : 0;
-  const paramRatio = missingCount === 0 ? 1 : Math.max(0.15, 1 - missingCount * 0.2);
   const stageBase = (stageIndex - 1) * 20;
-  const withinStage = Math.round((actionRatio * 0.6 + paramRatio * 0.4) * 20);
+  const withinStage = Math.round(actionRatio * 20);
   const readinessPct = Math.min(98, Math.max(12, stageBase + withinStage));
 
   let unlockHint = "";
   const pendingActions = Math.max(0, totalActions - completedActions);
   if (stageIndex === 2) {
-    if (missingCount > 0 && pendingActions > 0) {
-      unlockHint = `补齐 ${missingCount} 项待补参数、推进 ${pendingActions} 项待办，即可解锁「${nextStage?.label ?? "分项报价"}」`;
-    } else if (missingCount > 0) {
-      unlockHint = `仅剩 ${missingCount} 项阻塞参数，补齐后即可进入「${nextStage?.label ?? "分项报价"}」`;
-    } else if (pendingActions > 0) {
-      unlockHint = `关键参数已齐备，完成剩余 ${pendingActions} 项待办即可推进至「${nextStage?.label ?? "分项报价"}」`;
+    if (pendingActions > 0) {
+      unlockHint = `完成剩余 ${pendingActions} 项待办即可推进至「${nextStage?.label ?? "分项报价"}」`;
     } else {
       unlockHint = "当前阶段条件已满足，可推进至「分项报价」";
     }
@@ -99,7 +93,7 @@ export interface TimelineMilestone {
 
 export function parseTimelineMilestones(timelineOverview: string): TimelineMilestone[] {
   const raw = timelineOverview.trim();
-  if (!raw || raw.includes("暂未录入")) return [];
+  if (!raw || raw.includes("暂未录入") || raw.includes("还没录入")) return [];
 
   const parts = raw
     .split(/\s*(?:→|->|；|;)\s*/)
@@ -108,12 +102,12 @@ export function parseTimelineMilestones(timelineOverview: string): TimelineMiles
 
   return parts.map((segment, idx) => {
     const timeMatch =
-      /^((?:\d+月\d+日|周[一二三四五六日天]|元旦节后|下周[初一二三四五]?|\d+号那周|明天|今天|本周)(?:[（(][^）)]+[）)])?(?:\s*(?:上午|下午|中午前?|午饭前|下班前|\d{1,2}:\d{2}前?|前))?)[：:\s]*(.*)$/.exec(
+      /^((?:\d{1,2}[月/]\d{1,2}日?|周[一二三四五六日天]|元旦节后|下周[初一二三四五]?|\d+号那周|明天|今天|本周)(?:[（(][^）)]+[）)])?(?:\s*(?:上午|下午|中午前?|午饭前|下班前|\d{1,2}:\d{2}前?|前))?)[：:\s]*(.*)$/.exec(
         segment,
       );
-    const timeLabel = timeMatch?.[1]?.trim() || `节点 ${idx + 1}`;
+    const timeLabel = timeMatch?.[1]?.trim() || "";
     const detail = timeMatch?.[2]?.trim() || segment;
-    const isUrgent = /(周[一三四五]|今天|明天|12月2[345]日)/.test(timeLabel);
+    const isUrgent = /(周[一三四五]|今天|明天|12[月/]2[345])/.test(timeLabel || segment);
     return {
       id: `ms-${idx}`,
       timeLabel,
@@ -124,7 +118,7 @@ export function parseTimelineMilestones(timelineOverview: string): TimelineMiles
 }
 
 export function cleanActionTitle(title: string): string {
-  return title.replace(/^【跨项目分流】\s*/, "").trim();
+  return title.replace(/^【(?:跨项目分流|别的项目)】\s*/, "").trim();
 }
 
 export function sanitizeDraftContent(

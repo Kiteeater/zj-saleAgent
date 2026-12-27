@@ -152,14 +152,15 @@ export function prepareContact(personId: string, projectId: string) {
       const sources = fact.anchors.map(verify).filter((source) => source !== null);
       if (!sources.length || sources.length !== fact.anchors.length) return [];
       for (const source of sources) remember(source);
-      if (fact.supersededByFactId || fact.validUntil) return [];
+      if (fact.supersededByFactId || fact.validUntil || fact.category === "missing_param")
+        return [];
       const risk =
         fact.status === "disputed" ||
         ["redline_rule", "capability_boundary", "conflict_ruling"].includes(fact.category) ||
         ["high", "critical"].includes(fact.severity);
       const action = fact.category === "confirmed_action" && fact.status !== "disputed";
-      const missing = fact.category === "missing_param" || fact.status === "pending";
-      if (!risk && !action && !missing) return [];
+      const pending = fact.status === "pending";
+      if (!risk && !action && !pending) return [];
       return [
         {
           id: fact.id,
