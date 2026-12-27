@@ -31,6 +31,36 @@ const KNOWN_PART_TYPES = new Set([
   "confirmation",
 ]);
 
+const VALID_CLAIM_KINDS = new Set<HarnessClaimKind>([
+  "fact",
+  "estimate",
+  "limit",
+  "request",
+  "status",
+  "conflict",
+  "risk",
+  "suggestion",
+  "audit",
+]);
+
+const VALID_CHANGE_STATUSES = new Set(["verified", "pending_confirmation", "disputed"]);
+const VALID_TASK_STATUSES = new Set(["requested", "confirmed", "pending", "done"]);
+const VALID_GAP_KINDS = new Set([
+  "not_found",
+  "unverified",
+  "budget_truncated",
+  "source_unavailable",
+  "missing_param",
+  "capability_risk",
+]);
+const VALID_SEARCH_STATUSES = new Set([
+  "complete",
+  "not_found",
+  "budget_truncated",
+  "source_unavailable",
+  "offline",
+]);
+
 const CROSS_PROJECT_NOISE_WORDS = ["望桐桥", "7号墩", "七号墩", "北洄河", "CT-26110"];
 
 const POSITIVE_COMMITMENT_PATTERNS = [
@@ -113,7 +143,8 @@ export function isSafeWhitelistedUrl(rawUrl: string): boolean {
   return false;
 }
 
-export function sanitizeHarnessInlineText(rawInput: string): string {
+export function sanitizeHarnessInlineText(rawInput: string | null | undefined): string {
+  if (typeof rawInput !== "string") return "";
   let out = rawInput;
   out = out.replace(/<script[\s\S]*?<\/script>/gi, "");
   out = out.replace(/<style[\s\S]*?<\/style>/gi, "");
@@ -477,7 +508,13 @@ function buildFallbackTextFromVerifiedParts(
         `${part.label}：${part.beforeText} → ${part.afterText}（${statusText}${deltaSeg}）${basisSeg}${formatCiteSuffix(part.claimIds)}`,
       );
     } else if (part.type === "task") {
-      const due = part.dueText ? `${part.dueText}回复` : (part.title ?? "待跟进事项");
+      const due = part.title
+        ? part.dueText && !part.title.includes(part.dueText)
+          ? `${part.title}（${part.dueText}）`
+          : part.title
+        : part.dueText
+          ? `${part.dueText}回复`
+          : "待跟进事项";
       const owner = part.ownerLabel?.trim() || "负责人未定";
       lines.push(
         `请求：${due.replace(/回复回复$/, "回复")} · ${owner}${formatCiteSuffix(part.claimIds)}`,
@@ -534,6 +571,326 @@ export function applyRichAnswerFeatureFlag(answer: HarnessAnswerV1): HarnessAnsw
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function asNonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function asOptionalString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function asOptionalNullableString(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === "string" ? value : undefined;
+}
+
+function asOptionalFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+export function validateAndNormalizeDraftAnswer(
+  raw: unknown,
+):
+  | { ok: true; draft: DraftHarnessAnswerInput }
+  | { ok: false; errors: string[]; partialDraft: DraftHarnessAnswerInput } {
+  const empty: DraftHarnessAnswerInput = { evidences: [], claims: [], parts: [] };
+  if (!isPlainObject(raw)) {
+    return {
+      ok: false,
+      errors: ["draft 必须是包含 evidences、claims、parts 的 JSON 对象"],
+      partialDraft: empty,
+    };
+  }
+
+  const errors: string[] = [];
+  const evidences: DraftEvidenceCandidate[] = [];
+  const claims: DraftClaimCandidate[] = [];
+  const parts: HarnessAnswerPart[] = [];
+
+  if (!Array.isArray(raw.evidences)) {
+    errors.push("draft.evidences 必须是数组");
+  } else {
+    for (let i = 0; i < raw.evidences.length; i++) {
+      const item = raw.evidences[i];
+      if (!isPlainObject(item)) {
+        errors.push(`evidences[${i}] 必须是对象`);
+        continue;
+      }
+      const materialId = asNonEmptyString(item.materialId);
+      const quote = asNonEmptyString(item.quote);
+      if (!materialId) {
+        errors.push(`evidences[${i}].materialId 必须是非空字符串`);
+      }
+      if (!quote) {
+        errors.push(`evidences[${i}].quote 必须是非空字符串`);
+      }
+      if (!materialId || !quote) continue;
+      evidences.push({
+        id: asOptionalString(item.id),
+        materialId,
+        quote,
+        segmentId: asOptionalNullableString(item.segmentId),
+        startOffset: asOptionalFiniteNumber(item.startOffset),
+        endOffset: asOptionalFiniteNumber(item.endOffset),
+        occurrenceIndex: asOptionalFiniteNumber(item.occurrenceIndex),
+        speaker: asOptionalNullableString(item.speaker),
+        occurredAt: asOptionalNullableString(item.occurredAt),
+        paragraphIndex: asOptionalFiniteNumber(item.paragraphIndex),
+        sheetName: asOptionalString(item.sheetName),
+        cellRef: asOptionalString(item.cellRef),
+      });
+    }
+  }
+
+  const declaredEvidenceIds = new Set(
+    evidences.map((ev, idx) => ev.id?.trim() || `draft_ev_${idx + 1}`),
+  );
+
+  if (!Array.isArray(raw.claims)) {
+    errors.push("draft.claims 必须是数组");
+  } else {
+    for (let i = 0; i < raw.claims.length; i++) {
+      const item = raw.claims[i];
+      if (!isPlainObject(item)) {
+        errors.push(`claims[${i}] 必须是对象`);
+        continue;
+      }
+      const kind =
+        typeof item.kind === "string" && VALID_CLAIM_KINDS.has(item.kind as HarnessClaimKind)
+          ? (item.kind as HarnessClaimKind)
+          : null;
+      const text = asNonEmptyString(item.text);
+      const evidenceIds = asStringArray(item.evidenceIds);
+      if (!kind) {
+        errors.push(
+          `claims[${i}].kind 无效，须为 fact/estimate/limit/request/status/conflict/risk/suggestion 之一`,
+        );
+      }
+      if (!text) {
+        errors.push(`claims[${i}].text 必须是非空字符串`);
+      }
+      if (!evidenceIds) {
+        errors.push(`claims[${i}].evidenceIds 必须是字符串数组`);
+      } else if (kind && kind !== "suggestion" && kind !== "audit" && evidenceIds.length === 0) {
+        errors.push(`claims[${i}].evidenceIds 不能为空，非建议结论必须绑定证据 ID`);
+      } else if (
+        kind &&
+        kind !== "suggestion" &&
+        kind !== "audit" &&
+        evidenceIds.some((eid) => !declaredEvidenceIds.has(eid))
+      ) {
+        errors.push(
+          `claims[${i}].evidenceIds 引用了未在 evidences 中声明的 ID，请先在 evidences 中补全对应 id、materialId 和逐字 quote`,
+        );
+      }
+      if (!kind || !text || !evidenceIds) continue;
+      claims.push({
+        id: asOptionalString(item.id),
+        kind,
+        projectId: asOptionalString(item.projectId),
+        evidenceIds,
+        factId: asOptionalNullableString(item.factId),
+        auditId: asOptionalNullableString(item.auditId),
+        text,
+        amountValue: item.amountValue === null ? null : asOptionalFiniteNumber(item.amountValue),
+        amountUnit: asOptionalNullableString(item.amountUnit),
+        amountCurrency: asOptionalNullableString(item.amountCurrency),
+        amountBasis: asOptionalNullableString(item.amountBasis),
+      });
+    }
+  }
+
+  if (!Array.isArray(raw.parts)) {
+    errors.push("draft.parts 必须是数组");
+  } else {
+    for (let i = 0; i < raw.parts.length; i++) {
+      const item = raw.parts[i];
+      if (!isPlainObject(item)) {
+        errors.push(`parts[${i}] 必须是对象`);
+        continue;
+      }
+      const partType = asNonEmptyString(item.type);
+      if (!partType) {
+        errors.push(`parts[${i}].type 必须是非空字符串`);
+        continue;
+      }
+      if (partType === "confirmation") {
+        errors.push(`parts[${i}] 禁止提交 confirmation 块`);
+        continue;
+      }
+      if (partType === "evidence") {
+        continue;
+      }
+      if (partType === "markdown") {
+        const text = asNonEmptyString(item.text);
+        const claimIds = asStringArray(item.claimIds);
+        const isSuggestion = item.isSuggestion === true;
+        if (!text) {
+          errors.push(`parts[${i}] (markdown) 缺少非空字符串字段 text`);
+          continue;
+        }
+        if (!claimIds) {
+          errors.push(`parts[${i}] (markdown) 缺少字符串数组字段 claimIds`);
+          continue;
+        }
+        parts.push({
+          type: "markdown",
+          text,
+          claimIds,
+          ...(isSuggestion ? { isSuggestion: true } : {}),
+        });
+        continue;
+      }
+      if (partType === "change") {
+        const label = asNonEmptyString(item.label);
+        const field = asNonEmptyString(item.field);
+        const beforeText = asNonEmptyString(item.beforeText);
+        const afterText = asNonEmptyString(item.afterText);
+        const status =
+          typeof item.status === "string" && VALID_CHANGE_STATUSES.has(item.status)
+            ? (item.status as "verified" | "pending_confirmation" | "disputed")
+            : null;
+        const claimIds = asStringArray(item.claimIds);
+        if (!label || !field || !beforeText || !afterText || !status || !claimIds) {
+          errors.push(
+            `parts[${i}] (change) 必须包含 label、field、beforeText、afterText、status(verified|pending_confirmation|disputed) 和 claimIds`,
+          );
+          continue;
+        }
+        parts.push({
+          type: "change",
+          label,
+          field,
+          beforeText,
+          afterText,
+          deltaText: asOptionalNullableString(item.deltaText) ?? null,
+          unit: asOptionalNullableString(item.unit) ?? null,
+          basisNote: asOptionalNullableString(item.basisNote) ?? null,
+          status,
+          claimIds,
+        });
+        continue;
+      }
+      if (partType === "task") {
+        const status =
+          typeof item.status === "string" && VALID_TASK_STATUSES.has(item.status)
+            ? (item.status as "requested" | "confirmed" | "pending" | "done")
+            : null;
+        const claimIds = asStringArray(item.claimIds);
+        if (!status || !claimIds) {
+          errors.push(
+            `parts[${i}] (task) 必须包含 status(requested|confirmed|pending|done) 和 claimIds`,
+          );
+          continue;
+        }
+        const title = asNonEmptyString(item.title);
+        parts.push({
+          type: "task",
+          ...(title ? { title } : {}),
+          status,
+          dueText: asOptionalNullableString(item.dueText) ?? null,
+          dueAt: asOptionalNullableString(item.dueAt) ?? null,
+          ownerId: asOptionalNullableString(item.ownerId) ?? null,
+          ownerLabel: asOptionalNullableString(item.ownerLabel) ?? null,
+          claimIds,
+        });
+        continue;
+      }
+      if (partType === "risk") {
+        const summary = asNonEmptyString(item.summary);
+        const claimIds = asStringArray(item.claimIds) ?? [];
+        const gapKind =
+          typeof item.gapKind === "string" && VALID_GAP_KINDS.has(item.gapKind)
+            ? (item.gapKind as
+                | "not_found"
+                | "unverified"
+                | "budget_truncated"
+                | "source_unavailable"
+                | "missing_param"
+                | "capability_risk")
+            : undefined;
+        if (!summary) {
+          errors.push(`parts[${i}] (risk) 缺少非空字符串字段 summary`);
+          continue;
+        }
+        parts.push({
+          type: "risk",
+          summary,
+          ...(gapKind ? { gapKind } : {}),
+          detail: asOptionalNullableString(item.detail) ?? null,
+          claimIds,
+        });
+        continue;
+      }
+      if (partType === "timeline") {
+        if (!Array.isArray(item.items) || item.items.length === 0) {
+          errors.push(`parts[${i}] (timeline) 必须包含非空数组 items`);
+          continue;
+        }
+        const validItems: Extract<KnownHarnessAnswerPart, { type: "timeline" }>["items"] = [];
+        for (let j = 0; j < item.items.length; j++) {
+          const entry = item.items[j];
+          if (!isPlainObject(entry)) {
+            errors.push(`parts[${i}].items[${j}] 必须是对象`);
+            continue;
+          }
+          const label = asNonEmptyString(entry.label);
+          const text = asNonEmptyString(entry.text);
+          const claimIds = asStringArray(entry.claimIds);
+          if (!label || !text || !claimIds) {
+            errors.push(`parts[${i}].items[${j}] 必须包含 label、text 和 claimIds`);
+            continue;
+          }
+          validItems.push({
+            label,
+            timeText: asOptionalNullableString(entry.timeText) ?? null,
+            ...(entry.isInternalStatus === true ? { isInternalStatus: true } : {}),
+            text,
+            claimIds,
+          });
+        }
+        if (validItems.length > 0) {
+          parts.push({ type: "timeline", items: validItems });
+        }
+        continue;
+      }
+      errors.push(`parts[${i}].type=${partType} 不受支持，须为 markdown/change/task/risk/timeline`);
+    }
+  }
+
+  const searchStatus =
+    typeof raw.searchStatus === "string" && VALID_SEARCH_STATUSES.has(raw.searchStatus)
+      ? (raw.searchStatus as DraftHarnessAnswerInput["searchStatus"])
+      : undefined;
+
+  const draft: DraftHarnessAnswerInput = {
+    evidences,
+    claims,
+    parts,
+    ...(searchStatus ? { searchStatus } : {}),
+    ...(raw.nextCursor === null || typeof raw.nextCursor === "string"
+      ? { nextCursor: raw.nextCursor }
+      : {}),
+    ...(typeof raw.includePendingConfirmations === "boolean"
+      ? { includePendingConfirmations: raw.includePendingConfirmations }
+      : {}),
+  };
+
+  if (errors.length > 0) {
+    return { ok: false, errors, partialDraft: draft };
+  }
+  return { ok: true, draft };
+}
+
 export function verifyAndFinalizeHarnessAnswer(params: {
   scope: BoundTurnScope;
   draft: DraftHarnessAnswerInput;
@@ -553,28 +910,40 @@ export function verifyAndFinalizeHarnessAnswer(params: {
     } {
   const { scope, draft, isFinalAttempt = false } = params;
   const strippedReasons: string[] = [];
+  const rawEvidences = Array.isArray(draft?.evidences) ? draft.evidences : [];
+  const rawClaims = Array.isArray(draft?.claims) ? draft.claims : [];
+  const rawParts = Array.isArray(draft?.parts) ? draft.parts : [];
 
   const draftEvIdToVerifiedId = new Map<string, string>();
   const verifiedEvidences: HarnessEvidenceItem[] = [];
   const dedupCoordToId = new Map<string, string>();
 
-  for (let i = 0; i < draft.evidences.length; i++) {
-    const cand = draft.evidences[i];
-    if (!cand) continue;
-    const rawDraftId = cand.id?.trim() || `draft_ev_${i + 1}`;
+  for (let i = 0; i < rawEvidences.length; i++) {
+    const cand = rawEvidences[i];
+    if (!isPlainObject(cand)) {
+      strippedReasons.push(`证据项 #${i + 1} 结构无效已忽略`);
+      continue;
+    }
+    const materialId = asNonEmptyString(cand.materialId);
+    const quote = asNonEmptyString(cand.quote);
+    if (!materialId || !quote) {
+      strippedReasons.push(`证据项 #${i + 1} 缺少材料 ID 或逐字原句已忽略`);
+      continue;
+    }
+    const rawDraftId = asNonEmptyString(cand.id) || `draft_ev_${i + 1}`;
     const resolved = resolveScopedEvidence({
       scope,
-      materialId: cand.materialId,
-      quote: cand.quote,
-      segmentId: cand.segmentId,
-      startOffset: cand.startOffset,
-      endOffset: cand.endOffset,
-      occurrenceIndex: cand.occurrenceIndex,
-      speaker: cand.speaker,
-      occurredAt: cand.occurredAt,
-      paragraphIndex: cand.paragraphIndex,
-      sheetName: cand.sheetName,
-      cellRef: cand.cellRef,
+      materialId,
+      quote,
+      segmentId: asOptionalNullableString(cand.segmentId),
+      startOffset: asOptionalFiniteNumber(cand.startOffset),
+      endOffset: asOptionalFiniteNumber(cand.endOffset),
+      occurrenceIndex: asOptionalFiniteNumber(cand.occurrenceIndex),
+      speaker: asOptionalNullableString(cand.speaker),
+      occurredAt: asOptionalNullableString(cand.occurredAt),
+      paragraphIndex: asOptionalFiniteNumber(cand.paragraphIndex),
+      sheetName: asOptionalString(cand.sheetName),
+      cellRef: asOptionalString(cand.cellRef),
     });
 
     if (!resolved.ok) {
@@ -603,32 +972,49 @@ export function verifyAndFinalizeHarnessAnswer(params: {
   const draftClaimIdToVerifiedId = new Map<string, string>();
   const verifiedClaims: HarnessClaimItem[] = [];
 
-  for (let i = 0; i < draft.claims.length; i++) {
-    const cand = draft.claims[i];
-    if (!cand) continue;
-    const rawClaimId = cand.id?.trim() || `draft_claim_${i + 1}`;
+  for (let i = 0; i < rawClaims.length; i++) {
+    const cand = rawClaims[i];
+    if (!isPlainObject(cand)) {
+      strippedReasons.push(`结论项 #${i + 1} 结构无效已忽略`);
+      continue;
+    }
+    const rawClaimId = asNonEmptyString(cand.id) || `draft_claim_${i + 1}`;
+    const kind =
+      typeof cand.kind === "string" && VALID_CLAIM_KINDS.has(cand.kind as HarnessClaimKind)
+        ? (cand.kind as HarnessClaimKind)
+        : null;
+    if (!kind) {
+      strippedReasons.push(`结论项 #${i + 1} 类型无效已忽略`);
+      continue;
+    }
 
-    if (cand.projectId && cand.projectId !== scope.projectId) {
+    if (
+      typeof cand.projectId === "string" &&
+      cand.projectId &&
+      cand.projectId !== scope.projectId
+    ) {
       strippedReasons.push(`结论越出本轮项目范围：${cand.projectId}`);
       continue;
     }
 
-    const cleanText = sanitizeHarnessInlineText(cand.text);
+    const cleanText = sanitizeHarnessInlineText(asOptionalString(cand.text));
     if (!cleanText) {
+      strippedReasons.push(`结论项 #${i + 1} 缺少有效正文已忽略`);
       continue;
     }
 
+    const candidateEvIds = asStringArray(cand.evidenceIds) ?? [];
     const mappedEvIds = [
       ...new Set(
-        cand.evidenceIds
+        candidateEvIds
           .map((id) => draftEvIdToVerifiedId.get(id))
           .filter((id): id is string => Boolean(id)),
       ),
     ];
 
-    if (cand.kind === "audit" && scope.allowedMaterialIds) continue;
-    if (cand.kind === "audit") {
-      const auditId = cand.auditId?.trim();
+    if (kind === "audit" && scope.allowedMaterialIds) continue;
+    if (kind === "audit") {
+      const auditId = asNonEmptyString(cand.auditId) ?? undefined;
       const validDecision = auditId
         ? db
             .select({ id: archiveJobDecisions.id })
@@ -658,7 +1044,7 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         strippedReasons.push(`审计记录引用无效或不属于当前项目：${auditId ?? "空"}`);
         continue;
       }
-    } else if (cand.kind !== "suggestion" && mappedEvIds.length === 0) {
+    } else if (kind !== "suggestion" && mappedEvIds.length === 0) {
       strippedReasons.push(`结论缺少通过核验的原话证据：「${cleanText.slice(0, 36)}」`);
       continue;
     }
@@ -667,9 +1053,9 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       .map((id) => verifiedEvById.get(id))
       .filter((e): e is HarnessEvidenceItem => Boolean(e));
 
-    if (cand.kind !== "suggestion" && cand.kind !== "audit") {
+    if (kind !== "suggestion" && kind !== "audit") {
       const gate = checkCommitmentAndNegationGate({
-        claim: { ...cand, text: cleanText },
+        claim: { kind, evidenceIds: candidateEvIds, text: cleanText },
         linkedEvidences,
         scope,
       });
@@ -696,53 +1082,74 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       continue;
     }
 
-    const parsedAmt = parseIntegerAmountSpec(cleanText, cand.amountBasis);
+    const amountBasis = asOptionalNullableString(cand.amountBasis) ?? null;
+    const parsedAmt = parseIntegerAmountSpec(cleanText, amountBasis);
     const nextClaimId = `k${verifiedClaims.length + 1}`;
     verifiedClaims.push({
       id: nextClaimId,
-      kind: cand.kind,
+      kind,
       projectId: scope.projectId,
-      evidenceIds: cand.kind === "audit" ? [] : mappedEvIds,
-      factId: cand.factId ?? null,
-      auditId: cand.auditId ?? null,
+      evidenceIds: kind === "audit" ? [] : mappedEvIds,
+      factId: asOptionalNullableString(cand.factId) ?? null,
+      auditId: asOptionalNullableString(cand.auditId) ?? null,
       text: cleanText,
-      amountValue: cand.amountValue ?? parsedAmt?.value ?? null,
-      amountUnit: cand.amountUnit ?? parsedAmt?.unit ?? null,
-      amountCurrency: cand.amountCurrency ?? parsedAmt?.currency ?? null,
-      amountBasis: cand.amountBasis ?? parsedAmt?.basis ?? null,
+      amountValue: asOptionalFiniteNumber(cand.amountValue) ?? parsedAmt?.value ?? null,
+      amountUnit: asOptionalNullableString(cand.amountUnit) ?? parsedAmt?.unit ?? null,
+      amountCurrency: asOptionalNullableString(cand.amountCurrency) ?? parsedAmt?.currency ?? null,
+      amountBasis: amountBasis ?? parsedAmt?.basis ?? null,
     });
     draftClaimIdToVerifiedId.set(rawClaimId, nextClaimId);
   }
 
   const verifiedClaimById = new Map(verifiedClaims.map((c) => [c.id, c]));
-  const mapClaimIds = (ids: string[] | undefined): string[] => {
-    if (!ids) return [];
+  const mapClaimIds = (ids: unknown): string[] => {
+    const strIds = asStringArray(ids);
+    if (!strIds) return [];
     return [
       ...new Set(
-        ids.map((id) => draftClaimIdToVerifiedId.get(id)).filter((id): id is string => Boolean(id)),
+        strIds
+          .map((id) => draftClaimIdToVerifiedId.get(id))
+          .filter((id): id is string => Boolean(id)),
       ),
     ];
   };
 
   const partTextsForRedline: string[] = [];
-  for (const rawPart of draft.parts) {
+  for (const rawPart of rawParts) {
+    if (!isPlainObject(rawPart) || typeof rawPart.type !== "string") continue;
     if (!KNOWN_PART_TYPES.has(rawPart.type)) continue;
-    const p = rawPart as KnownHarnessAnswerPart;
-    if (p.type === "markdown") partTextsForRedline.push(sanitizeHarnessInlineText(p.text));
-    if (p.type === "change") {
+    if (rawPart.type === "markdown" && typeof rawPart.text === "string") {
+      partTextsForRedline.push(sanitizeHarnessInlineText(rawPart.text));
+    }
+    if (rawPart.type === "change") {
       partTextsForRedline.push(
-        sanitizeHarnessInlineText(`${p.label} ${p.beforeText} ${p.afterText}`),
+        sanitizeHarnessInlineText(
+          `${asOptionalString(rawPart.label) ?? ""} ${asOptionalString(rawPart.beforeText) ?? ""} ${asOptionalString(rawPart.afterText) ?? ""}`,
+        ),
       );
     }
-    if (p.type === "risk") {
-      partTextsForRedline.push(sanitizeHarnessInlineText(`${p.summary} ${p.detail ?? ""}`));
+    if (rawPart.type === "risk") {
+      partTextsForRedline.push(
+        sanitizeHarnessInlineText(
+          `${asOptionalString(rawPart.summary) ?? ""} ${asOptionalString(rawPart.detail) ?? ""}`,
+        ),
+      );
     }
-    if (p.type === "task") {
-      partTextsForRedline.push(sanitizeHarnessInlineText(`${p.title ?? ""} ${p.dueText ?? ""}`));
+    if (rawPart.type === "task") {
+      partTextsForRedline.push(
+        sanitizeHarnessInlineText(
+          `${asOptionalString(rawPart.title) ?? ""} ${asOptionalString(rawPart.dueText) ?? ""}`,
+        ),
+      );
     }
-    if (p.type === "timeline") {
-      for (const it of p.items) {
-        partTextsForRedline.push(sanitizeHarnessInlineText(`${it.label} ${it.text}`));
+    if (rawPart.type === "timeline" && Array.isArray(rawPart.items)) {
+      for (const it of rawPart.items) {
+        if (!isPlainObject(it)) continue;
+        partTextsForRedline.push(
+          sanitizeHarnessInlineText(
+            `${asOptionalString(it.label) ?? ""} ${asOptionalString(it.text) ?? ""}`,
+          ),
+        );
       }
     }
   }
@@ -762,7 +1169,11 @@ export function verifyAndFinalizeHarnessAnswer(params: {
 
   const finalizedParts: HarnessAnswerPart[] = [];
 
-  for (const rawPart of draft.parts) {
+  for (const rawPart of rawParts) {
+    if (!isPlainObject(rawPart) || typeof rawPart.type !== "string") {
+      strippedReasons.push("存在缺少类型的信息块已忽略");
+      continue;
+    }
     if (rawPart.type === "confirmation") {
       strippedReasons.push("已丢弃非服务端签发的伪造确认块");
       continue;
@@ -773,17 +1184,19 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       continue;
     }
 
-    const part = rawPart as KnownHarnessAnswerPart;
-
-    if (part.type === "markdown") {
-      const cleanText = sanitizeHarnessInlineText(part.text);
-      if (!cleanText) continue;
+    if (rawPart.type === "markdown") {
+      const cleanText = sanitizeHarnessInlineText(asOptionalString(rawPart.text));
+      if (!cleanText) {
+        strippedReasons.push("已忽略缺少正文的 markdown 信息块");
+        continue;
+      }
       if (checkAudienceAndPolicyRedlines({ scope, texts: [cleanText] }).length > 0) {
         strippedReasons.push("已剥离触碰受众或跨项目红线的段落");
         continue;
       }
-      const mappedClaims = mapClaimIds(part.claimIds);
-      if (!part.isSuggestion && mappedClaims.length === 0) {
+      const mappedClaims = mapClaimIds(rawPart.claimIds);
+      const isSuggestion = rawPart.isSuggestion === true;
+      if (!isSuggestion && mappedClaims.length === 0) {
         continue;
       }
       const hasPositiveCommitment = POSITIVE_COMMITMENT_PATTERNS.some(
@@ -808,18 +1221,26 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         type: "markdown",
         text: cleanText,
         claimIds: mappedClaims,
-        ...(part.isSuggestion ? { isSuggestion: true } : {}),
+        ...(isSuggestion ? { isSuggestion: true } : {}),
       });
       continue;
     }
 
-    if (part.type === "change") {
-      const mappedClaims = mapClaimIds(part.claimIds);
+    if (rawPart.type === "change") {
+      const mappedClaims = mapClaimIds(rawPart.claimIds);
       if (mappedClaims.length === 0) continue;
-      const beforeClean = sanitizeHarnessInlineText(part.beforeText);
-      const afterClean = sanitizeHarnessInlineText(part.afterText);
-      const labelClean = sanitizeHarnessInlineText(part.label);
-      const fieldClean = sanitizeHarnessInlineText(part.field);
+      const beforeClean = sanitizeHarnessInlineText(asOptionalString(rawPart.beforeText));
+      const afterClean = sanitizeHarnessInlineText(asOptionalString(rawPart.afterText));
+      if (!beforeClean || !afterClean) {
+        strippedReasons.push("已忽略缺少变更前后文本的 change 信息块");
+        continue;
+      }
+      const labelClean = sanitizeHarnessInlineText(asOptionalString(rawPart.label));
+      const fieldClean = sanitizeHarnessInlineText(asOptionalString(rawPart.field));
+      const changeStatus =
+        typeof rawPart.status === "string" && VALID_CHANGE_STATUSES.has(rawPart.status)
+          ? (rawPart.status as "verified" | "pending_confirmation" | "disputed")
+          : "verified";
       if (
         checkAudienceAndPolicyRedlines({
           scope,
@@ -847,31 +1268,37 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         beforeText: beforeClean,
         afterText: afterClean,
         deltaText: delta.deltaText,
-        unit: delta.unit ?? part.unit ?? null,
+        unit: delta.unit ?? asOptionalNullableString(rawPart.unit) ?? null,
         basisNote: delta.basisNote,
-        status: part.status,
+        status: changeStatus,
         claimIds: mappedClaims,
       });
       continue;
     }
 
-    if (part.type === "task") {
-      const mappedClaims = mapClaimIds(part.claimIds);
+    if (rawPart.type === "task") {
+      const mappedClaims = mapClaimIds(rawPart.claimIds);
       if (mappedClaims.length === 0) continue;
       const linkedEvs = mappedClaims
         .flatMap((cid) => verifiedClaimById.get(cid)?.evidenceIds ?? [])
         .map((eid) => verifiedEvById.get(eid))
         .filter((e): e is HarnessEvidenceItem => Boolean(e));
       const evTextBlob = linkedEvs.map((e) => `${e.quote} ${e.occurredAt ?? ""}`).join(" ");
+      const evOwnerBlob = linkedEvs
+        .map((e) => `${/我负责|由我|我来/.test(e.quote) ? (e.speaker ?? "") : ""} ${e.quote}`)
+        .join(" ");
 
-      let verifiedDueAt = part.dueAt ? sanitizeHarnessInlineText(part.dueAt) : null;
+      const rawDueAt = asOptionalString(rawPart.dueAt);
+      let verifiedDueAt = rawDueAt ? sanitizeHarnessInlineText(rawDueAt) : null;
       if (verifiedDueAt && !evTextBlob.includes(verifiedDueAt)) {
         verifiedDueAt = null;
       }
 
-      let verifiedOwnerLabel = part.ownerLabel ? sanitizeHarnessInlineText(part.ownerLabel) : null;
-      let verifiedOwnerId = part.ownerId ? sanitizeHarnessInlineText(part.ownerId) : null;
-      if (verifiedOwnerLabel && !evTextBlob.includes(verifiedOwnerLabel)) {
+      const rawOwnerLabel = asOptionalString(rawPart.ownerLabel);
+      const rawOwnerId = asOptionalString(rawPart.ownerId);
+      let verifiedOwnerLabel = rawOwnerLabel ? sanitizeHarnessInlineText(rawOwnerLabel) : null;
+      let verifiedOwnerId = rawOwnerId ? sanitizeHarnessInlineText(rawOwnerId) : null;
+      if (verifiedOwnerLabel && !evOwnerBlob.includes(verifiedOwnerLabel)) {
         verifiedOwnerLabel = null;
         verifiedOwnerId = null;
       }
@@ -879,7 +1306,10 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         verifiedOwnerId = null;
       }
 
-      let verifiedStatus = part.status;
+      let verifiedStatus: "requested" | "confirmed" | "pending" | "done" =
+        typeof rawPart.status === "string" && VALID_TASK_STATUSES.has(rawPart.status)
+          ? (rawPart.status as "requested" | "confirmed" | "pending" | "done")
+          : "requested";
       if (
         (verifiedStatus === "confirmed" || verifiedStatus === "done") &&
         !linkedEvs.some((e) => isOurSideExplicitCommitmentQuote(e, e.quote))
@@ -887,12 +1317,14 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         verifiedStatus = "requested";
       }
 
+      const rawTitle = asOptionalString(rawPart.title);
+      const rawDueText = asOptionalString(rawPart.dueText);
       finalizedParts.push({
         type: "task",
-        ...(part.title ? { title: sanitizeHarnessInlineText(part.title) } : {}),
+        ...(rawTitle ? { title: sanitizeHarnessInlineText(rawTitle) } : {}),
         claimIds: mappedClaims,
         status: verifiedStatus,
-        dueText: part.dueText ? sanitizeHarnessInlineText(part.dueText) : null,
+        dueText: rawDueText ? sanitizeHarnessInlineText(rawDueText) : null,
         dueAt: verifiedDueAt,
         ownerId: verifiedOwnerId,
         ownerLabel: verifiedOwnerLabel,
@@ -900,39 +1332,59 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       continue;
     }
 
-    if (part.type === "risk") {
-      const summaryClean = sanitizeHarnessInlineText(part.summary);
-      if (!summaryClean) continue;
+    if (rawPart.type === "risk") {
+      const summaryClean = sanitizeHarnessInlineText(asOptionalString(rawPart.summary));
+      if (!summaryClean) {
+        strippedReasons.push("已忽略缺少摘要的 risk 信息块");
+        continue;
+      }
       if (checkAudienceAndPolicyRedlines({ scope, texts: [summaryClean] }).length > 0) {
         continue;
       }
-      const mappedClaims = mapClaimIds(part.claimIds);
+      const mappedClaims = mapClaimIds(rawPart.claimIds);
+      const gapKind =
+        typeof rawPart.gapKind === "string" && VALID_GAP_KINDS.has(rawPart.gapKind)
+          ? (rawPart.gapKind as
+              | "not_found"
+              | "unverified"
+              | "budget_truncated"
+              | "source_unavailable"
+              | "missing_param"
+              | "capability_risk")
+          : undefined;
       const allowsEmptyClaims =
-        part.gapKind === "not_found" ||
-        part.gapKind === "unverified" ||
-        part.gapKind === "budget_truncated" ||
-        part.gapKind === "source_unavailable" ||
-        part.gapKind === "missing_param";
+        gapKind === "not_found" ||
+        gapKind === "unverified" ||
+        gapKind === "budget_truncated" ||
+        gapKind === "source_unavailable" ||
+        gapKind === "missing_param";
       if (!allowsEmptyClaims && mappedClaims.length === 0) {
         continue;
       }
+      const rawDetail = asOptionalString(rawPart.detail);
       finalizedParts.push({
         type: "risk",
         summary: summaryClean,
-        ...(part.gapKind ? { gapKind: part.gapKind } : {}),
-        detail: part.detail ? sanitizeHarnessInlineText(part.detail) : null,
+        ...(gapKind ? { gapKind } : {}),
+        detail: rawDetail ? sanitizeHarnessInlineText(rawDetail) : null,
         claimIds: mappedClaims,
       });
       continue;
     }
 
-    if (part.type === "timeline") {
+    if (rawPart.type === "timeline") {
+      if (!Array.isArray(rawPart.items)) {
+        strippedReasons.push("已忽略缺少时间线条目的 timeline 信息块");
+        continue;
+      }
       const validItems: Extract<KnownHarnessAnswerPart, { type: "timeline" }>["items"] = [];
-      for (const item of part.items) {
+      for (const item of rawPart.items) {
+        if (!isPlainObject(item)) continue;
         const mappedClaims = mapClaimIds(item.claimIds);
         if (mappedClaims.length === 0) continue;
-        const cleanLabel = sanitizeHarnessInlineText(item.label);
-        const cleanText = sanitizeHarnessInlineText(item.text);
+        const cleanLabel = sanitizeHarnessInlineText(asOptionalString(item.label));
+        const cleanText = sanitizeHarnessInlineText(asOptionalString(item.text));
+        if (!cleanText) continue;
         if (
           checkAudienceAndPolicyRedlines({
             scope,
@@ -948,12 +1400,13 @@ export function verifyAndFinalizeHarnessAnswer(params: {
         const timeAllowedBlob = linkedEvs
           .map((e) => `${e.occurredAt ?? ""} ${e.quote} ${e.materialTitle}`)
           .join(" ");
-        let verifiedTimeText = item.timeText ? sanitizeHarnessInlineText(item.timeText) : null;
+        const rawTimeText = asOptionalString(item.timeText);
+        let verifiedTimeText = rawTimeText ? sanitizeHarnessInlineText(rawTimeText) : null;
         if (verifiedTimeText && !timeAllowedBlob.includes(verifiedTimeText)) {
           verifiedTimeText = null;
         }
         const isInternal =
-          Boolean(item.isInternalStatus) || /研发|内部|技术评估/.test(`${cleanLabel} ${cleanText}`);
+          item.isInternalStatus === true || /研发|内部|技术评估/.test(`${cleanLabel} ${cleanText}`);
         if (
           isInternal &&
           verifiedTimeText &&
@@ -978,12 +1431,12 @@ export function verifyAndFinalizeHarnessAnswer(params: {
     }
   }
 
-  const searchStatus = draft.searchStatus ?? "complete";
+  const searchStatus = draft?.searchStatus ?? "complete";
 
   if (
     verifiedClaims.length === 0 &&
     searchStatus === "complete" &&
-    draft.claims.length > 0 &&
+    rawClaims.length > 0 &&
     !isFinalAttempt
   ) {
     return {
