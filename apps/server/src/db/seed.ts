@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { KnowledgeCardType, KnowledgeVault } from "@cangting/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import { syncObsidianVaultFromRun } from "../vault/vault-manager.js";
 import { db, ensureTables, getVaultDir } from "./index.js";
 import {
@@ -9,6 +10,7 @@ import {
   chatMessages,
   knowledgeCards,
   peopleProfiles,
+  personProjectMemberships,
   projects,
   sourceMaterials,
   vaultNotes,
@@ -251,6 +253,56 @@ export function initializeProjectRecord(params: {
   }
 }
 
+function seedSceneCMembers() {
+  const projectId = SCENE_C_PROJECT.id;
+  const materials = db
+    .select()
+    .from(sourceMaterials)
+    .where(eq(sourceMaterials.projectId, projectId))
+    .all()
+    .filter((m) =>
+      SCENE_C_MATERIALS.some((seed) => seed.id === m.id && seed.content === m.content),
+    );
+  const byId = new Map(materials.map((m) => [m.id, m]));
+  const ids = ["person-qiu-zhuren", "person-lv-shifu", "person-he-xu", "person-lin-ke"];
+  for (const person of db
+    .select()
+    .from(peopleProfiles)
+    .where(inArray(peopleProfiles.id, ids))
+    .all()) {
+    const link = person.linkedProjects.find((l) => l.projectId === projectId && !l.isCrossProject);
+    if (!link || !person.name || !materials.length) continue;
+    const evidenceJson = materials.flatMap((m) =>
+      m.content.split("\n").flatMap((quote) => {
+        if (!quote.includes(person.name)) return [];
+        const result = resolveStrictEvidenceQuote(
+          { materialId: m.id, materialTitle: m.title, quote },
+          byId,
+          projectId,
+        );
+        return result.ok ? [result.anchor] : [];
+      }),
+    );
+    if (!evidenceJson.length) continue;
+    db.insert(personProjectMemberships)
+      .values({
+        id: `mem-${person.id}-${projectId}`,
+        personId: person.id,
+        projectId,
+        roleType: person.roleType,
+        relationLabel: link.relationLabel,
+        revisionId: "run-seed-scene-c-v1",
+        hasUnreadUpdate: person.hasUnreadUpdate,
+        hasRedlineAlert: person.hasRedlineAlert,
+        unreadSummary: person.unreadSummary,
+        evidenceJson,
+        updatedAt: person.updatedAt,
+      })
+      .onConflictDoNothing()
+      .run();
+  }
+}
+
 function seedCompanionProjects(forceReset: boolean): void {
   for (const item of COMPANION_PROJECTS) {
     initializeProjectRecord({
@@ -306,6 +358,7 @@ export function seedSceneC(forceReset = false): void {
       });
       seedWelcomeChatMessage(existing.id, syncRes.updatedNotes, syncRes.affectedPeople, Date.now());
     }
+    seedSceneCMembers();
     seedCompanionProjects(false);
     return;
   }
@@ -404,6 +457,7 @@ export function seedSceneC(forceReset = false): void {
     resetVault: true,
   });
   seedWelcomeChatMessage(SCENE_C_PROJECT.id, syncRes.updatedNotes, syncRes.affectedPeople, now);
+  seedSceneCMembers();
   seedCompanionProjects(forceReset);
 }
 
