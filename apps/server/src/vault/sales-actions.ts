@@ -23,7 +23,7 @@ export function actionEvidence(anchor: AnchoredEvidenceLocation) {
   };
 }
 
-export function actionFromFact(fact: ExtractedArchiveFact, id: string): Action {
+export function actionFromFact(fact: ExtractedArchiveFact, id: string, speaker?: string): Action {
   const info = fact.commitment;
   const exact = (value?: string) =>
     value?.trim() && fact.evidence.some((e) => e.quote.includes(value.trim()))
@@ -33,7 +33,11 @@ export function actionFromFact(fact: ExtractedArchiveFact, id: string): Action {
     /^(我|他|她|对方|有人|某人|他们|我们|发言人[A-Z0-9]+)$/.test(value?.trim() ?? "")
       ? "待确认"
       : exact(value);
-  const owner = person(info?.owner ?? fact.subject);
+  const claimed = info?.owner ?? fact.subject;
+  const owner =
+    speaker && (claimed === speaker || claimed === "我" || claimed === "待确认")
+      ? speaker
+      : person(claimed);
   const targetParty = person(info?.targetParty);
   const side = owner === "待确认" ? "待确认" : (info?.side ?? "待确认");
   return {

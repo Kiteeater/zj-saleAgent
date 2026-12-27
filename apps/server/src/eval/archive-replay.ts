@@ -315,6 +315,12 @@ try {
         f.anchors.some((a) => a.quote.includes("不能承诺") && a.paragraphIndex === 1),
     ),
   );
+  const actions = (await request(base)).cards.find(
+    (c: { cardType: string }) => c.cardType === "action_roadmap",
+  ).payload.actions;
+  const promise = actions.find((a: { title: string }) => a.title.includes("查坝"));
+  assert.deepEqual([promise.owner, promise.side, promise.targetParty], ["林海", "我方", "陈岚"]);
+  assert(!actions.some((a: { title: string }) => a.title.includes("周三")));
   console.log("青溪泵站增量归档回放通过");
 } finally {
   sqlite.close();

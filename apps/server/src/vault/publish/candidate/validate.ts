@@ -9,6 +9,7 @@ import { db } from "../../../db/index.js";
 import { type MaterialRow, peopleProfiles, structuredFacts } from "../../../db/schema.js";
 import { verifyDraftsAgainstPolicy } from "../../cangting-policy.js";
 import { type GroupedArchivePlanResult, resolveStrictEvidenceQuote } from "../../impact-planner.js";
+import { directPromise } from "../../message-source.js";
 import { actionEvidence, actionFromFact } from "../../sales-actions.js";
 import { sha256Hex } from "../../storage/files.js";
 import type { CandidateInput, ValidatedFactChange, ValidatedPersonChange } from "./types.js";
@@ -100,6 +101,10 @@ export function validateChanges(
     return list;
   };
 
+  const existingPeopleAll = db.select().from(peopleProfiles).all();
+  const members = existingPeopleAll.filter((p) =>
+    p.linkedProjects.some((lp) => lp.projectId === project.id),
+  );
   for (const rawFact of impact.autoFacts) {
     const evCheck = extractStrictAnchoredEvidence(rawFact.evidence, materialMap, project.id);
     if (!evCheck.ok) {
@@ -109,8 +114,25 @@ export function validateChanges(
     const factKey = `${project.id}:${rawFact.subject}:${rawFact.predicate}:${rawFact.value}`;
     const factId = `fact-${sha256Hex(factKey).slice(0, 10)}`;
     if (rawFact.category === "confirmed_action") {
+      const speakers = new Set(
+        evCheck.anchors.map((a) => directPromise(materialMap.get(a.materialId)?.content ?? "", a)),
+      );
+      const [speaker] = speakers;
+      const existing = members.filter((p) => p.name === speaker);
+      const incoming = impact.autoPeople.filter((p) => p.name === speaker);
+      const unique =
+        speaker &&
+        speakers.size === 1 &&
+        existing.length <= 1 &&
+        incoming.length <= 1 &&
+        (existing.length || incoming.length) &&
+        !(existing.length && impact.personResolutionMap.get(speaker)?.mode === "create");
       actions.push(
-        actionFromFact({ ...rawFact, evidence: evCheck.anchors.map(actionEvidence) }, factId),
+        actionFromFact(
+          { ...rawFact, evidence: evCheck.anchors.map(actionEvidence) },
+          factId,
+          unique ? speaker : undefined,
+        ),
       );
     }
     const firstAnchor = evCheck.anchors[0];
@@ -137,7 +159,6 @@ export function validateChanges(
   }
 
   const validatedPeople: ValidatedPersonChange[] = [];
-  const existingPeopleAll = db.select().from(peopleProfiles).all();
 
   for (const rawPerson of impact.autoPeople) {
     const evCheck = extractStrictAnchoredEvidence(rawPerson.evidence, materialMap, project.id);
