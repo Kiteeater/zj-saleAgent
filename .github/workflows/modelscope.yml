@@ -1,0 +1,43 @@
+name: Deploy ModelScope Studio
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modelscope-zj-saleagent
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'Kiteeater/zj-saleAgent' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      STUDIO_API: https://modelscope.cn/openapi/v1/studios/KiteEater/zj-saleAgent
+      STUDIO_URL: https://www.modelscope.cn/studios/KiteEater/zj-saleAgent
+      APP_URL: https://kiteeater-zj-saleagent.ms.show
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Build and package
+        run: |
+          npm install --global pnpm@10.30.0
+          pnpm install --frozen-lockfile
+          pnpm build
+          bash .github/scripts/package-studio.sh
+      - name: Update Studio and deploy
+        env:
+          MODELSCOPE_TOKEN: ${{ secrets.MODELSCOPE_TOKEN }}
+        run: bash .github/scripts/deploy-studio.sh
+      - name: Verify deployed revision
+        run: bash .github/scripts/verify-studio.sh
