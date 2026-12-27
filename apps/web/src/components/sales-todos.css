@@ -58,8 +58,7 @@
   margin-bottom: 14px;
 }
 
-.sales-todos select,
-.sales-todos input:not([type="checkbox"]) {
+.sales-todos input:not([type="checkbox"]):not([type="hidden"]):not(.ui-combobox-input) {
   background: var(--bg-surface);
   border: 1px solid var(--border-control);
   border-radius: var(--radius-sm);
@@ -193,6 +192,10 @@
   color: var(--text-secondary);
 }
 
+.todo-row > .followup-details {
+  margin-left: 26px;
+}
+
 .todo-evidence-details summary {
   cursor: pointer;
   color: var(--text-muted);
@@ -222,11 +225,17 @@
   border-radius: var(--radius-sm);
 }
 
-.todo-editor-form label {
+.todo-editor-form label,
+.todo-editor-field {
   display: grid;
   gap: 4px;
   font-size: 0.75rem;
   color: var(--text-muted);
+}
+
+.todo-filter-select {
+  width: auto;
+  min-width: 112px;
 }
 
 .todo-editor-actions {

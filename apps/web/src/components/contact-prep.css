@@ -8,9 +8,10 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-.contact-prep .input {
+.contact-prep .input,
+.contact-prep .contact-prep-select {
   width: 100%;
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 .contact-prep section {
   margin-top: 16px;

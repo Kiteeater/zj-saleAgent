@@ -71,8 +71,11 @@
   background: var(--bg-subtle);
   grid-template-columns: minmax(0, 1fr);
 }
-.decision-chain select,
-.decision-chain input {
+.decision-chain form .dc-field {
+  display: grid;
+  gap: 4px;
+}
+.decision-chain input:not([type="hidden"]):not(.ui-combobox-input) {
   display: block;
   width: 100%;
   padding: 6px;

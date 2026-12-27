@@ -1,11 +1,12 @@
 import { type ActionRoadmapPayload, ActionSideSchema, actionDate } from "@cangting/shared";
 import { ArrowUpRight, Check, Pencil, RefreshCw } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { apiClient } from "../lib/api";
 import { cleanActionTitle } from "../lib/projectProgress";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { DailyBriefing } from "./DailyBriefing";
+import { Select } from "./Dropdown";
 import { FollowUp } from "./FollowUp";
 import { AnimatedCollapse, SPRING_PILL } from "./MotionPrimitives";
 import { TodayDraft } from "./TodayDraft";
@@ -40,6 +41,7 @@ function Editor({
   cancel,
   busy,
 }: { action: Action; save: (change: Patch) => void; cancel: () => void; busy: boolean }) {
+  const sideId = useId();
   return (
     <form
       className="todo-editor-form"
@@ -53,20 +55,24 @@ function Editor({
         <label key={name}>
           <span>{label}</span>
           <input
+            className="input input-sm"
             name={name}
             required={name !== "details"}
             defaultValue={action[name as keyof typeof fields]}
           />
         </label>
       ))}
-      <label>
-        <span>责任方</span>
-        <select name="side" defaultValue={action.side ?? "待确认"}>
-          {ActionSideSchema.options.map((x) => (
-            <option key={x}>{x}</option>
-          ))}
-        </select>
-      </label>
+      <div className="todo-editor-field">
+        <label htmlFor={sideId}>责任方</label>
+        <Select
+          id={sideId}
+          name="side"
+          ariaLabel="责任方"
+          size="sm"
+          defaultValue={action.side ?? "待确认"}
+          options={ActionSideSchema.options.map((x) => ({ value: x, label: x }))}
+        />
+      </div>
       <div className="todo-line todo-editor-actions">
         <button className="btn btn-sm btn-primary" disabled={busy} type="submit">
           保存
@@ -292,27 +298,38 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
               ))}
             </div>
 
-            <select aria-label="项目" value={project} onChange={(e) => setProject(e.target.value)}>
-              <option value="">全部项目</option>
-              {[...names].map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-            </select>
+            <Select
+              ariaLabel="项目"
+              size="sm"
+              className="todo-filter-select"
+              value={project}
+              onChange={setProject}
+              options={[
+                { value: "", label: "全部项目" },
+                ...[...names].map(([id, name]) => ({ value: id, label: name })),
+              ]}
+            />
 
-            <select aria-label="责任方" value={side} onChange={(e) => setSide(e.target.value)}>
-              <option value="">全部责任方</option>
-              {ActionSideSchema.options.map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
+            <Select
+              ariaLabel="责任方"
+              size="sm"
+              className="todo-filter-select"
+              value={side}
+              onChange={setSide}
+              options={[
+                { value: "", label: "全部责任方" },
+                ...ActionSideSchema.options.map((x) => ({ value: x, label: x })),
+              ]}
+            />
 
-            <select aria-label="分组" value={group} onChange={(e) => setGroup(e.target.value)}>
-              {["按项目", "按责任方", "按日期"].map((x) => (
-                <option key={x}>{x}</option>
-              ))}
-            </select>
+            <Select
+              ariaLabel="分组"
+              size="sm"
+              className="todo-filter-select"
+              value={group}
+              onChange={setGroup}
+              options={["按项目", "按责任方", "按日期"].map((x) => ({ value: x, label: x }))}
+            />
           </div>
         )}
         {error && (

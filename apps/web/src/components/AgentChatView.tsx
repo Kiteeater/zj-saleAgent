@@ -32,6 +32,7 @@ import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { AttentionControls } from "./AttentionControls";
 import { DailyBriefing } from "./DailyBriefing";
+import { PERSON_ROLE_LABELS, Select } from "./Dropdown";
 import { FollowUp } from "./FollowUp";
 import { HarnessAnswerRenderer } from "./HarnessAnswerRenderer";
 import { ImpactReceipt } from "./ImpactReceipt";
@@ -866,26 +867,27 @@ export function AgentChatView() {
             <h1 className="agent-page-title">Agent · 信息录入</h1>
 
             <div className="agent-conv-controls">
-              <div className="agent-project-select-wrap">
-                <MessagesSquare size={13} className="agent-project-icon" aria-hidden="true" />
-                <select
-                  className="agent-project-select"
-                  aria-label="切换当前会话"
-                  value={activeConversationId ?? ""}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      void selectConversation(e.target.value);
-                    } else void switchConversation(conversation);
-                  }}
-                >
-                  <option value="">项目对话</option>
-                  {conversations.map((conv) => (
-                    <option key={conv.id} value={conv.id}>
-                      {conv.title} ({conv.messageCount})
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Select
+                ariaLabel="切换当前会话"
+                size="sm"
+                className="agent-header-select agent-header-select--conv"
+                leadingIcon={<MessagesSquare size={13} aria-hidden="true" />}
+                value={activeConversationId ?? ""}
+                menuMinWidth={220}
+                onChange={(v) => {
+                  if (v) {
+                    void selectConversation(v);
+                  } else void switchConversation(conversation);
+                }}
+                options={[
+                  { value: "", label: "项目对话" },
+                  ...conversations.map((conv) => ({
+                    value: conv.id,
+                    label: conv.title,
+                    badge: String(conv.messageCount),
+                  })),
+                ]}
+              />
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
@@ -898,26 +900,24 @@ export function AgentChatView() {
             </div>
 
             {projectsList.length > 0 && project && (
-              <div className="agent-project-select-wrap">
-                <FolderKanban size={13} className="agent-project-icon" aria-hidden="true" />
-                <select
-                  className="agent-project-select"
-                  aria-label="选择当前项目"
-                  value={project.id}
-                  onChange={(e) => {
-                    setInputText("");
-                    setSupplementText("");
-                    setStagedFiles([]);
-                    void switchProject(e.target.value, { navigateTo: "chat" });
-                  }}
-                >
-                  {projectsList.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} · {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <Select
+                ariaLabel="选择当前项目"
+                size="sm"
+                className="agent-header-select"
+                leadingIcon={<FolderKanban size={13} aria-hidden="true" />}
+                value={project.id}
+                menuMinWidth={240}
+                onChange={(v) => {
+                  setInputText("");
+                  setSupplementText("");
+                  setStagedFiles([]);
+                  void switchProject(v, { navigateTo: "chat" });
+                }}
+                options={projectsList.map((p) => ({
+                  value: p.id,
+                  label: `${p.code} · ${p.name}`,
+                }))}
+              />
             )}
           </div>
 
@@ -932,29 +932,32 @@ export function AgentChatView() {
             </button>
           )}
           {!pilot && project && (
-            <select
-              aria-label="本轮操作"
-              className="agent-project-select"
+            <Select
+              ariaLabel="本轮操作"
+              size="sm"
+              className="agent-header-select"
               value={archive ? "ingest" : "chat"}
-              onChange={(e) => setArchive(e.target.value === "ingest")}
-            >
-              <option value="chat">仅分析</option>
-              <option value="ingest">整理到{project.name}</option>
-            </select>
+              onChange={(v) => setArchive(v === "ingest")}
+              options={[
+                { value: "chat", label: "仅分析" },
+                { value: "ingest", label: `整理到${project.name}` },
+              ]}
+            />
           )}
-          <div className="agent-audience-select-wrap">
-            <Shield size={13} aria-hidden="true" />
-            <select
-              className="agent-audience-select"
-              aria-label="选择本轮回答受众口径"
-              value={conversationAudience}
-              onChange={(e) => setConversationAudience(e.target.value as ConversationAudience)}
-            >
-              <option value="internal">受众：内部复盘口径</option>
-              <option value="owner">受众：对业主口径</option>
-              <option value="channel_partner">受众：对渠道代理口径</option>
-            </select>
-          </div>
+          <Select
+            ariaLabel="选择本轮回答受众口径"
+            size="sm"
+            className="agent-header-select agent-header-select--audience"
+            leadingIcon={<Shield size={13} aria-hidden="true" />}
+            value={conversationAudience}
+            menuMinWidth={200}
+            onChange={(v) => setConversationAudience(v as ConversationAudience)}
+            options={[
+              { value: "internal", label: "受众：内部复盘口径" },
+              { value: "owner", label: "受众：对业主口径" },
+              { value: "channel_partner", label: "受众：对渠道代理口径" },
+            ]}
+          />
         </div>
       </header>
 
@@ -963,56 +966,69 @@ export function AgentChatView() {
           className="agent-header-inner"
           style={{ display: "flex", flexWrap: "wrap", gap: 6, height: "auto", padding: "6px 12px" }}
         >
-          <select
-            className="agent-project-select"
-            aria-label="会话"
+          <Select
+            ariaLabel="会话"
+            size="sm"
+            className="agent-header-select"
             value={activeConversationId ? "" : conversation}
-            onChange={(e) => void switchConversation(e.target.value)}
-          >
-            {activeConversationId && (
-              <option value="" disabled>
-                独立会话
-              </option>
-            )}
-            <option value="default">会话一</option>
-            <option value="second">会话二</option>
-          </select>
-          <select
-            style={{ maxWidth: "100%" }}
-            className="agent-project-select"
-            aria-label="本轮范围"
+            onChange={(v) => void switchConversation(v)}
+            options={[
+              ...(activeConversationId ? [{ value: "", label: "独立会话", disabled: true }] : []),
+              { value: "default", label: "会话一" },
+              { value: "second", label: "会话二" },
+            ]}
+          />
+          <Select
+            ariaLabel="本轮范围"
+            size="sm"
+            className="agent-header-select agent-header-select--scope"
+            menuMinWidth={260}
             value={compare ? `compare-${compare}` : entity}
-            onChange={(e) => {
-              const v = e.target.value;
+            onChange={(v) => {
               setArchive(false);
               setCompare(v.startsWith("compare-") ? v.slice(8) : "");
               setEntity(v.startsWith("compare-") ? "" : v);
             }}
-          >
-            {entity &&
+            options={[
+              ...(entity &&
               !vaultOverview?.people.some((p) => `person-${p.id}` === entity) &&
-              !vaultOverview?.materials.some((m) => `material-${m.id}` === entity) && (
-                <option value={entity}>请重新选择范围</option>
-              )}
-            <option value="">@ 当前项目 · {project.name}</option>
-            {vaultOverview?.people.map((p) => (
-              <option key={p.id} value={`person-${p.id}`}>
-                @{p.name} · {project.code} · {p.roleType} · {p.id}
-              </option>
-            ))}
-            {vaultOverview?.materials.map((m) => (
-              <option key={m.id} value={`material-${m.id}`}>
-                @{m.title} · {project.code} · {m.id}
-              </option>
-            ))}
-            {projectsList
-              .filter((p) => p.id !== project.id && p.attentionEnabled)
-              .map((p) => (
-                <option key={p.id} value={`compare-${p.id}`}>
-                  只读比较 · {p.code} · {p.name}
-                </option>
-              ))}
-          </select>
+              !vaultOverview?.materials.some((m) => `material-${m.id}` === entity)
+                ? [{ value: entity, label: "请重新选择范围" }]
+                : []),
+              {
+                value: "",
+                label: `@ 当前项目 · ${project.name}`,
+                description: project.code,
+              },
+              ...(vaultOverview?.people ?? []).map((p) => {
+                const link = p.linkedProjects.find(
+                  (l) => l.projectId === project.id && !l.isCrossProject,
+                );
+                const roleLabel = link?.relationLabel || PERSON_ROLE_LABELS[p.roleType];
+                return {
+                  value: `person-${p.id}`,
+                  group: "项目人员",
+                  label: `@${p.name}`,
+                  description: [roleLabel, p.org].filter(Boolean).join(" · "),
+                };
+              }),
+              ...(vaultOverview?.materials ?? []).map((m) => ({
+                value: `material-${m.id}`,
+                group: "原始材料",
+                label: `@${m.title}`,
+                description:
+                  [m.sourceAuthor, m.recordedAt].filter(Boolean).join(" · ") || undefined,
+              })),
+              ...projectsList
+                .filter((p) => p.id !== project.id && p.attentionEnabled)
+                .map((p) => ({
+                  value: `compare-${p.id}`,
+                  group: "跨项目对比",
+                  label: `只读比较 · ${p.name}`,
+                  description: p.code,
+                })),
+            ]}
+          />
           {entity || compare ? (
             <button
               type="button"
@@ -1025,16 +1041,17 @@ export function AgentChatView() {
               清除限定 ×
             </button>
           ) : (
-            <select
-              className="agent-project-select"
-              style={{ maxWidth: "100%" }}
-              aria-label="本轮操作"
+            <Select
+              ariaLabel="本轮操作"
+              size="sm"
+              className="agent-header-select"
               value={archive ? "ingest" : "chat"}
-              onChange={(e) => setArchive(e.target.value === "ingest")}
-            >
-              <option value="chat">仅分析</option>
-              <option value="ingest">整理到{project.name}</option>
-            </select>
+              onChange={(v) => setArchive(v === "ingest")}
+              options={[
+                { value: "chat", label: "仅分析" },
+                { value: "ingest", label: `整理到${project.name}` },
+              ]}
+            />
           )}
         </div>
       )}

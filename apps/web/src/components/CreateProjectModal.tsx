@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { Select } from "./Dropdown";
 import { AnimatedModal } from "./MotionPrimitives";
 
 export function CreateProjectModal() {
@@ -125,21 +126,24 @@ export function CreateProjectModal() {
               />
             </label>
 
-            <label className="field">
-              <span className="field-label">
+            <div className="field">
+              <label className="field-label" htmlFor="create-project-stage">
                 <span>当前阶段</span>
-              </span>
-              <select
-                className="select"
+              </label>
+              <Select
+                id="create-project-stage"
+                ariaLabel="当前阶段"
+                size="md"
                 value={currentStage}
-                onChange={(e) => setCurrentStage(e.target.value)}
-              >
-                <option value="需求摸底">需求摸底</option>
-                <option value="方案与边界确认">方案与边界确认</option>
-                <option value="报价测算">报价测算</option>
-                <option value="样机借测排期">样机借测排期</option>
-              </select>
-            </label>
+                onChange={setCurrentStage}
+                options={[
+                  { value: "需求摸底", label: "需求摸底" },
+                  { value: "方案与边界确认", label: "方案与边界确认" },
+                  { value: "报价测算", label: "报价测算" },
+                  { value: "样机借测排期", label: "样机借测排期" },
+                ]}
+              />
+            </div>
           </div>
 
           <label className="field">

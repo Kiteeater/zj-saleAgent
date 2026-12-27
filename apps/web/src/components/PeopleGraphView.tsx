@@ -28,6 +28,7 @@ import {
   useState,
 } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { Select } from "./Dropdown";
 import { AnimatedNumber, EASE_OUT, SPRING_PILL } from "./MotionPrimitives";
 
 const CANVAS_W = 1140;
@@ -726,19 +727,20 @@ export function PeopleGraphView() {
               </button>
             )}
 
-            <select
-              className="select filter-select"
-              aria-label="按项目筛选人物"
+            <Select
+              ariaLabel="按项目筛选人物"
+              size="sm"
+              className="filter-select"
               value={graphFilters.projectId}
-              onChange={(e) => void setGraphFilters({ projectId: e.target.value })}
-            >
-              <option value="">全部项目</option>
-              {projectsList.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.code} · {shortProjectName(p.name)}
-                </option>
-              ))}
-            </select>
+              onChange={(v) => void setGraphFilters({ projectId: v })}
+              options={[
+                { value: "", label: "全部项目" },
+                ...projectsList.map((p) => ({
+                  value: p.id,
+                  label: `${p.code} · ${shortProjectName(p.name)}`,
+                })),
+              ]}
+            />
 
             <button
               type="button"

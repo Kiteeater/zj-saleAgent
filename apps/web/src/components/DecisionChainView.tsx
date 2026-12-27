@@ -11,8 +11,9 @@ import {
   Users,
   Wrench,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { Select } from "./Dropdown";
 import "./decision-chain.css";
 
 type Item = DecisionChain["items"][number];
@@ -89,6 +90,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
   const [reload, setReload] = useState(0);
   const [showEmptyKinds, setShowEmptyKinds] = useState(false);
   const [editing, setEditing] = useState<{ kind: Item["kind"]; item?: Item }>();
+  const idPrefix = useId();
   const focus = useWorkspaceStore((s) => s.focusFactAnchor);
   const url = `/api/projects/${encodeURIComponent(projectId)}/decision-chain`;
 
@@ -177,14 +179,14 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
             const direction =
               kind in directions ? directions[kind as keyof typeof directions] : null;
             const edit = editing?.kind === kind ? editing : null;
-            const options = (id?: string | null) =>
+            const memberOptions = (id?: string | null) =>
               people
                 .filter((p) => !id || p.id === id)
-                .map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {label(p.id)} · {p.label}
-                  </option>
-                ));
+                .map((p) => ({
+                  value: p.id,
+                  label: label(p.id) ?? p.name,
+                  description: p.label,
+                }));
 
             return (
               <section key={kind}>
@@ -276,34 +278,58 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                     }}
                   >
                     <input type="hidden" name="kind" value={kind} />
-                    <label>
-                      {direction?.split(" ")[0] || "成员"}
-                      <select name="person" required defaultValue={edit.item?.person || ""}>
-                        <option value="">选择成员</option>
-                        {options(edit.item?.person)}
-                      </select>
-                    </label>
-                    {direction && (
-                      <label>
-                        {kind === "协作" ? "另一方" : direction.split(" ")[2]}
-                        <select name="other" required defaultValue={edit.item?.other || ""}>
-                          <option value="">选择成员</option>
-                          {options(edit.item?.other)}
-                        </select>
+                    <div className="dc-field">
+                      <label htmlFor={`${idPrefix}-${kind}-person`}>
+                        {direction?.split(" ")[0] || "成员"}
                       </label>
+                      <Select
+                        id={`${idPrefix}-${kind}-person`}
+                        name="person"
+                        ariaLabel={direction?.split(" ")[0] || "成员"}
+                        size="sm"
+                        required
+                        placeholder="选择成员"
+                        defaultValue={edit.item?.person || ""}
+                        options={memberOptions(edit.item?.person)}
+                      />
+                    </div>
+                    {direction && (
+                      <div className="dc-field">
+                        <label htmlFor={`${idPrefix}-${kind}-other`}>
+                          {kind === "协作" ? "另一方" : direction.split(" ")[2]}
+                        </label>
+                        <Select
+                          id={`${idPrefix}-${kind}-other`}
+                          name="other"
+                          ariaLabel={kind === "协作" ? "另一方" : direction.split(" ")[2]}
+                          size="sm"
+                          required
+                          placeholder="选择成员"
+                          defaultValue={edit.item?.other || ""}
+                          options={memberOptions(edit.item?.other)}
+                        />
+                      </div>
                     )}
-                    <label>
-                      判断
-                      <select name="value" defaultValue={edit.item?.value || "成立"}>
-                        <option>成立</option>
-                        <option>不成立</option>
-                        <option>未知</option>
-                        {edit.item && <option>恢复推断</option>}
-                      </select>
-                    </label>
+                    <div className="dc-field">
+                      <label htmlFor={`${idPrefix}-${kind}-value`}>判断</label>
+                      <Select
+                        id={`${idPrefix}-${kind}-value`}
+                        name="value"
+                        ariaLabel="判断"
+                        size="sm"
+                        defaultValue={edit.item?.value || "成立"}
+                        options={[
+                          { value: "成立", label: "成立" },
+                          { value: "不成立", label: "不成立" },
+                          { value: "未知", label: "未知" },
+                          ...(edit.item ? [{ value: "恢复推断", label: "恢复推断" }] : []),
+                        ]}
+                      />
+                    </div>
                     <label>
                       依据
                       <input
+                        className="input input-sm"
                         name="reason"
                         maxLength={300}
                         required

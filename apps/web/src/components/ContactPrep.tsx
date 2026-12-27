@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { Select } from "./Dropdown";
 import { TodayDraft } from "./TodayDraft";
 import "./contact-prep.css";
 
@@ -246,19 +247,19 @@ export function ContactPrep({ person }: { person: PersonProfile }) {
   return (
     <div className="contact-prep">
       {projects.length > 1 && (
-        <select
-          className="input"
-          aria-label="选择项目"
+        <Select
+          ariaLabel="选择项目"
+          size="md"
+          className="contact-prep-select"
+          placeholder="选择项目"
           value={project?.projectId ?? ""}
-          onChange={(e) => select(e.target.value)}
-        >
-          {!project && <option value="">选择项目</option>}
-          {projects.map((p) => (
-            <option key={p.projectId} value={p.projectId}>
-              {p.projectCode} · {p.projectName}
-            </option>
-          ))}
-        </select>
+          onChange={(v) => select(v)}
+          options={projects.map((p) => ({
+            value: p.projectId,
+            label: `${p.projectCode} · ${p.projectName}`,
+            description: p.relationLabel || undefined,
+          }))}
+        />
       )}
       {project && (
         <ProjectPrep key={project.projectId} projectId={project.projectId} personId={person.id} />

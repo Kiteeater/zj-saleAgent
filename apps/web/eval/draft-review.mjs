@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
+async function pickOption(page, trigger, target) {
+  await trigger.click();
+  const listId = await trigger.getAttribute("aria-controls");
+  const list = listId ? page.locator(`[id="${listId}"]`) : page.getByRole("listbox").last();
+  await list.waitFor();
+  if (typeof target === "string") {
+    await list.locator(`[role="option"][data-value="${target}"]`).click();
+  } else {
+    await list.getByRole("option", { name: target.label }).click();
+  }
+}
+
 export async function run(port, projectId, jobId) {
   const { chromium } = await import(process.env.SA_PLAYWRIGHT_MODULE ?? "playwright");
   const vite = await createServer({
@@ -89,11 +101,13 @@ export async function run(port, projectId, jobId) {
               .first()
               .click();
             await prep.click();
-            const projects = page.locator(".contact-prep select");
-            await projects.selectOption(projectId);
+            const projects = page
+              .locator(".contact-prep")
+              .getByRole("combobox", { name: "选择项目" });
+            await pickOption(page, projects, projectId);
             await box.waitFor();
             assert.equal(await box.inputValue(), `${original}谢谢！`);
-            await projects.selectOption({ label: "SA2 · SA2泵站" });
+            await pickOption(page, projects, { label: "SA2 · SA2泵站" });
             await page.waitForFunction(() =>
               document.querySelector(".contact-prep textarea")?.value.includes("6–7"),
             );
@@ -164,19 +178,19 @@ export async function run(port, projectId, jobId) {
       }
       if (projectId) {
         await nav("Agent");
-        const thread = page.getByLabel("会话", { exact: true });
-        const project = page.getByLabel("选择当前项目");
-        await project.selectOption(projectId);
+        const thread = page.getByRole("combobox", { name: "会话", exact: true });
+        const project = page.getByRole("combobox", { name: "选择当前项目" });
+        await pickOption(page, project, projectId);
         await thread.waitFor();
         const card = page.locator(`[data-job-id="${jobId}"]`);
         await card.waitFor();
         await page.locator(".agent-textarea").fill("不应串话");
-        await thread.selectOption("second");
+        await pickOption(page, thread, "second");
         await page.getByText("会话二专用", { exact: true }).waitFor();
         assert.equal(await card.count(), 0);
         assert.equal(await page.getByRole("button", { name: "采用上限" }).count(), 0);
         assert.equal(await page.locator(".agent-textarea").inputValue(), "");
-        await thread.selectOption("default");
+        await pickOption(page, thread, "default");
         await card.waitFor();
         await page.reload();
         await nav("Agent");
