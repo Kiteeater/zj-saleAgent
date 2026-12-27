@@ -694,7 +694,7 @@ export async function patchVaultNote(body: {
   reason: string;
 }): Promise<PatchVaultNoteResponse> {
   const res = await fetch("/api/vault/note", {
-    method: "PATCH",
+    method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });

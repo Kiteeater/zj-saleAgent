@@ -1,11 +1,36 @@
 import { zValidator } from "@hono/zod-validator";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
+import type { z } from "zod";
 import { resolveOperatorContext } from "../../agent/harness-flags.js";
 
 import { editProjectNote, patchVaultNoteBodySchema } from "../../services/notes.js";
 import { getVaultOverview } from "../../services/projects/overview.js";
 import { VaultIntegrityError } from "../../vault/publish-service.js";
 import { getVaultNote, getVaultTree, searchVault } from "../../vault/vault-manager.js";
+
+function handleNotePatch(c: Context, body: z.infer<typeof patchVaultNoteBodySchema>) {
+  const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+  if (!opRes.ok) {
+    return c.json({ error: opRes.error }, opRes.status);
+  }
+  if (!opRes.context.allowedProjectIds.has(body.projectId)) {
+    return c.json({ error: "无权编辑该项目笔记" }, 403);
+  }
+
+  const edit = editProjectNote(body, opRes.context.operatorId);
+  if (edit.status === 404) return c.json({ error: edit.error }, 404);
+  if (edit.status === 503) return c.json({ error: edit.error }, 503);
+  if (edit.status === 409) return c.json({ error: edit.error }, 409);
+  if (edit.locked) return c.json(edit.locked);
+  const { result } = edit;
+  if (result.policyBlocked) {
+    return c.json(result, 422);
+  }
+  if (!result.ok) {
+    return c.json(result, 400);
+  }
+  return c.json(result);
+}
 
 export const vaultRoutes = new Hono()
   .get("/tree", (c) => {
@@ -39,28 +64,10 @@ export const vaultRoutes = new Hono()
     }
   })
   .patch("/note", zValidator("json", patchVaultNoteBodySchema), (c) => {
-    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
-    if (!opRes.ok) {
-      return c.json({ error: opRes.error }, opRes.status);
-    }
-    const body = c.req.valid("json");
-    if (!opRes.context.allowedProjectIds.has(body.projectId)) {
-      return c.json({ error: "无权编辑该项目笔记" }, 403);
-    }
-
-    const edit = editProjectNote(body, opRes.context.operatorId);
-    if (edit.status === 404) return c.json({ error: edit.error }, 404);
-    if (edit.status === 503) return c.json({ error: edit.error }, 503);
-    if (edit.status === 409) return c.json({ error: edit.error }, 409);
-    if (edit.locked) return c.json(edit.locked);
-    const { result } = edit;
-    if (result.policyBlocked) {
-      return c.json(result, 422);
-    }
-    if (!result.ok) {
-      return c.json(result, 400);
-    }
-    return c.json(result);
+    return handleNotePatch(c, c.req.valid("json"));
+  })
+  .post("/note", zValidator("json", patchVaultNoteBodySchema), (c) => {
+    return handleNotePatch(c, c.req.valid("json"));
   });
 
 export const vaultSearchRoutes = new Hono().get("/search", (c) => {

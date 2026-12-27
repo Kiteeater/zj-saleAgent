@@ -165,7 +165,7 @@ export function FollowUp({
             setError("");
             const store = useWorkspaceStore.getState();
             try {
-              const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
+              const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$post({
                 param: { projectId, actionId: a.id },
                 json: { expectedVersion: a.actionVersion ?? 0, followUp: command },
               });

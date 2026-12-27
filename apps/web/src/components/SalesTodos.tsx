@@ -134,7 +134,7 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
   async function update(row: Row, patch: Patch) {
     setBusy(true);
     try {
-      const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
+      const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$post({
         param: { projectId: row.projectId, actionId: row.action.id },
         json: { ...patch, expectedVersion: row.action.actionVersion ?? 0 },
       });

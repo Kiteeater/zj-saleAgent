@@ -2201,7 +2201,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   toggleActionItem: async (actionId, completed) => {
     const project = get().project;
     if (!project) return;
-    const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
+    const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$post({
       param: { projectId: project.id, actionId },
       json: {
         completed,
