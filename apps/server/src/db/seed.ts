@@ -13,7 +13,12 @@ import {
   sourceMaterials,
   vaultNotes,
 } from "./schema.js";
-import { SCENE_C_INITIAL_VAULT, SCENE_C_MATERIALS, SCENE_C_PROJECT } from "./seed-data.js";
+import {
+  COMPANION_PROJECTS,
+  SCENE_C_INITIAL_VAULT,
+  SCENE_C_MATERIALS,
+  SCENE_C_PROJECT,
+} from "./seed-data.js";
 
 const CARD_META: Array<{
   cardType: KnowledgeCardType;
@@ -107,7 +112,7 @@ function seedWelcomeChatMessage(
       role: "assistant",
       mode: "ingest",
       content:
-        "已初始化 **砚湖水库（CT-26114）** Obsidian 知识库：已归档 5 份原始材料、索引 4 位关联人物（[[邱主任]]、[[贺旭]] 存在最新动态与口径红线提醒）、生成规则手册与 4 份项目核心笔记。\n\n你可以直接在这里：\n1. **拖入/导入新文件**（`.docx` / `.xlsx` / `.xls` / `.csv` / `.txt` / `.md`）或粘贴微信/录音片段，由后台自动整理并刷新知识库与人物蓝点；\n2. **直接追问进度或事实**（如“周五前先回谁？”、“16万是谁说的？”）；\n3. **直接纠错改稿**（如“把水深补充为 12 米，并更新给研发的草稿”）。",
+        "已初始化 **砚湖水库（CT-26114）** 项目知识库：归档了 5 份原始材料、4 位关联干系人（[[邱主任]]、[[贺旭]] 存在最新动态与口径红线提醒）及 4 份结构化档案。\n\n你可以直接在这里：\n1. **拖入/导入新文件**（`.docx` / `.xlsx` / `.xls` / `.csv` / `.txt` / `.md`）或粘贴沟通记录，由 Agent 自动归档并更新相关档案与人物蓝点；\n2. **直接追问进度或事实**（如“周五前先回谁？”、“16万是谁说的？”）；\n3. **直接纠错改稿**（如“把水深补充为 12 米，并更新给研发的草稿”）。",
       attachments: [],
       traceEvents: [],
       updatedNotes,
@@ -116,6 +121,149 @@ function seedWelcomeChatMessage(
       createdAt: now,
     })
     .run();
+}
+
+export function initializeProjectRecord(params: {
+  project: Omit<typeof SCENE_C_PROJECT, "channelOrg"> & { channelOrg: string | null };
+  materials?: typeof SCENE_C_MATERIALS;
+  vault: KnowledgeVault;
+  runId: string;
+  triggerReason: string;
+  welcomeMessage: string;
+  skipGlobalPeopleUpsert?: boolean;
+  resetExisting?: boolean;
+}): void {
+  const {
+    project,
+    materials = [],
+    vault,
+    runId,
+    triggerReason,
+    welcomeMessage,
+    skipGlobalPeopleUpsert = true,
+    resetExisting = false,
+  } = params;
+  const now = Date.now();
+  const existing = db.select().from(projects).where(eq(projects.id, project.id)).get();
+
+  if (existing && !resetExisting) {
+    const existingNotes = db
+      .select()
+      .from(vaultNotes)
+      .where(eq(vaultNotes.projectId, existing.id))
+      .all();
+    if (existingNotes.length === 0) {
+      const matRows = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, existing.id))
+        .orderBy(asc(sourceMaterials.sortOrder))
+        .all();
+      syncObsidianVaultFromRun({
+        project: existing,
+        materials: matRows,
+        vault,
+        source: "seed",
+        resetVault: false,
+        skipGlobalPeopleUpsert,
+      });
+    }
+    return;
+  }
+
+  if (existing) {
+    db.delete(projects).where(eq(projects.id, project.id)).run();
+  }
+
+  db.insert(projects)
+    .values({ ...project, updatedAt: now })
+    .run();
+
+  const insertedMaterials = materials.map((mat) => ({
+    id: mat.id,
+    projectId: project.id,
+    type: mat.type,
+    title: mat.title,
+    sourceAuthor: mat.sourceAuthor,
+    recordedAt: mat.recordedAt,
+    content: mat.content,
+    isUserAdded: false,
+    sortOrder: mat.sortOrder,
+    updatedAt: now,
+  }));
+
+  for (const mat of insertedMaterials) {
+    db.insert(sourceMaterials).values(mat).run();
+  }
+
+  db.insert(agentRuns)
+    .values({
+      id: runId,
+      projectId: project.id,
+      status: "completed",
+      triggerReason,
+      modelName: "seed-baseline",
+      traceEvents: [],
+      diffSummary: [],
+      vaultSnapshot: vault,
+      policyViolationsIntercepted: 0,
+      durationMs: 0,
+      createdAt: now,
+    })
+    .run();
+
+  persistVaultCards({
+    projectId: project.id,
+    runId,
+    vault,
+  });
+
+  const syncRes = syncObsidianVaultFromRun({
+    project: { ...project, updatedAt: now },
+    materials: insertedMaterials,
+    vault,
+    source: "seed",
+    resetVault: false,
+    skipGlobalPeopleUpsert,
+  });
+
+  const existingChat = db
+    .select()
+    .from(chatMessages)
+    .where(eq(chatMessages.projectId, project.id))
+    .all();
+  if (existingChat.length === 0) {
+    db.insert(chatMessages)
+      .values({
+        id: `msg-seed-welcome-${project.id}`,
+        projectId: project.id,
+        role: "assistant",
+        mode: "ingest",
+        content: welcomeMessage,
+        attachments: [],
+        traceEvents: [],
+        updatedNotes: syncRes.updatedNotes,
+        affectedPeople: syncRes.affectedPeople,
+        runId,
+        createdAt: now,
+      })
+      .run();
+  }
+}
+
+function seedCompanionProjects(forceReset: boolean): void {
+  for (const item of COMPANION_PROJECTS) {
+    initializeProjectRecord({
+      project: item.project,
+      materials: item.materials,
+      vault: item.vault,
+      runId: `run-seed-${item.project.id}`,
+      triggerReason: "初始预置演示档案",
+      welcomeMessage: item.welcomeMessage,
+      skipGlobalPeopleUpsert: true,
+      resetExisting: forceReset,
+    });
+  }
 }
 
 export function seedSceneC(forceReset = false): void {
@@ -158,13 +306,12 @@ export function seedSceneC(forceReset = false): void {
       });
       seedWelcomeChatMessage(existing.id, syncRes.updatedNotes, syncRes.affectedPeople, Date.now());
     }
+    seedCompanionProjects(false);
     return;
   }
 
   const now = Date.now();
-  if (existing) {
-    db.delete(projects).where(eq(projects.id, SCENE_C_PROJECT.id)).run();
-  }
+  db.delete(projects).run();
 
   db.insert(projects)
     .values({
@@ -254,6 +401,7 @@ export function seedSceneC(forceReset = false): void {
     resetVault: true,
   });
   seedWelcomeChatMessage(SCENE_C_PROJECT.id, syncRes.updatedNotes, syncRes.affectedPeople, now);
+  seedCompanionProjects(forceReset);
 }
 
 // Allow direct CLI execution: pnpm db:seed

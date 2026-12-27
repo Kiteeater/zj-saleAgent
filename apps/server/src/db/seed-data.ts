@@ -803,3 +803,475 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
     ],
   },
 };
+
+export type ProjectSeedRecord = Omit<typeof SCENE_C_PROJECT, "channelOrg"> & {
+  channelOrg: string | null;
+};
+
+export interface CompanionProjectSeed {
+  project: ProjectSeedRecord;
+  materials: SeedMaterial[];
+  vault: KnowledgeVault;
+  welcomeMessage: string;
+}
+
+export function createEmptyKnowledgeVault(project: {
+  name: string;
+  code: string;
+  ownerOrg: string;
+  channelOrg: string | null;
+  currentStage: string;
+  estimatedAmount: string;
+}): KnowledgeVault {
+  return {
+    truthReconciliation: {
+      summary: `已创建「${project.name}（${project.code}）」项目档案。当前尚无拜访材料，请前往 Agent 导入录音转写、表格或粘贴沟通记录，由 Agent 自动提炼项目真相、能力边界与行动清单。`,
+      projectStage: project.currentStage,
+      budgetStatus: project.estimatedAmount || "待确认",
+      timelineOverview: "暂未录入关键时间节点",
+      conflicts: [],
+      crossProjectNoise: [],
+    },
+    stakeholderProtocol: {
+      stakeholders: [],
+      communicationRedlines: [],
+    },
+    techBoundary: {
+      asrCorrections: [],
+      capabilityItems: [],
+      missingParameters: [],
+    },
+    actionRoadmap: {
+      actions: [],
+    },
+    isolatedDrafts: {
+      drafts: [],
+    },
+  };
+}
+
+export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
+  {
+    project: {
+      id: "cross-ct-26110",
+      code: "CT-26110",
+      name: "北洄河望桐桥桥墩水下巡查",
+      sceneTag: "场景 B · 桥梁巡查与影像索引表",
+      ownerOrg: "北洄河桥梁管养处",
+      channelOrg: "沅砺工程服务有限公司",
+      salesRep: "林可",
+      companyBackground: CANGTING_BACKGROUND,
+      currentStage: "样表确认与排期核查",
+      estimatedAmount: "6.8 万元（待核差旅）",
+    },
+    materials: [
+      {
+        id: "mat-b-card",
+        type: "project_card",
+        title: "望桐桥项目卡（CT-26110）",
+        sourceAuthor: "沧汀销售系统",
+        recordedAt: "2026-12-17",
+        sortOrder: 1,
+        content: `沧汀销售系统 / 渠道跟进 CT-26110
+经办 林可
+
+项目：北洄河望桐桥桥墩水下巡查
+业主单位：北洄河桥梁管养处 袁工、许嘉禾
+代理单位：沅砺工程服务有限公司 贺旭（工程部）
+阶段：样表确认与排期核查
+预估金额：6.8 万元（含两座桥合并估算口头价，差旅未核算）`,
+      },
+      {
+        id: "mat-b-transcript",
+        type: "transcript",
+        title: "桥下踏勘录音节选（望桐桥）",
+        sourceAuthor: "随身录音自动转写",
+        recordedAt: "2026-12-18 09:46",
+        sortOrder: 2,
+        content: `2026-12-18 09:46 北洄河望桐桥踏勘节选
+袁工：我们现在就卡望桐桥 7 号和 8 号墩，南渡桥还没跟处里谈，别列进去。去年给了一百多张黑不溜秋的照片，根本找不到是哪一面。
+许嘉禾：我有现成小表，含桥编号、墩编号、哪一侧、文件名。大表有地址电话不外发。
+袁工：先看一页样例，能按目录点回视频第几分几秒。先不提进场，巡查归巡查，检测签章另外签。
+林可：周一五点前我发一版带「样例」字样的目录表给贺工转您，避免误以为已进场作业。`,
+      },
+    ],
+    vault: {
+      truthReconciliation: {
+        summary:
+          "当前仅聚焦望桐桥 7 号与 8 号墩水下巡查，南渡桥暂未纳入；需先交付一页带「样例」字样的视频时间戳目录样表，严禁把巡查与法定检测签章混写，也不得与砚湖水库材料混淆。",
+        projectStage: "样表确认与排期核查",
+        budgetStatus: "6.8 万元为两座桥合并估算，尚未核算差旅，正式报价需拆开重核",
+        timelineOverview: "周一 17:00 前发样表给贺旭转袁工 → 周二例会确认后再议进场排期",
+        conflicts: [
+          {
+            id: "cf-b-1",
+            field: "项目范围（南渡桥）",
+            oldValue: "渠道建议两座桥一趟合并巡查",
+            newValue: "仅聚焦望桐桥 7 号/8 号墩，南渡桥暂不列入",
+            severity: "high",
+            explanation: "袁工明确南渡桥尚未与处里谈妥，当前不得打包写入交付范围。",
+            evidence: [
+              {
+                materialId: "mat-b-transcript",
+                materialTitle: "桥下踏勘录音节选（望桐桥）",
+                quote: "我们现在就卡望桐桥 7 号和 8 号墩，南渡桥还没跟处里谈，别列进去。",
+                speaker: "袁工",
+              },
+            ],
+          },
+          {
+            id: "cf-b-2",
+            field: "检测签章边界",
+            oldValue: "代理希望报告同时出具桥梁检测结论",
+            newValue: "仅交付巡查影像与索引，检测评级由检测单位另签",
+            severity: "high",
+            explanation: "混写会导致盖章卡审，上次因此延误小半个月。",
+            evidence: [
+              {
+                materialId: "mat-b-transcript",
+                materialTitle: "桥下踏勘录音节选（望桐桥）",
+                quote: "先不提进场，巡查归巡查，检测签章另外签。",
+                speaker: "袁工",
+              },
+            ],
+          },
+        ],
+        crossProjectNoise: [],
+      },
+      stakeholderProtocol: {
+        stakeholders: [
+          {
+            id: "st-b-yuan",
+            name: "袁工",
+            org: "北洄河桥梁管养处",
+            roleType: "owner_decision",
+            stance: "要求巡查结果可溯源到具体桥墩与视频时间点，拒绝口头推进进场和混写检测签章",
+            coreConcerns: [
+              "一页式视频时间戳目录样表",
+              "按桥墩与迎水/背水面精准定位",
+              "严守巡查与检测签章边界",
+            ],
+            evidence: [],
+          },
+          {
+            id: "st-b-xu",
+            name: "许嘉禾",
+            org: "北洄河桥梁管养处",
+            roleType: "owner_ops",
+            stance: "提供脱敏小表字段规范，不外发含联系方式的大表",
+            coreConcerns: ["固定文件名防链接过期", "保留原始高清图像"],
+            evidence: [],
+          },
+        ],
+        communicationRedlines: [
+          {
+            id: "rl-b-1",
+            targetAudience: "owner",
+            rule: "周一交付样表必须醒目标注「样例」字样，防止误认为已完成望桐桥实拍。",
+            mustNotMention: ["南渡桥打包", "法定检测结论"],
+            mustDo: ["标注「样例」水印", "仅展示 7/8 号墩字段结构"],
+            reason: "避免例会误读并守住巡查与法定检测边界。",
+            severity: "critical",
+            evidence: [],
+          },
+        ],
+      },
+      techBoundary: {
+        asrCorrections: [
+          {
+            wrongTerm: "王桐桥",
+            correctTerm: "望桐桥",
+            context: "桥名 ASR 同音误识别",
+            evidence: [],
+          },
+        ],
+        capabilityItems: [
+          {
+            id: "cap-b-1",
+            customerPhrase: "按目录点回视频第几分几秒",
+            plainTranslation: "水下影像与桥墩位置索引表",
+            boundaryStatus: "engineering_schedule",
+            ownerDept: "工程团队",
+            explanation: "需结合 S2 录像与现场人工记录时间点，先交付样例模板。",
+            evidence: [],
+          },
+          {
+            id: "cap-b-2",
+            customerPhrase: "出具桥梁病害检测结论",
+            plainTranslation: "法定检测评级报告签章",
+            boundaryStatus: "out_of_scope",
+            ownerDept: "商务 / 合规",
+            explanation: "超出沧汀巡查服务边界，必须由有资质检测单位另行签发。",
+            evidence: [],
+          },
+        ],
+        missingParameters: [
+          {
+            id: "mp-b-1",
+            paramName: "7 号/8 号墩脱敏字段小表与上下游朝向确认",
+            whyCritical: "决定索引表模板列设计与最终现场拍摄编号规则",
+            askWhom: "许嘉禾",
+            blockingStep: "周一样表定稿",
+            evidence: [],
+          },
+        ],
+      },
+      actionRoadmap: {
+        actions: [
+          {
+            id: "act-b-1",
+            title: "制作一页带「样例」字样的视频时间戳索引样表并转交贺旭",
+            owner: "林可",
+            targetParty: "贺旭 / 袁工",
+            deadline: "周一 17:00 前",
+            urgency: "urgent",
+            category: "channel_sync",
+            details: "使用其他场景脱敏素材做演示，避免例会误判已完成望桐桥实拍。",
+            completed: false,
+            evidence: [],
+          },
+          {
+            id: "act-b-2",
+            title: "核对望桐桥单座巡查报价与差旅成本",
+            owner: "林可",
+            targetParty: "内部商务",
+            deadline: "周二例会前",
+            urgency: "high",
+            category: "internal_align",
+            details: "拆开原 6.8 万合并估算口径，补齐工程差旅核算。",
+            completed: false,
+            evidence: [],
+          },
+        ],
+      },
+      isolatedDrafts: {
+        drafts: [
+          {
+            id: "draft-b-he",
+            audienceType: "channel_partner",
+            recipient: "贺旭（沅砺工程服务有限公司）",
+            channel: "wechat",
+            title: "望桐桥 7 号/8 号墩索引样表说明（周一发）",
+            purpose: "同步样表结构，提醒转交袁工时保留「样例」标识与边界说明。",
+            content: `贺工，望桐桥 7 号、8 号墩的一页式影像索引样表已整理好（已统一标注「样例」字样，采用历史脱敏素材演示结构）：
+
+1. 字段涵盖桥编号、墩编号、上下游朝向、原始视频文件名及起止时间戳，方便周二例会直接按表回看；
+2. 南渡桥暂未纳入本轮范围，且本次仅对应水下巡查影像归档，不包含检测评级签章。`,
+            policyCheck: {
+              passed: true,
+              checkedRules: ["标注「样例」字样", "未混入南渡桥与砚湖水库"],
+              violationsFound: [],
+              autoRevised: false,
+            },
+          },
+        ],
+      },
+    },
+    welcomeMessage:
+      "已切换到 **北洄河望桐桥桥墩水下巡查（CT-26110）** 工作空间。当前已归档望桐桥踏勘记录与 7/8 号墩样表待办，你可以直接在这里让 Agent 整理新材料、追问进度或修订样表沟通草稿。",
+  },
+  {
+    project: {
+      id: "scene-a-wanyu",
+      code: "CT-26108",
+      name: "湾屿理工大学双机科研与时间戳采集",
+      sceneTag: "场景 A · 高校科研与二次开发",
+      ownerOrg: "湾屿理工大学海洋感知课题组",
+      channelOrg: null,
+      salesRep: "林可",
+      companyBackground: CANGTING_BACKGROUND,
+      currentStage: "样片时间戳验证与借测登记",
+      estimatedAmount: "单机拆分报价中（原预算 48 万）",
+    },
+    materials: [
+      {
+        id: "mat-a-transcript",
+        type: "transcript",
+        title: "湾屿理工课题组访谈转写节选",
+        sourceAuthor: "随身录音自动转写",
+        recordedAt: "2026-12-16 14:07",
+        sortOrder: 1,
+        content: `湾屿理工大学 2026/12/16 14:07 录音节选
+小唐：我要画面里右下角那个时钟，但别烧在画上，我要原始帧时间戳用来跟惯导和水听器对齐，先给二三十秒无压缩原片和 Python 读取样例。
+周老师：原先写本子说两套是计划，48 万预算里还要买相机和隔振台，别开 48 万过来，先拆一套的数给我，二号机写选配。
+小唐：周五先看数据能不能读出来再借机，借测时间大概二十八号那周，我再问水池管理员。`,
+      },
+    ],
+    vault: {
+      truthReconciliation: {
+        summary:
+          "高校直签科研项目：核心卡点不是水池借测，而是验证 S2 能否提供未烧录水印的原始帧级时间戳及 Python 可读样片；商务上需先按单机标配+二号机选配拆分报价。",
+        projectStage: "样片时间戳验证与借测登记",
+        budgetStatus:
+          "总预算 48 万含相机/标定架/隔振台，严禁整包报 48 万；先报单套并列二号机为选配",
+        timelineOverview: "周五午饭前回复样片与时钟来源 → 28 号那周协调工程排期水池借测",
+        conflicts: [
+          {
+            id: "cf-a-1",
+            field: "需求理解（水印 vs 原始时间戳）",
+            oldValue: "误以为客户需要画面烧录时间水印",
+            newValue: "客户需要未烧字原片 + 独立帧级采集时间戳表",
+            severity: "high",
+            explanation: "用于与惯导和水听器脚本对齐，微信压缩视频或烧字水印均不可用。",
+            evidence: [
+              {
+                materialId: "mat-a-transcript",
+                materialTitle: "湾屿理工课题组访谈转写节选",
+                quote:
+                  "我要画面里右下角那个时钟，但别烧在画上，我要原始帧时间戳用来跟惯导和水听器对齐",
+                speaker: "小唐",
+              },
+            ],
+          },
+          {
+            id: "cf-a-2",
+            field: "报价套数与金额",
+            oldValue: "按两套整包 48 万口径准备",
+            newValue: "先拆单机一套报价，二号机列为选配",
+            severity: "high",
+            explanation: "48 万还需覆盖相机与隔振台，避免财务追问单一来源采购。",
+            evidence: [
+              {
+                materialId: "mat-a-transcript",
+                materialTitle: "湾屿理工课题组访谈转写节选",
+                quote: "别开 48 万过来，先拆一套的数给我，二号机写个选配",
+                speaker: "周老师",
+              },
+            ],
+          },
+        ],
+        crossProjectNoise: [],
+      },
+      stakeholderProtocol: {
+        stakeholders: [
+          {
+            id: "st-a-zhou",
+            name: "周老师",
+            org: "湾屿理工大学海洋感知课题组",
+            roleType: "owner_decision",
+            stance: "关注开题演示效果、财务合规拆分报价及开票属性（设备/服务）",
+            coreConcerns: ["单机拆分报价规避财务卡审", "下月开题借测样机"],
+            evidence: [],
+          },
+          {
+            id: "st-a-tang",
+            name: "小唐",
+            org: "湾屿理工大学海洋感知课题组",
+            roleType: "owner_ops",
+            stance: "技术把关人，数据读不通绝不浪费时间借机",
+            coreConcerns: [
+              "无压缩 20–30 秒样片",
+              "采集端帧级时间戳与延时抖动说明",
+              "Python 读取样例",
+            ],
+            evidence: [],
+          },
+        ],
+        communicationRedlines: [
+          {
+            id: "rl-a-1",
+            targetAudience: "owner",
+            rule: "未获固件团队确认前，不得口头承诺支持硬件采集端精确时间戳或原生 ROS 2。",
+            mustNotMention: ["整包 48 万报价"],
+            mustDo: ["拆分为单套标配 + 二号机选配", "发送无压缩网盘样片"],
+            reason: "科研对接容错率低，需先验证再借测。",
+            severity: "high",
+            evidence: [],
+          },
+        ],
+      },
+      techBoundary: {
+        asrCorrections: [
+          {
+            wrongTerm: "罗斯兔",
+            correctTerm: "ROS 2",
+            context: "机器人操作系统英文发音转写",
+            evidence: [],
+          },
+        ],
+        capabilityItems: [
+          {
+            id: "cap-a-1",
+            customerPhrase: "设备采集端原始帧时间戳导出",
+            plainTranslation: "无水印原片 + 对齐用时间戳清单",
+            boundaryStatus: "rd_evaluation",
+            ownerDept: "研发 / 固件团队",
+            explanation: "需固件确认时间戳打点位置（采集端 vs 上位机）及延时抖动范围。",
+            evidence: [],
+          },
+          {
+            id: "cap-a-2",
+            customerPhrase: "28 号那周借机水池实测",
+            plainTranslation: "高校样机借测与人员排期",
+            boundaryStatus: "engineering_schedule",
+            ownerDept: "工程团队",
+            explanation: "需先登记需求并待数据样例验证通过后，由工程团队统一排期。",
+            evidence: [],
+          },
+        ],
+        missingParameters: [
+          {
+            id: "mp-a-1",
+            paramName: "固件时间戳来源（设备端 vs 上位机）与延时抖动说明",
+            whyCritical: "决定小唐能否用于惯导和水听器对齐，前置阻塞样机借测",
+            askWhom: "研发 / 固件团队",
+            blockingStep: "周五午饭前回复样片验证",
+            evidence: [],
+          },
+        ],
+      },
+      actionRoadmap: {
+        actions: [
+          {
+            id: "act-a-1",
+            title: "向固件确认原始帧时间戳方案并准备 20–30 秒无压缩样片",
+            owner: "林可",
+            targetParty: "小唐",
+            deadline: "周五 12:00 前",
+            urgency: "urgent",
+            category: "internal_align",
+            details: "切勿通过微信直接压画质发送，需采用无压缩下载链接。",
+            completed: false,
+            evidence: [],
+          },
+          {
+            id: "act-a-2",
+            title: "出具单机一套报价（二号机列选配）及开票口径确认",
+            owner: "林可",
+            targetParty: "周老师",
+            deadline: "下周初",
+            urgency: "high",
+            category: "owner_delivery",
+            details: "发至项目群，附件勿加密。",
+            completed: false,
+            evidence: [],
+          },
+        ],
+      },
+      isolatedDrafts: {
+        drafts: [
+          {
+            id: "draft-a-tang",
+            audienceType: "owner",
+            recipient: "周老师 / 小唐（湾屿理工）",
+            channel: "wechat",
+            title: "样片时间戳与单机拆分说明（周五午前）",
+            purpose: "对齐原始时间戳确认进展与无压缩样片发送方式。",
+            content: `周老师、小唐，按今天沟通整理两个同步点：
+
+1. 数据样例与时间戳：我已请固件同事核实当前样片时间戳打点来源（设备采集端 vs 上位机接收端）及延时情况，准备 20–30 秒未烧字水印原片后以非压缩方式发您先用 Python 读取验证；
+2. 报价与借测：按老师要求先拆单机一套标配报价，二号机列为选配，不按原 48 万整包出具。水池借测等数据读通后我再同步工程团队排期。`,
+            policyCheck: {
+              passed: true,
+              checkedRules: ["拆分为单机报价", "未超前承诺固件采集端硬件时钟"],
+              violationsFound: [],
+              autoRevised: false,
+            },
+          },
+        ],
+      },
+    },
+    welcomeMessage:
+      "已切换到 **湾屿理工大学双机科研与时间戳采集（CT-26108）** 工作空间。这里已归档高校访谈要点与时间戳验证任务，随时可向 Agent 提问或继续导入新材料。",
+  },
+];

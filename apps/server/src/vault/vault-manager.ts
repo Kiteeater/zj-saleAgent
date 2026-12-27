@@ -196,12 +196,16 @@ export function resolveCanonicalPersonIdentity(rawName: string): {
   };
 }
 
-function projectVaultFolder(project: ProjectRow): string {
+export function getProjectVaultFolder(project: { id: string; code: string }): string {
   if (project.id === "scene-c-yanhu") {
     return `projects/${project.code}-yanhu`;
   }
   const safeId = project.id.replace(/[^a-zA-Z0-9_-]/g, "");
   return `projects/${project.code}-${safeId}`;
+}
+
+function projectVaultFolder(project: ProjectRow): string {
+  return getProjectVaultFolder(project);
 }
 
 function lineNumberAtOffset(content: string, offset: number): number {
@@ -1235,11 +1239,12 @@ export function syncObsidianVaultFromRun(params: {
   newlyIngestedMaterials?: MaterialRow[];
   source: "seed" | "agent_ingest";
   resetVault?: boolean;
+  skipGlobalPeopleUpsert?: boolean;
 }): {
   updatedNotes: ChatNoteChange[];
   affectedPeople: ChatPersonAlertChange[];
 } {
-  const { project, materials, vault, source, resetVault } = params;
+  const { project, materials, vault, source, resetVault, skipGlobalPeopleUpsert = false } = params;
   const vaultRoot = getVaultDir();
 
   if (resetVault) {
@@ -1352,70 +1357,72 @@ export function syncObsidianVaultFromRun(params: {
   );
 
   // 3. People Profiles + people/<slug>.md
-  const computedPeople = buildPersonProfilesForProject({
-    project,
-    vault,
-    previousVault: params.previousVault,
-    newlyIngestedMaterials: params.newlyIngestedMaterials,
-    existingPeopleMap,
-    source,
-  });
-
   const affectedPeople: ChatPersonAlertChange[] = [];
-  for (const person of computedPeople) {
-    const existing = existingPeopleMap.get(person.id);
-    if (!existing) {
-      db.insert(peopleProfiles).values(person).run();
-    } else {
-      db.update(peopleProfiles)
-        .set({
-          slug: person.slug,
+  if (!skipGlobalPeopleUpsert) {
+    const computedPeople = buildPersonProfilesForProject({
+      project,
+      vault,
+      previousVault: params.previousVault,
+      newlyIngestedMaterials: params.newlyIngestedMaterials,
+      existingPeopleMap,
+      source,
+    });
+
+    for (const person of computedPeople) {
+      const existing = existingPeopleMap.get(person.id);
+      if (!existing) {
+        db.insert(peopleProfiles).values(person).run();
+      } else {
+        db.update(peopleProfiles)
+          .set({
+            slug: person.slug,
+            name: person.name,
+            aliases: person.aliases,
+            org: person.org,
+            roleType: person.roleType,
+            stance: person.stance,
+            coreConcerns: person.coreConcerns,
+            redlines: person.redlines,
+            mustNotMention: person.mustNotMention,
+            linkedProjects: person.linkedProjects,
+            notePath: person.notePath,
+            hasUnreadUpdate: person.hasUnreadUpdate,
+            hasRedlineAlert: person.hasRedlineAlert,
+            unreadSummary: person.unreadSummary,
+            updatedAt: person.updatedAt,
+          })
+          .where(eq(peopleProfiles.id, person.id))
+          .run();
+      }
+
+      const relatedDrafts = getDraftsForPerson(vault, person);
+      pushChange(
+        upsertVaultNote({
+          relPath: person.notePath,
+          projectId: project.id,
+          personId: person.id,
+          category: "people",
+          title: person.name,
+          content: renderPersonNote({ person, relatedDrafts }),
+          tags: ["人物档案", person.roleType, ...person.linkedProjects.map((p) => p.projectCode)],
+          source,
+          summary: `${summaryPrefix}人物档案「${person.name}」`,
+          preserveManual: source === "agent_ingest",
+        }),
+      );
+
+      if (
+        person.hasUnreadUpdate &&
+        (!existing || !existing.hasUnreadUpdate || existing.unreadSummary !== person.unreadSummary)
+      ) {
+        affectedPeople.push({
+          personId: person.id,
           name: person.name,
-          aliases: person.aliases,
-          org: person.org,
-          roleType: person.roleType,
-          stance: person.stance,
-          coreConcerns: person.coreConcerns,
-          redlines: person.redlines,
-          mustNotMention: person.mustNotMention,
-          linkedProjects: person.linkedProjects,
-          notePath: person.notePath,
           hasUnreadUpdate: person.hasUnreadUpdate,
           hasRedlineAlert: person.hasRedlineAlert,
-          unreadSummary: person.unreadSummary,
-          updatedAt: person.updatedAt,
-        })
-        .where(eq(peopleProfiles.id, person.id))
-        .run();
-    }
-
-    const relatedDrafts = getDraftsForPerson(vault, person);
-    pushChange(
-      upsertVaultNote({
-        relPath: person.notePath,
-        projectId: project.id,
-        personId: person.id,
-        category: "people",
-        title: person.name,
-        content: renderPersonNote({ person, relatedDrafts }),
-        tags: ["人物档案", person.roleType, ...person.linkedProjects.map((p) => p.projectCode)],
-        source,
-        summary: `${summaryPrefix}人物档案「${person.name}」`,
-        preserveManual: source === "agent_ingest",
-      }),
-    );
-
-    if (
-      person.hasUnreadUpdate &&
-      (!existing || !existing.hasUnreadUpdate || existing.unreadSummary !== person.unreadSummary)
-    ) {
-      affectedPeople.push({
-        personId: person.id,
-        name: person.name,
-        hasUnreadUpdate: person.hasUnreadUpdate,
-        hasRedlineAlert: person.hasRedlineAlert,
-        summary: person.unreadSummary ?? "有新动态待阅",
-      });
+          summary: person.unreadSummary ?? "有新动态待阅",
+        });
+      }
     }
   }
 

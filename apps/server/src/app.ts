@@ -6,6 +6,8 @@ import {
   type ParsedFileResult,
   PersonRoleTypeSchema,
   SourceMaterialTypeSchema,
+  type TechBoundaryPayload,
+  type TruthReconciliationPayload,
 } from "@cangting/shared";
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -30,7 +32,8 @@ import {
   projects,
   sourceMaterials,
 } from "./db/schema.js";
-import { persistVaultCards, seedSceneC } from "./db/seed.js";
+import { CANGTING_BACKGROUND, createEmptyKnowledgeVault } from "./db/seed-data.js";
+import { initializeProjectRecord, persistVaultCards, seedSceneC } from "./db/seed.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import {
   type StructuredVaultPatch,
@@ -50,6 +53,16 @@ import {
 
 // Idempotent initialization so direct app.request() calls always see tables & Scene C seed
 seedSceneC(false);
+
+const createProjectBodySchema = z.object({
+  name: z.string().trim().min(1, "项目名称不能为空").max(80),
+  code: z.string().trim().max(30).optional(),
+  ownerOrg: z.string().trim().min(1, "业主单位不能为空").max(80),
+  channelOrg: z.string().trim().max(80).optional(),
+  currentStage: z.string().trim().max(40).optional(),
+  estimatedAmount: z.string().trim().max(60).optional(),
+  sceneTag: z.string().trim().max(60).optional(),
+});
 
 const createMaterialBodySchema = z.object({
   type: SourceMaterialTypeSchema,
@@ -143,7 +156,104 @@ const apiRoutes = new Hono()
   })
   .get("/projects", (c) => {
     const list = db.select().from(projects).orderBy(asc(projects.code)).all();
-    return c.json({ projects: list });
+    const allCards = db.select().from(knowledgeCards).all();
+    const allMaterials = db
+      .select({ projectId: sourceMaterials.projectId })
+      .from(sourceMaterials)
+      .all();
+
+    const materialCountByProject = new Map<string, number>();
+    for (const m of allMaterials) {
+      materialCountByProject.set(m.projectId, (materialCountByProject.get(m.projectId) ?? 0) + 1);
+    }
+
+    const cardsByProject = new Map<string, typeof allCards>();
+    for (const card of allCards) {
+      const bucket = cardsByProject.get(card.projectId);
+      if (bucket) bucket.push(card);
+      else cardsByProject.set(card.projectId, [card]);
+    }
+
+    const enriched = list.map((p) => {
+      const pCards = cardsByProject.get(p.id) ?? [];
+      const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
+      const techCard = pCards.find((card) => card.cardType === "tech_boundary");
+      const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
+
+      const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
+      const tech = techCard?.payload as unknown as TechBoundaryPayload | undefined;
+      const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
+
+      const pendingActionCount = Array.isArray(roadmap?.actions)
+        ? roadmap.actions.filter((a) => !a.completed).length
+        : 0;
+      const missingCount = Array.isArray(tech?.missingParameters)
+        ? tech.missingParameters.length
+        : 0;
+      const highConflictCount = Array.isArray(truth?.conflicts)
+        ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
+        : 0;
+
+      return {
+        ...p,
+        stats: {
+          pendingActionCount,
+          blockerCount: missingCount + highConflictCount,
+          materialCount: materialCountByProject.get(p.id) ?? 0,
+          summary: typeof truth?.summary === "string" ? truth.summary : "",
+        },
+      };
+    });
+
+    return c.json({ projects: enriched });
+  })
+  .post("/projects", zValidator("json", createProjectBodySchema), (c) => {
+    const body = c.req.valid("json");
+    const existing = db.select().from(projects).all();
+    let maxNum = 26114;
+    for (const p of existing) {
+      const m = p.code.match(/^CT-(\d+)$/i);
+      if (m?.[1]) {
+        const parsed = Number.parseInt(m[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNum) maxNum = parsed;
+      }
+    }
+    const code = (body.code && body.code.length > 0 ? body.code : `CT-${maxNum + 1}`).toUpperCase();
+    const id = `proj-${crypto.randomUUID().slice(0, 8)}`;
+    const channelOrg = body.channelOrg && body.channelOrg.length > 0 ? body.channelOrg : null;
+    const currentStage =
+      body.currentStage && body.currentStage.length > 0 ? body.currentStage : "需求摸底";
+    const estimatedAmount =
+      body.estimatedAmount && body.estimatedAmount.length > 0 ? body.estimatedAmount : "待评估";
+    const sceneTag = body.sceneTag && body.sceneTag.length > 0 ? body.sceneTag : "自定义销售项目";
+
+    const newProject = {
+      id,
+      code,
+      name: body.name,
+      sceneTag,
+      ownerOrg: body.ownerOrg,
+      channelOrg,
+      salesRep: "林可",
+      companyBackground: CANGTING_BACKGROUND,
+      currentStage,
+      estimatedAmount,
+    };
+
+    const emptyVault = createEmptyKnowledgeVault(newProject);
+    initializeProjectRecord({
+      project: newProject,
+      materials: [],
+      vault: emptyVault,
+      runId: `run-init-${id}`,
+      triggerReason: "新建项目初始化",
+      welcomeMessage: `已创建项目 **${body.name}（${code}）**。当前尚无拜访材料，你可以直接拖入 \`.docx\` / \`.xlsx\` / \`.csv\` / \`.txt\` / \`.md\` 文件，或粘贴微信沟通与录音转写，让 Agent 自动提炼背景、能力边界、干系人与行动清单。`,
+      skipGlobalPeopleUpsert: true,
+      resetExisting: false,
+    });
+
+    const created = db.select().from(projects).where(eq(projects.id, id)).get();
+    return c.json({ project: created }, 201);
   })
   .get("/projects/:projectId", (c) => {
     const projectId = c.req.param("projectId");
@@ -282,9 +392,13 @@ const apiRoutes = new Hono()
   })
   .post("/projects/:projectId/reset", (c) => {
     const projectId = c.req.param("projectId");
-    if (projectId === "scene-c-yanhu") {
+    if (
+      projectId === "scene-c-yanhu" ||
+      projectId === "cross-ct-26110" ||
+      projectId === "scene-a-wanyu"
+    ) {
       seedSceneC(true);
-      return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
+      return c.json({ ok: true, message: "已重置预置演示项目至初始状态" });
     }
     return c.json({ error: "仅支持重置预置演示项目" }, 400);
   })
