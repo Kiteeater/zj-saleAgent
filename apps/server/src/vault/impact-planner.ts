@@ -2340,7 +2340,20 @@ function splitStatements(projectId: string, facts: Statement[]) {
       if (/有缠绕风险/.test(q) && !/没有缠绕风险/.test(q)) add("现场风险", "缠绕风险，需研发评估");
       if (/研发还?没确认/.test(q)) add("研发可行性", "未确认");
     }
-    if (!matched) out.set(`fact:${out.size}`, f);
+    if (!matched) {
+      const denial =
+        f.category === "confirmed_action" &&
+        f.evidence.some((e) =>
+          /(?:不能|无法|不作|不做|没有|尚未|不曾|并未|没|未)(?:明确)?(?:承诺|答应|保证)/.test(
+            e.quote,
+          ),
+        ) &&
+        !f.evidence.some((e) => /我(?:方|们)?(?:承诺|答应|保证)/.test(e.quote));
+      out.set(
+        `fact:${out.size}`,
+        denial ? { ...f, category: "confirmed_fact", status: "pending", commitment: undefined } : f,
+      );
+    }
   }
   return [...out.values()];
 }

@@ -50,11 +50,11 @@ function extract(i: number, materialId: string): ArchiveExtractionOutput {
           people: [
             person(
               "陈岚",
-              "owner_ops",
+              "owner_decision",
               "业主项目经理",
               evidence(
                 "09:12 陈岚（业主项目经理）：预算先按 180 万估。现场水深12米。预算最终由周敏审批。",
-                "陈岚",
+                "陈岚（业主项目经理）",
                 "09:12",
               ),
             ),
@@ -136,7 +136,11 @@ function extract(i: number, materialId: string): ArchiveExtractionOutput {
                 relatedPeople: ["林海", "陈岚"],
               },
               statement: "林海12月29日前发查坝方案给陈岚",
-              evidence: evidence("我承诺在2026年12月29日前把查坝方案发给陈岚。", "林海", "09:15"),
+              evidence: evidence(
+                "我承诺在2026年12月29日前把查坝方案发给陈岚。",
+                "林海（我方销售）",
+                "09:15",
+              ),
             },
           ],
         }
@@ -247,7 +251,7 @@ function extract(i: number, materialId: string): ArchiveExtractionOutput {
                 subject: "林海",
                 predicate: "周三回复",
                 value: "目前不能承诺周三回复",
-                category: "confirmed_fact",
+                category: "confirmed_action",
                 status: "pending",
                 title: "林海没承诺周三回复",
                 severity: "high",

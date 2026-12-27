@@ -16,7 +16,11 @@ export function sourceLine(content: string, anchor: AnchoredEvidenceLocation) {
     /^(?:(\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?\s*)?(\d{1,2}[:：]\d{2}(?::\d{2})?)\s*)?([^\s:：()（）]{1,32})(?:[（(]([^（）()]+)[）)])?\s*[:：]\s*(.*)$/.exec(
       line,
     );
-  if (!match || (anchor.speaker && anchor.speaker.trim() !== match[3])) return null;
+  if (!match) return null;
+  const speaker = anchor.speaker
+    ?.trim()
+    .replace(/\s*[（(]([^（）()]+)[）)]$/, (suffix, label) => (label === match[4] ? "" : suffix));
+  if (speaker && speaker !== match[3]) return null;
   return {
     name: match[3],
     label: match[4],
