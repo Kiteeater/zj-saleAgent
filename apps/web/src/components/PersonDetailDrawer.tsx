@@ -1,8 +1,9 @@
 import type { PersonProfile, PersonRoleType } from "@cangting/shared";
-import { FileCode2, Network, Send, ShieldAlert, UserCheck, X } from "lucide-react";
+import { FileCode2, MessagesSquare, Network, Send, ShieldAlert, UserCheck, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { patchVaultNote } from "../lib/api";
 import { DEFAULT_PROJECT_ID, useWorkspaceStore } from "../store/useWorkspaceStore";
+import { ContactPrep } from "./ContactPrep";
 import { WikilinkText } from "./WikilinkText";
 
 const ROLE_LABELS: Record<PersonRoleType, string> = {
@@ -35,7 +36,7 @@ export function PersonDetailDrawer() {
     pushToast,
   } = useWorkspaceStore();
 
-  const [drawerTab, setDrawerTab] = useState<"overview" | "markdown">("overview");
+  const [drawerTab, setDrawerTab] = useState<"overview" | "markdown" | "prep">("overview");
   const [memoInput, setMemoInput] = useState("");
   const [memoStatus, setMemoStatus] = useState<string | null>(null);
   const [savingMemo, setSavingMemo] = useState(false);
@@ -50,9 +51,10 @@ export function PersonDetailDrawer() {
   if (!selectedPersonId) return null;
 
   const isLocalOnly = selectedPersonId.startsWith("local:") && Boolean(localPersonFallback);
-  const selectedPerson: PersonProfile | null = isLocalOnly
-    ? null
-    : (selectedPersonDetail?.person ?? null);
+  const selectedPerson: PersonProfile | null =
+    isLocalOnly || selectedPersonDetail?.person.id !== selectedPersonId
+      ? null
+      : (selectedPersonDetail?.person ?? null);
 
   const handleAppendMemo = async () => {
     if (!selectedPerson || !memoInput.trim()) return;
@@ -224,7 +226,9 @@ export function PersonDetailDrawer() {
         ) : loadingPersonDetail && !selectedPerson ? (
           <p className="muted-copy">正在读取人物档案…</p>
         ) : selectedPerson ? (
-          drawerTab === "markdown" ? (
+          drawerTab === "prep" ? (
+            <ContactPrep key={selectedPerson.id} person={selectedPerson} />
+          ) : drawerTab === "markdown" ? (
             <div className="md-preview-box">
               {selectedPersonDetail?.note ? (
                 <WikilinkText text={selectedPersonDetail.note.content} multiline />
@@ -234,6 +238,14 @@ export function PersonDetailDrawer() {
             </div>
           ) : (
             <>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm self-start"
+                onClick={() => setDrawerTab("prep")}
+              >
+                <MessagesSquare size={14} aria-hidden="true" />
+                准备沟通
+              </button>
               {selectedPerson.aliases.length > 0 && (
                 <p className="muted-copy">别名 / 代号：{selectedPerson.aliases.join("、")}</p>
               )}
@@ -394,7 +406,7 @@ export function PersonDetailDrawer() {
         )}
       </div>
 
-      {!isLocalOnly && selectedPerson && (
+      {!isLocalOnly && selectedPerson && drawerTab !== "prep" && (
         <div className="drawer-footer">
           <div className="memo-form">
             <input
