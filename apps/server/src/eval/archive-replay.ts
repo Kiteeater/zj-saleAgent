@@ -22,7 +22,15 @@ const messages = [
 ];
 function extract(i: number, materialId: string): ArchiveExtractionOutput {
   const evidence = (quote: string, speaker: string, timestamp: string, paragraphIndex?: number) => [
-    { materialId, materialTitle: "记录", quote, speaker, timestamp, paragraphIndex },
+    {
+      materialId,
+      materialTitle: "记录",
+      quote,
+      speaker,
+      timestamp,
+      paragraphIndex,
+      occurrenceIndex: i === 0 ? 1 : undefined,
+    },
   ];
   const person = (
     name: string,

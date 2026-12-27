@@ -126,7 +126,10 @@ export function resolveStrictEvidenceQuote(
     if (occurrences.length === 0) {
       return { ok: false, error: `原句逐字匹配失败：「${needle}」未出现在 ${ev.materialId}` };
     }
-    if (ev.occurrenceIndex !== undefined) {
+    if (occurrences.length === 1) {
+      chosenStart = occurrences[0] ?? null;
+      chosenOccurrence = 0;
+    } else if (ev.occurrenceIndex !== undefined) {
       if (ev.occurrenceIndex < 0 || ev.occurrenceIndex >= occurrences.length) {
         return {
           ok: false,
@@ -135,9 +138,6 @@ export function resolveStrictEvidenceQuote(
       }
       chosenStart = occurrences[ev.occurrenceIndex] ?? null;
       chosenOccurrence = ev.occurrenceIndex;
-    } else if (occurrences.length === 1) {
-      chosenStart = occurrences[0] ?? null;
-      chosenOccurrence = 0;
     } else {
       const candidates = occurrences.map((pos, occIdx) => {
         let score = 0;
