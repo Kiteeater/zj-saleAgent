@@ -7,7 +7,7 @@ for attempt in {1..75}; do
   state=$(curl -fsS --max-time 10 "$STUDIO_API" | jq -r '.data.status' || true)
   echo "Check $attempt: $state"
   if [[ "$state" == Running ]] &&
-    read_app deployment.json | jq -e --arg sha "$GITHUB_SHA" '.revision == $sha' >/dev/null &&
+    read_app deployment.json | jq -e --arg sha "$GITHUB_SHA" --arg build "${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" '.revision == $sha and .build == $build' >/dev/null &&
     read_app api/health | jq -e '.ok and .llmConfigured and .demoSeedEnabled' >/dev/null; then
     echo "Verified $GITHUB_SHA at $STUDIO_URL"
     exit 0

@@ -15,8 +15,10 @@ studio_git clone --depth 1 --branch master https://www.modelscope.cn/studios/Kit
 cd studio
 grep -Fq 'ADD runtime.tar.gz /app/' Dockerfile
 grep -Fq 'MIND_API_KEY' Dockerfile
+sed -i 's|DATABASE_URL=/tmp/sales/cangting\.db$|DATABASE_URL=/mnt/workspace/zj-saleagent/cangting.db|' Dockerfile
+grep -Eq '^ENV .*DATABASE_URL=/mnt/workspace/zj-saleagent/cangting\.db$' Dockerfile
 cp ../runtime.tar.gz runtime.tar.gz
-git add -- runtime.tar.gz
+git add -- Dockerfile runtime.tar.gz
 if ! git diff --cached --quiet; then
   git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "Deploy $GITHUB_SHA"
   studio_git push origin HEAD:master

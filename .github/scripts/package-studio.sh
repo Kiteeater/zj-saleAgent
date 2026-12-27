@@ -3,7 +3,7 @@ set -euo pipefail
 test -s apps/web/dist/index.html
 test -s apps/server/dist/index.js
 test -s packages/shared/dist/index.js
-printf '{"revision":"%s"}\n' "$GITHUB_SHA" > apps/web/dist/deployment.json
+printf '{"revision":"%s","build":"%s-%s"}\n' "$GITHUB_SHA" "${GITHUB_RUN_ID:?}" "${GITHUB_RUN_ATTEMPT:?}" > apps/web/dist/deployment.json
 export COPYFILE_DISABLE=1
 tar -czf "$RUNNER_TEMP/runtime.tar.gz" \
   --exclude='*.map' --exclude='*.ts' --exclude='eval' --exclude='*.db*' --exclude='.env*' \
