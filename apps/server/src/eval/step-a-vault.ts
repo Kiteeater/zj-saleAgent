@@ -5,7 +5,7 @@ import zlib from "node:zlib";
 import { asc, eq } from "drizzle-orm";
 import { app } from "../app.js";
 import { db, getVaultDir } from "../db/index.js";
-import { sourceMaterials, vaultRevisions } from "../db/schema.js";
+import { peopleProfiles, sourceMaterials, vaultRevisions } from "../db/schema.js";
 import { SCENE_C_INITIAL_VAULT, SCENE_C_PROJECT } from "../db/seed-data.js";
 import { seedSceneC } from "../db/seed.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "../vault/file-parser.js";
@@ -145,6 +145,10 @@ export async function runStepAVaultSuite(): Promise<boolean> {
   try {
     // 1. Parser: raw text metadata inference
     const rawParsed = parseRawTextImport({
+      knownAliases: db
+        .select({ canonical: peopleProfiles.name, aliases: peopleProfiles.aliases })
+        .from(peopleProfiles)
+        .all(),
       rawText:
         "12月23日 09:40 吕师傅：小林，刚量了下进水口水深12米\n12月23日 09:42 贺工：顺便看下望桐桥7号墩表格",
     });

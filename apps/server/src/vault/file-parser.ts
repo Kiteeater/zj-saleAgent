@@ -572,7 +572,7 @@ function detectPeopleGeneric(
 
   const titledPersonRegex = /([\u4e00-\u9fa5]{1,2}(?:工|主任|师傅|总|经理|队长|值班长))/g;
   for (const match of content.matchAll(titledPersonRegex)) {
-    const candidate = match[1]?.trim();
+    const candidate = match[1]?.trim().replace(/^人(?=.[工总]$)/u, "");
     if (!candidate || candidate.length < 2) continue;
     if (/^(施工|人工|返工|完工|加工|分工|工程|员工|停工|开工|总工|汇总)$/.test(candidate)) {
       continue;

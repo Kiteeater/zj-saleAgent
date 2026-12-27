@@ -269,11 +269,16 @@ export interface SubmitArchiveJobResult {
   userMessage: ChatMessage | null;
 }
 
-function knownPersonAliases(): Array<{ canonical: string; aliases: string[] }> {
+function knownPersonAliases(projectId: string): Array<{ canonical: string; aliases: string[] }> {
   return db
-    .select({ name: peopleProfiles.name, aliases: peopleProfiles.aliases })
+    .select({
+      name: peopleProfiles.name,
+      aliases: peopleProfiles.aliases,
+      links: peopleProfiles.linkedProjects,
+    })
     .from(peopleProfiles)
     .all()
+    .filter((p) => p.links.some((link) => link.projectId === projectId))
     .map((p) => ({ canonical: p.name, aliases: p.aliases }));
 }
 
@@ -437,7 +442,7 @@ export function submitArchiveJob(params: {
     parsedTextMeta = parseRawTextImport({
       rawText: normalizedInput,
       fileName: textFileName,
-      knownAliases: knownPersonAliases(),
+      knownAliases: knownPersonAliases(project.id),
     });
     persistedTextRaw = persistRawTextToDisk({
       project,
@@ -914,7 +919,7 @@ async function parsePendingAttachmentsForJob(
     return { ok: true, materialIds: [job.materialId] };
   }
 
-  const aliases = knownPersonAliases();
+  const aliases = knownPersonAliases(job.projectId);
   const failedErrors: string[] = [];
   const vaultRoot = path.resolve(getVaultDir());
 
@@ -1227,6 +1232,10 @@ function executeValidationAndPublish(params: {
       assistantSummary: validation.assistantSummary,
       operator: confirmation?.operator ?? null,
     });
+    const success = listArchiveJobEvents(taskId, 0).find(
+      (event) => event.eventType === "succeeded",
+    );
+    if (success) dispatchEventToListeners(success);
     cleanupJobStagingUploads(taskId);
     return { ok: true };
   }
@@ -1242,6 +1251,10 @@ function executeValidationAndPublish(params: {
       assistantSummary: validation.assistantSummary,
       operator: confirmation?.operator ?? null,
     });
+    const success = listArchiveJobEvents(taskId, 0).find(
+      (event) => event.eventType === "succeeded",
+    );
+    if (success) dispatchEventToListeners(success);
     cleanupJobStagingUploads(taskId);
     return { ok: true };
   }

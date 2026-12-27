@@ -2523,7 +2523,7 @@ export function readVerifiedPublishedNoteContent(note: VaultNoteRow): string {
     );
   }
 
-  return rawBytes.toString("utf8");
+  return note.manualOverride ? note.content : rawBytes.toString("utf8");
 }
 
 function freezeRevisionForCorruptNote(note: VaultNoteRow): void {

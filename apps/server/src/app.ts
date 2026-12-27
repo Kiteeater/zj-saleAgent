@@ -1,5 +1,5 @@
-import type {TruthReconciliationPayload, TechBoundaryPayload} from "@cangting/shared";
 import crypto from "node:crypto";
+import type { TechBoundaryPayload, TruthReconciliationPayload } from "@cangting/shared";
 import {
   type ActionRoadmapPayload,
   type AgentTraceEvent,
@@ -33,6 +33,7 @@ import {
   projects,
   rawMaterials,
   sourceMaterials,
+  vaultRevisions,
 } from "./db/schema.js";
 import { persistVaultCards, seedSceneC } from "./db/seed.js";
 import {
@@ -114,6 +115,7 @@ const toggleActionBodySchema = z.object({
 });
 
 const patchVaultNoteBodySchema = z.object({
+  expectedVersion: z.number().int().positive().optional(),
   projectId: z.string().min(1),
   path: z.string().min(1),
   operation: z.enum(["replace_text", "append_section", "overwrite_full"]).optional(),
@@ -227,7 +229,11 @@ const apiRoutes = new Hono()
     });
   })
   .get("/projects", (c) => {
-    const list = db.select().from(projects).orderBy(desc(projects.updatedAt),asc(projects.code)).all();
+    const list = db
+      .select()
+      .from(projects)
+      .orderBy(desc(projects.updatedAt), asc(projects.code))
+      .all();
     const allCards = db.select().from(knowledgeCards).all();
     const allMaterials = db
       .select({ projectId: sourceMaterials.projectId })
@@ -270,7 +276,7 @@ const apiRoutes = new Hono()
         ...p,
         materialCount: materialCountByProject.get(p.id) ?? 0,
         noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
-        peopleCount: getPeopleGraph({projectId:p.id}).people.length,
+        peopleCount: getPeopleGraph({ projectId: p.id }).people.length,
         currentRevisionId: getProjectCurrentRevisionId(p.id),
         stats: {
           pendingActionCount,
@@ -287,10 +293,14 @@ const apiRoutes = new Hono()
     const body = c.req.valid("json");
     const now = Date.now();
     const id = `proj-${crypto.randomUUID().slice(0, 8)}`;
-    const maxCode = db.select({code:projects.code}).from(projects).all().reduce((n,p)=>Math.max(n,Number(/^CT-(\d{1,10})$/i.exec(p.code)?.[1]??0)),26114);
+    const maxCode = db
+      .select({ code: projects.code })
+      .from(projects)
+      .all()
+      .reduce((n, p) => Math.max(n, Number(/^CT-(\d{1,10})$/i.exec(p.code)?.[1] ?? 0)), 26114);
     const created = {
       id,
-      code: body.code || `CT-${maxCode+1}`,
+      code: body.code || `CT-${maxCode + 1}`,
       name: body.name,
       sceneTag: body.sceneTag,
       ownerOrg: body.ownerOrg,
@@ -458,7 +468,7 @@ const apiRoutes = new Hono()
   })
   .post("/projects/:projectId/reset", (c) => {
     const projectId = c.req.param("projectId");
-    if (!["scene-c-yanhu","cross-ct-26110","scene-a-wanyu"].includes(projectId)) {
+    if (!["scene-c-yanhu", "cross-ct-26110", "scene-a-wanyu"].includes(projectId)) {
       return c.json({ error: "仅支持重置预置演示项目" }, 400);
     }
     const existingDemo = db.select().from(projects).where(eq(projects.id, projectId)).get();
@@ -756,6 +766,11 @@ const apiRoutes = new Hono()
   })
   .patch("/vault/note", zValidator("json", patchVaultNoteBodySchema), (c) => {
     const body = c.req.valid("json");
+    const note = getVaultTree(body.projectId).find((n) => n.path === body.path);
+    if (!note) return c.json({ error: "该项目中未找到笔记" }, 404);
+    if (note.frozen) return c.json({ error: "该版本已冻结" }, 503);
+    if (body.expectedVersion !== undefined && body.expectedVersion !== note.version)
+      return c.json({ error: "笔记版本已更新，请重新载入后再保存" }, 409);
     const result = applyVaultPatch({
       projectId: body.projectId,
       notePath: body.path,
@@ -849,16 +864,39 @@ const apiRoutes = new Hono()
       currentRevisionId: getProjectCurrentRevisionId(projectId),
       notes,
       people,
-      snapshots: runs.map((r) => ({
-        id: r.id,
-        status: r.status,
-        triggerReason: r.triggerReason,
-        modelName: r.modelName,
-        diffSummary: r.diffSummary,
-        policyViolationsIntercepted: r.policyViolationsIntercepted,
-        durationMs: r.durationMs,
-        createdAt: r.createdAt,
-      })),
+      snapshots: [
+        ...db
+          .select()
+          .from(vaultRevisions)
+          .where(
+            and(eq(vaultRevisions.projectId, projectId), eq(vaultRevisions.source, "user_edit")),
+          )
+          .orderBy(desc(vaultRevisions.createdAt))
+          .limit(20)
+          .all()
+          .map((r) => ({
+            id: r.id,
+            status: "completed",
+            triggerReason: r.summary,
+            modelName: "手动修订",
+            diffSummary: [{ cardType: "manual", cardTitle: r.notePath, summary: r.afterExcerpt }],
+            policyViolationsIntercepted: 0,
+            durationMs: null,
+            createdAt: r.createdAt,
+          })),
+        ...runs.map((r) => ({
+          id: r.id,
+          status: r.status,
+          triggerReason: r.triggerReason,
+          modelName: r.modelName,
+          diffSummary: r.diffSummary,
+          policyViolationsIntercepted: r.policyViolationsIntercepted,
+          durationMs: r.durationMs,
+          createdAt: r.createdAt,
+        })),
+      ]
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 20),
       deterministicFacts,
       materials,
     });
@@ -1317,6 +1355,7 @@ const apiRoutes = new Hono()
               ev.eventType === "failed" ||
               ev.eventType === "cancelled"
             ) {
+              clearInterval(pollTimer);
               unsubscribe();
               resolve();
             }
@@ -1478,6 +1517,7 @@ const apiRoutes = new Hono()
         const terminalStatuses = new Set(["succeeded", "waiting", "failed", "cancelled"]);
         const latest = getArchiveJob(projectId, submitted.taskId);
         if (!latest || terminalStatuses.has(latest.status) || closed) {
+          for (const ev of listArchiveJobEvents(submitted.taskId, lastSeq)) await forwardEvent(ev);
           return;
         }
 
