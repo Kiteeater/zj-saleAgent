@@ -49,6 +49,19 @@ const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)
 const keyOf = ({ person, other, kind }: Pick<Claim, "person" | "other" | "kind">) =>
   JSON.stringify([person, other, kind]);
 
+const SELF_PRONOUN_SOURCE =
+  "(?:本人|我(?![方们司同事领导老板主管总监经理财务部门团队公司厂院所处局室组]))";
+const SELF_BUDGET_ROLE_FIRST_RE = new RegExp(
+  `(预算|经费审批|资金审批)(?:目前|现在|暂|均|都|全|还是|也|仍)?(?:(不由|不归|不是由|并非由|不是|并非|无需|不用|不经)|(?:由|归|归口|交给|交由|报|找|经))?${SELF_PRONOUN_SOURCE}(?:来|亲自|直接|主要|全权)?(?:(不负责|不管|不审批|不批|不签批|无权|不再|不参与)|(?:审批|批准|签批|把关|审核|负责|主管|管理|定|拍板|决定|经手))`,
+);
+const SELF_BUDGET_SPEAKER_FIRST_RE = new RegExp(
+  `${SELF_PRONOUN_SOURCE}(?:来|亲自|直接|主要|全权|同时|兼|也|并|目前|现在)?(?:(不负责|不管|不审批|不批|不签批|不是|并非|无权|不再|不参与)|(?:负责|主管|管理|审批|批准|签批|把关|审核|承担))(?:本项目|该项目|项目|这次|本次|[^，,。；;！!\n]{0,12})?(?:的)?(预算|经费审批|资金审批)`,
+);
+const SELF_AMBIGUOUS_OR_REPORTED_RE =
+  /是否|可能|也许|大概|待确认|尚未明确|不一定|暂定|如果|假如|假设|能否|可否|听说|据说|转述|转发|他说|她说|对方说|领导说|客户说|引用|[？?「」『』“”"]/;
+const SELF_NEGATION_RE =
+  /不由|不归|不是由|并非由|不是|并非|不负责|不管|不审批|不批|不签批|无权|不再|不参与|无需|不用|不经/;
+
 export function readChain(projectId: string) {
   if (!db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get())
     return null;
@@ -116,6 +129,20 @@ export function readChain(projectId: string) {
     if (seen.has(key)) return;
     seen.add(key);
     const proof = { anchor: { ...anchor, materialTitle: m.title }, disputed };
+    const lineInfo = sourceLine(m.content, anchor);
+    let speakerPerson: (typeof people)[number] | null = null;
+    if (lineInfo && !SELF_AMBIGUOUS_OR_REPORTED_RE.test(lineInfo.body)) {
+      const lineBegin = m.content.lastIndexOf("\n", startOffset - 1) + 1;
+      const lineEnd = m.content.indexOf("\n", startOffset);
+      const rawLine = m.content.slice(lineBegin, lineEnd < 0 ? undefined : lineEnd);
+      const bodyIndex = rawLine.indexOf(lineInfo.body);
+      if (bodyIndex >= 0 && startOffset >= lineBegin + bodyIndex) {
+        const speakerHits = people.filter((p) => p.name === lineInfo.name);
+        if (speakerHits.length === 1 && !speakerHits[0].ambiguous) {
+          speakerPerson = speakerHits[0];
+        }
+      }
+    }
     for (const part of quote.split(/[，,。；;！!\n]/)) {
       const clause = part.replace(/\s/g, "");
       if (/是否|可能|待确认|尚未明确|[？?]/.test(clause)) continue;
@@ -127,6 +154,30 @@ export function readChain(projectId: string) {
       )
         ? "不成立"
         : "成立";
+      if (hits.length === 0 && speakerPerson && !SELF_AMBIGUOUS_OR_REPORTED_RE.test(clause)) {
+        const selfMatch =
+          SELF_BUDGET_ROLE_FIRST_RE.exec(clause) ?? SELF_BUDGET_SPEAKER_FIRST_RE.exec(clause);
+        if (selfMatch) {
+          const selfValue = SELF_NEGATION_RE.test(clause) ? "不成立" : "成立";
+          const target = entry(speakerPerson.id, "预算");
+          const overlapsExisting = target.basis.some(
+            (b) =>
+              b.value === selfValue &&
+              b.anchor?.materialId === anchor.materialId &&
+              b.anchor.startOffset !== null &&
+              b.anchor.endOffset !== null &&
+              Math.max(b.anchor.startOffset, startOffset) < Math.min(b.anchor.endOffset, endOffset),
+          );
+          if (!overlapsExisting) {
+            target.basis.push({
+              ...proof,
+              value: selfValue,
+              reason: `原话自述「${selfMatch[0]}」`,
+            });
+          }
+        }
+        continue;
+      }
       if (hits.length === 1) {
         const [p] = hits;
         const tail = clause.split(p.name)[1];

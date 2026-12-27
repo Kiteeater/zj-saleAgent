@@ -142,4 +142,135 @@ test("项目决策链", async (t) => {
     assert.equal(budget(await read())?.status, "证据冲突");
     assert.deepEqual((await read("b")).items, []);
   });
+  await t.test(
+    "说话人第一人称自述识别预算角色，并处理否定、歧义、同名、隔离与人工修订",
+    async () => {
+      for (const [id, name, project] of [
+        ["10", "顾之澜", "a"],
+        ["11", "周明", "a"],
+        ["12", "顾之澜", "b"],
+      ]) {
+        sqlite
+          .prepare(
+            "INSERT INTO people_profiles (id,slug,name,aliases,org,role_type,stance,core_concerns,redlines,must_not_mention,linked_projects,note_path,has_unread_update,has_redline_alert,unread_summary,updated_at) VALUES (?,?,?,'[]',?,'owner_ops','','[]','[]','[]','[]','',0,0,NULL,1)",
+          )
+          .run(id, `p-${id}`, name, id);
+        sqlite
+          .prepare(
+            "INSERT INTO person_project_memberships (id,person_id,project_id,role_type,relation_label,revision_id,evidence_json,updated_at) VALUES (?,?,?,'owner_ops','现场联系人','r','[]',1)",
+          )
+          .run(`m-${id}`, id, project);
+      }
+      function addSpeakerLine(
+        id: string,
+        content: string,
+        quote: string,
+        speaker: string,
+        project = "a",
+      ) {
+        sqlite
+          .prepare(
+            "INSERT INTO source_materials (id,project_id,type,title,source_author,recorded_at,content,updated_at) VALUES (?,?,'chat_log',?,'','',?,1)",
+          )
+          .run(id, project, id, content);
+        const startOffset = content.indexOf(quote);
+        assert.ok(startOffset >= 0);
+        const anchor = {
+          materialId: id,
+          materialTitle: id,
+          matched: true,
+          speaker,
+          startOffset,
+          endOffset: startOffset + quote.length,
+          quote,
+          lineStart: 1,
+        };
+        sqlite
+          .prepare(
+            "INSERT INTO structured_facts (id,project_id,revision_id,category,subject,predicate,value,status,title,statement,severity,related_people,evidence_json,created_at) VALUES (?,?,'r','confirmed_fact','','','','verified','','','high','[]',?,1)",
+          )
+          .run(id, project, JSON.stringify([anchor]));
+      }
+
+      addSpeakerLine(
+        "self-gu-1",
+        "2026-12-27 09:12 顾之澜：我是云汀泵站的项目负责人，预算由我审批，原估预算 180 万元，还未批复。",
+        "我是云汀泵站的项目负责人，预算由我审批",
+        "顾之澜",
+        "a",
+      );
+      addSpeakerLine(
+        "self-ambig-1",
+        "2026-12-27 09:20 周明：预算可能由我审批，另外预算由我领导审批，我们财务负责预算，转述：预算由我审批。",
+        "预算可能由我审批，另外预算由我领导审批，我们财务负责预算，转述：预算由我审批。",
+        "周明",
+        "a",
+      );
+      addSpeakerLine(
+        "self-same-name",
+        "2026-12-27 09:22 陈工：预算由我审批。",
+        "预算由我审批。",
+        "陈工",
+        "a",
+      );
+      addSpeakerLine(
+        "self-cross-proj",
+        "2026-12-27 09:25 顾之澜：预算由我审批。",
+        "预算由我审批。",
+        "顾之澜",
+        "b",
+      );
+
+      const chainA = await read("a");
+      const guBudget = chainA.items.find((i) => i.person === "10" && i.kind === "预算");
+      assert.ok(guBudget);
+      assert.equal(guBudget.value, "成立");
+      assert.equal(guBudget.status, "规则推断");
+      assert.equal(guBudget.basis.length, 1);
+      assert.equal(guBudget.basis[0].anchor?.materialId, "self-gu-1");
+      assert.equal(guBudget.basis[0].anchor?.quote, "我是云汀泵站的项目负责人，预算由我审批");
+
+      assert.equal(
+        chainA.items.find((i) => i.person === "11" && i.kind === "预算"),
+        undefined,
+      );
+      assert.equal(
+        chainA.items.find((i) => (i.person === "3" || i.person === "4") && i.kind === "预算"),
+        undefined,
+      );
+
+      const chainB = await read("b");
+      const guBudgetB = chainB.items.find((i) => i.person === "12" && i.kind === "预算");
+      assert.ok(guBudgetB);
+      assert.equal(guBudgetB.basis[0].anchor?.materialId, "self-cross-proj");
+      assert.equal(
+        chainA.items.some((i) => i.basis.some((b) => b.anchor?.materialId === "self-cross-proj")),
+        false,
+      );
+
+      assert.equal((await write(chainA.version, "10", "不成立")).status, 200);
+      const afterManual = await read("a");
+      const guManual = afterManual.items.find((i) => i.person === "10" && i.kind === "预算");
+      assert.equal(guManual?.status, "人工确认");
+      assert.equal(guManual?.value, "不成立");
+
+      addSpeakerLine(
+        "self-gu-neg",
+        "2026-12-27 10:00 顾之澜：最新调整，预算不由我审批。",
+        "预算不由我审批。",
+        "顾之澜",
+        "a",
+      );
+      const afterNeg = await read("a");
+      const guAfterNeg = afterNeg.items.find((i) => i.person === "10" && i.kind === "预算");
+      assert.equal(guAfterNeg?.status, "依据已变");
+      assert.equal(guAfterNeg?.value, "不成立");
+
+      assert.equal((await write(afterNeg.version, "10", "恢复推断")).status, 200);
+      const afterRestore = await read("a");
+      const guRestored = afterRestore.items.find((i) => i.person === "10" && i.kind === "预算");
+      assert.equal(guRestored?.status, "证据冲突");
+      assert.equal(guRestored?.value, "未知");
+    },
+  );
 });
