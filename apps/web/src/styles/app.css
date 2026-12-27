@@ -3396,17 +3396,20 @@
     line-height: 1.5;
   }
 
-  .directory-avatar.tone-owner {
-    background: var(--status-constant-soft);
-    color: var(--status-constant);
-  }
-
-  .directory-avatar.tone-channel {
-    background: var(--status-warn-soft);
-    color: var(--status-warn);
-  }
-
+  .directory-avatar.tone-owner,
+  .directory-avatar.tone-channel,
   .directory-avatar.tone-internal {
+    background: var(--bg-subtle);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .people-view .badge-owner,
+  .people-view .badge-channel,
+  .people-view .badge-internal,
+  .person-drawer .badge-owner,
+  .person-drawer .badge-channel,
+  .person-drawer .badge-internal {
     background: var(--bg-subtle);
     color: var(--text-secondary);
   }
@@ -3416,7 +3419,7 @@
   }
 
   .directory-person-card.has-alert {
-    border-color: var(--status-danger-border);
+    border-color: var(--border-subtle);
   }
 
   .directory-person-card.has-unread {
@@ -3426,8 +3429,14 @@
   }
 
   .directory-person-card.is-selected {
-    border-color: var(--accent-solid);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-solid) 22%, transparent), var(--shadow-sm);
+    border-color: var(--text-primary);
+    box-shadow: 0 0 0 1px var(--text-primary), var(--shadow-sm);
+  }
+
+  .directory-person-card.has-unread.is-selected {
+    border-color: var(--status-constant);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--status-constant) 28%, transparent),
+      var(--shadow-sm);
   }
 
   .directory-card-top {
@@ -3452,11 +3461,8 @@
     flex-shrink: 0;
   }
 
-  .directory-avatar.has-alert {
-    box-shadow: 0 0 0 2px var(--status-danger-fill);
-  }
-
   .directory-avatar.has-unread {
+    border-color: transparent;
     box-shadow: 0 0 0 2px var(--status-constant-fill);
   }
 
@@ -5037,38 +5043,26 @@
     touch-action: none;
   }
 
-  /* Territory / Project Cluster Halos */
+  /* Territory / Project Cluster Halos — unified Gallery Monochrome neutral */
   .svg-halo-rect {
-    stroke-width: 1.5;
+    stroke-width: 1.4;
     stroke-dasharray: 6 5;
     transition: fill 0.16s ease, stroke 0.16s ease, stroke-width 0.16s ease;
   }
 
   .svg-halo--owner .svg-halo-rect,
-  .svg-halo--cluster-0 .svg-halo-rect {
-    fill: color-mix(in srgb, var(--status-constant-soft) 58%, transparent);
-    stroke: var(--status-constant-border);
-  }
-
   .svg-halo--channel .svg-halo-rect,
-  .svg-halo--cluster-1 .svg-halo-rect {
-    fill: color-mix(in srgb, var(--status-warn-soft) 58%, transparent);
-    stroke: var(--status-warn-border);
-  }
-
-  .svg-halo--cluster-2 .svg-halo-rect {
-    fill: color-mix(in srgb, var(--status-ok-soft) 58%, transparent);
-    stroke: var(--status-ok-border);
+  .svg-halo--cluster-0 .svg-halo-rect,
+  .svg-halo--cluster-1 .svg-halo-rect,
+  .svg-halo--cluster-2 .svg-halo-rect,
+  .svg-halo--neutral .svg-halo-rect {
+    fill: color-mix(in srgb, var(--bg-subtle) 64%, transparent);
+    stroke: var(--border-control);
   }
 
   .svg-halo--alert .svg-halo-rect {
-    fill: color-mix(in srgb, var(--status-danger-soft) 64%, transparent);
+    fill: color-mix(in srgb, var(--status-danger-soft) 48%, transparent);
     stroke: var(--status-danger-border);
-  }
-
-  .svg-halo--neutral .svg-halo-rect {
-    fill: color-mix(in srgb, var(--bg-subtle) 72%, transparent);
-    stroke: var(--border-control);
   }
 
   .svg-halo.is-clickable {
@@ -5076,28 +5070,16 @@
   }
 
   .svg-halo.is-clickable:hover .svg-halo-rect {
-    stroke-width: 2.2;
+    fill: color-mix(in srgb, var(--bg-subtle) 88%, transparent);
+    stroke: var(--border-input);
+    stroke-width: 1.8;
     stroke-dasharray: none;
   }
 
   .svg-halo-title {
     font-size: 12.5px;
     font-weight: 600;
-    fill: var(--text-primary);
-  }
-
-  .svg-halo--owner .svg-halo-title,
-  .svg-halo--cluster-0 .svg-halo-title {
-    fill: var(--status-constant);
-  }
-
-  .svg-halo--channel .svg-halo-title,
-  .svg-halo--cluster-1 .svg-halo-title {
-    fill: var(--status-warn);
-  }
-
-  .svg-halo--cluster-2 .svg-halo-title {
-    fill: var(--status-ok);
+    fill: var(--text-secondary);
   }
 
   .svg-halo--alert .svg-halo-title {
@@ -5110,13 +5092,13 @@
     fill: var(--text-muted);
   }
 
-  /* SVG Markers & Edges */
+  /* SVG Markers & Edges — neutral structure, crimson only for alert/conflict */
   .svg-marker-default {
     fill: var(--text-muted);
   }
 
   .svg-marker-owner {
-    fill: var(--status-constant);
+    fill: var(--text-secondary);
   }
 
   .svg-marker-alert {
@@ -5129,18 +5111,18 @@
 
   .svg-edge-path {
     stroke: var(--border-input);
-    stroke-width: 1.6;
+    stroke-width: 1.5;
     transition: stroke 0.16s ease, stroke-width 0.16s ease;
   }
 
   .svg-edge-group.kind-hierarchy .svg-edge-path {
-    stroke: var(--status-constant);
-    stroke-width: 2;
+    stroke: var(--text-muted);
+    stroke-width: 1.7;
   }
 
   .svg-edge-group.kind-channel .svg-edge-path {
-    stroke: var(--status-warn);
-    stroke-width: 1.8;
+    stroke: var(--text-muted);
+    stroke-width: 1.6;
     stroke-dasharray: 4 3;
   }
 
@@ -5153,14 +5135,14 @@
   }
 
   .svg-edge-group.is-focused .svg-edge-path {
-    stroke: var(--status-constant);
-    stroke-width: 2.5;
+    stroke: var(--text-primary);
+    stroke-width: 2.2;
   }
 
   .svg-edge-group.is-alert.is-focused .svg-edge-path,
   .svg-edge-group.kind-conflict.is-focused .svg-edge-path {
     stroke: var(--status-danger);
-    stroke-width: 2.5;
+    stroke-width: 2.4;
   }
 
   .svg-edge-group.is-dimmed,
@@ -5196,7 +5178,11 @@
   }
 
   .svg-edge-pill.is-focused .svg-edge-pill-bg {
-    stroke: var(--status-constant);
+    stroke: var(--text-primary);
+  }
+
+  .svg-edge-pill.is-alert.is-focused .svg-edge-pill-bg {
+    stroke: var(--status-danger);
   }
 
   /* Project Hub Nodes */
@@ -5212,19 +5198,19 @@
   .svg-hub-bg {
     fill: var(--bg-surface);
     stroke: var(--border-control);
-    stroke-width: 1.5;
-    filter: drop-shadow(0 2px 6px rgba(15, 18, 24, 0.06));
+    stroke-width: 1.4;
+    filter: drop-shadow(0 2px 6px rgba(15, 18, 24, 0.05));
     transition: stroke 0.14s ease, stroke-width 0.14s ease;
   }
 
   .svg-hub-node:hover .svg-hub-bg,
   .svg-hub-node:focus-visible .svg-hub-bg {
-    stroke: var(--status-constant);
-    stroke-width: 2;
+    stroke: var(--text-primary);
+    stroke-width: 1.8;
   }
 
   .svg-hub-node.is-cross .svg-hub-bg {
-    fill: color-mix(in srgb, var(--status-danger-soft) 50%, var(--bg-surface));
+    fill: color-mix(in srgb, var(--status-danger-soft) 45%, var(--bg-surface));
     stroke: var(--status-danger-border);
     stroke-dasharray: 5 3;
   }
@@ -5233,7 +5219,7 @@
     font-family: var(--font-mono);
     font-size: 11px;
     font-weight: 600;
-    fill: var(--status-constant);
+    fill: var(--text-secondary);
   }
 
   .svg-hub-node.is-cross .svg-hub-code {
@@ -5247,7 +5233,7 @@
   }
 
   .svg-hub-node:hover .svg-hub-cta {
-    fill: var(--status-constant);
+    fill: var(--text-primary);
   }
 
   .svg-hub-name {
@@ -5267,7 +5253,7 @@
     fill: var(--text-muted);
   }
 
-  /* Stakeholder Card Nodes (full border, zero one-sided accent bars) */
+  /* Stakeholder Card Nodes — monochrome base, cobalt ONLY for unread updates */
   .svg-person-card,
   .svg-hub-node,
   .svg-halo {
@@ -5293,65 +5279,59 @@
     fill: var(--bg-surface);
     stroke: var(--border-control);
     stroke-width: 1.4;
-    filter: drop-shadow(0 2px 6px rgba(15, 18, 24, 0.06));
+    filter: drop-shadow(0 2px 6px rgba(15, 18, 24, 0.05));
     transition: stroke 0.14s ease, stroke-width 0.14s ease, fill 0.14s ease;
   }
 
-  .svg-person-card.has-alert .svg-card-bg {
-    stroke: var(--status-danger-border);
+  .svg-person-card.is-bridge .svg-card-bg {
+    fill: var(--bg-surface);
+    stroke: var(--border-input);
+    stroke-width: 1.6;
   }
 
-  .svg-person-card.is-bridge .svg-card-bg {
-    fill: color-mix(in srgb, var(--status-warn-soft) 36%, var(--bg-surface));
-    stroke: var(--status-warn-border);
+  .svg-person-card:hover .svg-card-bg,
+  .svg-person-card:focus-visible .svg-card-bg {
+    stroke: var(--text-primary);
     stroke-width: 1.8;
   }
 
-  .svg-person-card.has-unread .svg-card-bg {
+  .svg-person-card.is-selected .svg-card-bg {
+    stroke: var(--text-primary);
+    stroke-width: 2.2;
+    fill: var(--bg-surface);
+    filter: drop-shadow(0 4px 12px rgba(15, 18, 24, 0.12));
+  }
+
+  .svg-person-card.has-unread .svg-card-bg,
+  .svg-person-card.is-bridge.has-unread .svg-card-bg {
     fill: color-mix(in srgb, var(--status-constant-soft) 36%, var(--bg-surface));
     stroke: var(--status-constant);
     stroke-width: 2;
     filter: drop-shadow(0 4px 12px color-mix(in srgb, var(--status-constant) 16%, transparent));
   }
 
-  .svg-person-card.is-bridge.has-unread .svg-card-bg {
-    fill: color-mix(in srgb, var(--status-constant-soft) 28%, var(--bg-surface));
+  .svg-person-card.has-unread:hover .svg-card-bg,
+  .svg-person-card.has-unread:focus-visible .svg-card-bg {
     stroke: var(--status-constant);
-    stroke-width: 2.1;
+    stroke-width: 2.3;
+  }
+
+  .svg-person-card.has-unread.is-selected .svg-card-bg {
+    stroke: var(--status-constant);
+    stroke-width: 2.6;
+    fill: color-mix(in srgb, var(--status-constant-soft) 52%, var(--bg-surface));
   }
 
   .svg-card-unread-halo {
-    fill: color-mix(in srgb, var(--status-constant) 11%, transparent);
-    stroke: color-mix(in srgb, var(--status-constant) 34%, transparent);
+    fill: color-mix(in srgb, var(--status-constant) 10%, transparent);
+    stroke: color-mix(in srgb, var(--status-constant) 32%, transparent);
     stroke-width: 1.2;
     pointer-events: none;
     animation: svg-unread-halo-breathe 2.6s ease-in-out infinite;
   }
 
-  .svg-person-card:hover .svg-card-bg,
-  .svg-person-card:focus-visible .svg-card-bg {
-    stroke: var(--status-constant);
-    stroke-width: 2.2;
-  }
-
-  .svg-person-card.is-selected .svg-card-bg {
-    stroke: var(--accent-solid);
-    stroke-width: 2.5;
-    fill: color-mix(in srgb, var(--status-constant-soft) 48%, var(--bg-surface));
-  }
-
-  .svg-avatar-circle.tone-owner {
-    fill: var(--status-constant-soft);
-    stroke: var(--status-constant-border);
-    stroke-width: 1.2;
-  }
-
-  .svg-avatar-circle.tone-channel {
-    fill: var(--status-warn-soft);
-    stroke: var(--status-warn-border);
-    stroke-width: 1.2;
-  }
-
+  .svg-avatar-circle.tone-owner,
+  .svg-avatar-circle.tone-channel,
   .svg-avatar-circle.tone-internal {
     fill: var(--bg-subtle);
     stroke: var(--border-control);
@@ -5363,14 +5343,8 @@
     font-weight: 700;
   }
 
-  .svg-avatar-text.tone-owner {
-    fill: var(--status-constant);
-  }
-
-  .svg-avatar-text.tone-channel {
-    fill: var(--status-warn);
-  }
-
+  .svg-avatar-text.tone-owner,
+  .svg-avatar-text.tone-channel,
   .svg-avatar-text.tone-internal {
     fill: var(--text-primary);
   }
@@ -5630,14 +5604,8 @@
     fill: var(--text-primary);
   }
 
-  .svg-role-pill.tone-owner {
-    fill: var(--status-constant-soft);
-  }
-
-  .svg-role-pill.tone-channel {
-    fill: var(--status-warn-soft);
-  }
-
+  .svg-role-pill.tone-owner,
+  .svg-role-pill.tone-channel,
   .svg-role-pill.tone-internal {
     fill: var(--bg-subtle);
   }
@@ -5647,14 +5615,8 @@
     font-weight: 600;
   }
 
-  .svg-role-text.tone-owner {
-    fill: var(--status-constant);
-  }
-
-  .svg-role-text.tone-channel {
-    fill: var(--status-warn);
-  }
-
+  .svg-role-text.tone-owner,
+  .svg-role-text.tone-channel,
   .svg-role-text.tone-internal {
     fill: var(--text-secondary);
   }
@@ -5679,7 +5641,7 @@
   }
 
   .svg-card-foot.is-bridge {
-    fill: var(--status-warn);
+    fill: var(--text-secondary);
     font-weight: 600;
   }
 
