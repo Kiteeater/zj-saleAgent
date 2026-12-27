@@ -1,4 +1,3 @@
-import { readRoadmap } from "./sales-actions.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -55,6 +54,7 @@ import {
   sha256Hex,
   stableNoteIdForPath,
 } from "./publish-service.js";
+import { readRoadmap } from "./sales-actions.js";
 
 const MANUAL_ANNOTATION_MARKER = "## 手动补充批注";
 
@@ -1543,7 +1543,9 @@ export function getLatestCompletedVault(projectId: string): KnowledgeVault | nul
     .orderBy(desc(agentRuns.createdAt))
     .limit(1)
     .get();
-  return latestRun?.vaultSnapshot ? {...latestRun.vaultSnapshot, actionRoadmap:readRoadmap(projectId)} : null;
+  return latestRun?.vaultSnapshot
+    ? { ...latestRun.vaultSnapshot, actionRoadmap: readRoadmap(projectId) }
+    : null;
 }
 
 function toNoteMeta(row: VaultNoteRow): VaultNoteMeta {

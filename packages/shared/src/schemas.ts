@@ -819,12 +819,14 @@ export const ExtractedArchiveFactSchema = z.object({
   subject: z.string().min(1),
   predicate: z.string().min(1),
   value: z.string().min(1),
-  commitment: z.object({
-    owner: z.string(),
-    targetParty: z.string(),
-    side: ActionSideSchema,
-    deadline: z.string(),
-  }).optional(),
+  commitment: z
+    .object({
+      owner: z.string(),
+      targetParty: z.string(),
+      side: ActionSideSchema,
+      deadline: z.string(),
+    })
+    .optional(),
   category: DeterministicFactCategorySchema.default("confirmed_fact"),
   status: z.enum(["verified", "inferred", "pending", "disputed"]).default("verified"),
   validFrom: z.string().optional(),

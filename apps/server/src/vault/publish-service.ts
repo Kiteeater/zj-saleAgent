@@ -1,4 +1,3 @@
-import { actionEvidence, actionFromFact, linkActionEvidence, mergeActions } from "./sales-actions.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -52,6 +51,12 @@ import {
   buildArchiveImpactPlan,
   resolveStrictEvidenceQuote,
 } from "./impact-planner.js";
+import {
+  actionEvidence,
+  actionFromFact,
+  linkActionEvidence,
+  mergeActions,
+} from "./sales-actions.js";
 
 export type PublishCrashPoint =
   | "before_rename"
@@ -918,7 +923,9 @@ export function validateAndPlanPublishCandidate(params: {
     const factKey = `${project.id}:${rawFact.subject}:${rawFact.predicate}:${rawFact.value}`;
     const factId = `fact-${sha256Hex(factKey).slice(0, 10)}`;
     if (rawFact.category === "confirmed_action") {
-      actions.push(actionFromFact({ ...rawFact, evidence: evCheck.anchors.map(actionEvidence) }, factId));
+      actions.push(
+        actionFromFact({ ...rawFact, evidence: evCheck.anchors.map(actionEvidence) }, factId),
+      );
     }
     const firstAnchor = evCheck.anchors[0];
     const validFrom = rawFact.validFrom || firstAnchor?.timestamp || null;
@@ -1909,13 +1916,16 @@ export function commitStagedRevision(revisionId: string): {
         changeStatus: "updated" as const,
         changeSummary: "归档销售待办",
       };
-      db.insert(knowledgeCards).values({
-        id: `${candidate.projectId}:action_roadmap`,
-        projectId: candidate.projectId,
-        cardType: "action_roadmap",
-        title: "分阶段推进路线卡",
-        ...change,
-      }).onConflictDoUpdate({ target: knowledgeCards.id, set: change }).run();
+      db.insert(knowledgeCards)
+        .values({
+          id: `${candidate.projectId}:action_roadmap`,
+          projectId: candidate.projectId,
+          cardType: "action_roadmap",
+          title: "分阶段推进路线卡",
+          ...change,
+        })
+        .onConflictDoUpdate({ target: knowledgeCards.id, set: change })
+        .run();
     }
 
     db.delete(knowledgeCards)
@@ -2088,7 +2098,11 @@ export function applyLinkOnlyDecision(params: {
         .where(eq(structuredFacts.id, existing.id))
         .run();
       if (existing.category === "confirmed_action") {
-        linkActionEvidence(params.projectId, existing.id, mergeAnchors(existing.evidenceJson, lu.anchors));
+        linkActionEvidence(
+          params.projectId,
+          existing.id,
+          mergeAnchors(existing.evidenceJson, lu.anchors),
+        );
       }
       linkedFactIds.push(existing.id);
     }

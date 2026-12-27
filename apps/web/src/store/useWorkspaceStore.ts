@@ -1592,11 +1592,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!res.ok) return;
     const data = await res.json();
     set((s) => ({
-      cards: s.project?.id !== project.id ? s.cards : s.cards.map((c) =>
-        c.cardType === "action_roadmap"
-          ? { ...c, payload: { ...c.payload, actions: data.actions } }
-          : c,
-      ),
+      cards:
+        s.project?.id !== project.id
+          ? s.cards
+          : s.cards.map((c) =>
+              c.cardType === "action_roadmap"
+                ? { ...c, payload: { ...c.payload, actions: data.actions } }
+                : c,
+            ),
     }));
   },
 

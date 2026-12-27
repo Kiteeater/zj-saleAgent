@@ -1,4 +1,4 @@
-import { ListChecks, FolderKanban, Sparkles, Users } from "lucide-react";
+import { FolderKanban, ListChecks, Sparkles, Users } from "lucide-react";
 import { type ActiveNav, useWorkspaceStore } from "../store/useWorkspaceStore";
 
 const NAV_ITEMS: Array<{

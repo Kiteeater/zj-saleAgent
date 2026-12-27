@@ -1,4 +1,3 @@
-import { mergeActions } from "../vault/sales-actions.js";
 import crypto from "node:crypto";
 import type {
   AgentTraceEvent,
@@ -32,6 +31,7 @@ import {
 import { persistVaultCards } from "../db/seed.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "../vault/file-parser.js";
 import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
+import { mergeActions } from "../vault/sales-actions.js";
 import {
   type StructuredVaultPatch,
   applyVaultPatch,
@@ -847,7 +847,11 @@ export async function runVaultChatTurn(params: {
         },
       });
 
-      result.vault.actionRoadmap = mergeActions(project.id,result.vault.actionRoadmap.actions,allMaterials);
+      result.vault.actionRoadmap = mergeActions(
+        project.id,
+        result.vault.actionRoadmap.actions,
+        allMaterials,
+      );
       const { diffSummary, changeMap } = computeVaultDiff(previousVault, result.vault);
       runId = `run-${crypto.randomUUID().slice(0, 10)}`;
       const now = Date.now();

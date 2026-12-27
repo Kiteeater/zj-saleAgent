@@ -1,4 +1,3 @@
-import { SalesTodos } from "./components/SalesTodos";
 import {
   Compass,
   FileText,
@@ -17,6 +16,7 @@ import { ObsidianRail } from "./components/ObsidianRail";
 import { PeopleGraphView } from "./components/PeopleGraphView";
 import { PersonDetailDrawer } from "./components/PersonDetailDrawer";
 import { ProjectVaultView } from "./components/ProjectVaultView";
+import { SalesTodos } from "./components/SalesTodos";
 import { SettingsModal } from "./components/SettingsModal";
 import { DEFAULT_PROJECT_ID, useWorkspaceStore } from "./store/useWorkspaceStore";
 
