@@ -206,7 +206,7 @@ export function createSalesDomainTools(params: {
         type: "json",
         required: true,
         description:
-          "对象：{ actions: [{ id, title, owner, targetParty, deadline, urgency('urgent'|'high'|'normal'), dependsOn?, category('internal_align'|'owner_delivery'|'channel_sync'|'cross_project'), details, completed: false, evidence }] }",
+          "对象：{ actions: [{ id, title, owner, targetParty, side(我方|客户|内部|待确认), deadline(保留原话，人名或时间不明确填待确认), urgency('urgent'|'high'|'normal'), dependsOn?, category('internal_align'|'owner_delivery'|'channel_sync'|'cross_project'), details, completed: false, evidence }] }",
       },
     },
     output: {

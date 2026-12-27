@@ -1,6 +1,8 @@
+import { listSalesActions, mergeActions } from "./vault/sales-actions.js";
 import crypto from "node:crypto";
 import type { TechBoundaryPayload, TruthReconciliationPayload } from "@cangting/shared";
 import {
+  ActionSideSchema,
   type ActionRoadmapPayload,
   type AgentTraceEvent,
   type ChatStreamEvent,
@@ -110,9 +112,16 @@ const askBodySchema = z.object({
   llmOverride: llmOverrideSchema,
 });
 
-const toggleActionBodySchema = z.object({
-  completed: z.boolean(),
-});
+const patchActionBodySchema = z.object({
+  completed: z.boolean().optional(),
+  confirmed: z.boolean().optional(),
+  title: z.string().trim().min(1).max(500).optional(),
+  details: z.string().trim().max(5000).optional(),
+  deadline: z.string().trim().min(1).max(100).optional(),
+  owner: z.string().trim().min(1).max(100).optional(),
+  targetParty: z.string().trim().min(1).max(100).optional(),
+  side: ActionSideSchema.optional(),
+}).strict().refine(value => Object.keys(value).length > 0);
 
 const patchVaultNoteBodySchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -478,12 +487,13 @@ const apiRoutes = new Hono()
     seedSceneC(true);
     return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
   })
+  .get("/actions", (c) => c.json({ items: listSalesActions() }))
   .patch(
     "/projects/:projectId/actions/:actionId",
-    zValidator("json", toggleActionBodySchema),
+    zValidator("json", patchActionBodySchema),
     (c) => {
       const { projectId, actionId } = c.req.param();
-      const { completed } = c.req.valid("json");
+      const patch = c.req.valid("json");
       const card = db
         .select()
         .from(knowledgeCards)
@@ -499,8 +509,9 @@ const apiRoutes = new Hono()
       }
 
       const payload = card.payload as unknown as ActionRoadmapPayload;
+      if (!payload.actions.some((a) => a.id === actionId)) return c.json({ error: "待办不存在" }, 404);
       const updatedActions = payload.actions.map((a) =>
-        a.id === actionId ? { ...a, completed } : a,
+        a.id === actionId ? { ...a, ...patch, manual: true } : a,
       );
       const nextPayload = { ...payload, actions: updatedActions };
       db.update(knowledgeCards)
@@ -566,6 +577,7 @@ const apiRoutes = new Hono()
           },
         });
 
+        result.vault.actionRoadmap = mergeActions(projectId, result.vault.actionRoadmap.actions, materials);
         const { diffSummary, changeMap } = computeVaultDiff(
           previousRun?.vaultSnapshot,
           result.vault,
@@ -667,19 +679,11 @@ const apiRoutes = new Hono()
       .orderBy(asc(sourceMaterials.sortOrder))
       .all();
 
-    const latestRun = db
-      .select()
-      .from(agentRuns)
-      .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
-      .orderBy(desc(agentRuns.createdAt))
-      .limit(1)
-      .get();
-
     try {
       const result = await askVaultAdvisor({
         project,
         materials,
-        currentVault: latestRun?.vaultSnapshot ?? null,
+        currentVault: getLatestCompletedVault(projectId),
         question: body.question,
         llmOverride: body.llmOverride,
       });

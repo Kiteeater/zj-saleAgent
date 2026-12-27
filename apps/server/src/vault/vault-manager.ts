@@ -1,3 +1,4 @@
+import { readRoadmap } from "./sales-actions.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -540,9 +541,9 @@ export function buildDeterministicFactsWithAnchors(
   for (const a of vault.actionRoadmap.actions) {
     const combined = `${a.title} ${a.owner} ${a.targetParty} ${a.details}`;
     facts.push({
-      id: `fact-action-${a.id}`,
+      id: a.id.startsWith("fact-") ? a.id : `fact-action-${a.id}`,
       category: "confirmed_action",
-      title: `确认动作｜${a.deadline}`,
+      title: `${a.completed ? "已完成" : a.confirmed ? "已确认" : "待确认"}｜${a.deadline}`,
       statement: `${a.title}（对接：${a.targetParty}）`,
       severity: a.urgency === "urgent" ? "high" : a.urgency === "high" ? "medium" : "normal",
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -1542,7 +1543,7 @@ export function getLatestCompletedVault(projectId: string): KnowledgeVault | nul
     .orderBy(desc(agentRuns.createdAt))
     .limit(1)
     .get();
-  return latestRun?.vaultSnapshot ?? null;
+  return latestRun?.vaultSnapshot ? {...latestRun.vaultSnapshot, actionRoadmap:readRoadmap(projectId)} : null;
 }
 
 function toNoteMeta(row: VaultNoteRow): VaultNoteMeta {
