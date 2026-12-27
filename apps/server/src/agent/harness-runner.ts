@@ -4,8 +4,12 @@ import { Context } from "@deepseek-ai/cordis";
 import AgentRegistry from "@deepseek-ai/dsh-agent";
 import AgentLoop from "@deepseek-ai/dsh-agent-loop";
 import LlmRuntime, { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
-import { SessionDataService } from "@deepseek-ai/dsh-session-data";
+import { type SessionHeader, SessionId, checkSessionLog } from "@deepseek-ai/dsh-session";
+import {
+  ArraySessionData,
+  type SessionDataCreateOptions,
+  SessionDataService,
+} from "@deepseek-ai/dsh-session-data";
 import SessionProjection from "@deepseek-ai/dsh-session-projection";
 import SessionStore from "@deepseek-ai/dsh-session-store";
 import SystemPrompt from "@deepseek-ai/dsh-system-prompt";
@@ -58,13 +62,25 @@ const SYSTEM_PERSONA = `你是「沧汀水下科技」的 AI 销售项目助理�
 
 ${PLAIN_LANGUAGE_PROMPT_BLOCK}`;
 
+class TurnSessionData extends SessionDataService {
+  protected async createData(header: SessionHeader, options: SessionDataCreateOptions) {
+    options.signal?.throwIfAborted();
+    return new ArraySessionData(
+      checkSessionLog(header.id, header, options.seed, options.inheritedEventCount, "snapshot"),
+      this,
+    );
+  }
+  async open(): Promise<never> {
+    throw new Error("单次整理会话不支持重新打开");
+  }
+}
 export async function bootHarnessContext(
   llmSettings: RuntimeLlmSettings,
   persona: string,
 ): Promise<Context> {
   const ctx = new Context();
   ctx.plugin(LlmRuntime);
-  ctx.plugin(SessionDataService, []);
+  ctx.plugin(TurnSessionData);
   ctx.plugin(SessionProjection);
   ctx.plugin(SessionStore);
   ctx.plugin(SystemPrompt, {

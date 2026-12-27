@@ -322,7 +322,7 @@ export class OpenAICompatibleLlmAdapter extends LlmAdapter {
                 type: "tool-call-delta",
                 index: entry.blockIndex,
                 id: entry.id,
-                name: tc.function?.name,
+                ...(tc.function?.name ? { name: tc.function.name } : {}),
                 argumentsDelta: argDelta,
               };
             }

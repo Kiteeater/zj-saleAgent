@@ -115,6 +115,71 @@ try {
   await paste(other, m1);
   assert.equal((await read(other, late.id)).businessEvents?.[0].deltaCny, -300000);
   await api(`${other}/${budget.id}`, undefined, 404);
+  if (process.argv[2] === "SA-01") {
+    setArchiveExtractorForTest(null);
+    const jobs = await create("SSE1");
+    const source = "客户：预算先按 190 万估。";
+    const { taskId, materialId } = await api(jobs, { message: source }, 202);
+    const previousFetch = globalThis.fetch;
+    let call = 0;
+    process.env.LLM_API_KEY = "offline-test";
+    process.env.LLM_BASE_URL = "https://example.invalid";
+    try {
+      globalThis.fetch = async (url) => {
+        assert.equal(url, "https://example.invalid/v1/chat/completions");
+        call++;
+        assert(call <= 3);
+        const args =
+          call === 1
+            ? "{}"
+            : JSON.stringify({
+                extraction: {
+                  confidence: "high",
+                  facts: [
+                    {
+                      subject: "客户",
+                      predicate: "估算",
+                      title: "原估",
+                      statement: source,
+                      value: "190 万",
+                      relatedPeople: ["客户"],
+                      evidence: [{ materialId, materialTitle: "模拟材料", quote: source }],
+                    },
+                  ],
+                },
+              });
+        const deltas =
+          call === 3
+            ? [{ content: "已整理" }]
+            : [
+                {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: `c${call}`,
+                      function: {
+                        name: call === 1 ? "read_archive_input" : "commit_archive_extraction",
+                        arguments: args.slice(0, 1),
+                      },
+                    },
+                  ],
+                },
+                { tool_calls: [{ index: 0, function: { arguments: args.slice(1) } }] },
+              ];
+        return new Response(
+          `${deltas.map((delta) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`).join("")}data: [DONE]\n\n`,
+        );
+      };
+      const job = await processArchiveJob(taskId);
+      assert.equal(job?.status, "succeeded", job?.errorMessage ?? job?.stageDetail);
+      assert.equal(job?.businessEvents?.[0].after.cny, 1900000);
+      assert.equal(call, 3);
+    } finally {
+      globalThis.fetch = previousFetch;
+      process.env.LLM_API_KEY = "";
+      process.env.LLM_BASE_URL = "";
+    }
+  }
   console.log("SA-01 passed");
   if (process.argv[2] === "SA-02") {
     process.env.SALES_ATTENTION_PROJECT = base.split("/")[1];

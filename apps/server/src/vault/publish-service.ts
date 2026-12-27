@@ -666,6 +666,7 @@ function renderMinimalFactsMarkdown(params: {
   project: ProjectRow;
   facts: ValidatedFactChange[];
   materials: MaterialRow[];
+  linkedPeople?: Set<string>;
 }): string {
   const codeLabel = params.project.code ? `（${params.project.code}）` : "";
   const factBlocks = params.facts
@@ -678,7 +679,7 @@ function renderMinimalFactsMarkdown(params: {
         .join("\n");
       const peopleText =
         f.relatedPeople.length > 0
-          ? `（涉及：${f.relatedPeople.map((p) => `[[${p}]]`).join(" ")}）`
+          ? `（涉及：${f.relatedPeople.map((p) => (params.linkedPeople && !params.linkedPeople.has(p) ? p : `[[${p}]]`)).join(" ")}）`
           : "";
       return `- **${f.title}**：${f.statement}${peopleText}\n${anchorLines}`;
     })
@@ -1253,6 +1254,14 @@ export function validateAndPlanPublishCandidate(params: {
     projectId: project.id,
     personId: null,
     content: renderMinimalFactsMarkdown({
+      linkedPeople: enabled
+        ? new Set([
+            ...validatedPeople.map((p) => p.name),
+            ...existingPeopleAll
+              .filter((p) => p.linkedProjects.some((link) => link.projectId === project.id))
+              .map((p) => p.name),
+          ])
+        : undefined,
       project,
       facts: mergedFacts,
       materials,
