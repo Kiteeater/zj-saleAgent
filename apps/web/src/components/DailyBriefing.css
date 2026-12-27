@@ -1,0 +1,77 @@
+.daily-brief {
+  max-width: 780px;
+  margin: 6px auto 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.daily-line,
+.daily-links,
+.daily-brief button,
+.daily-brief strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.daily-line,
+.daily-links {
+  flex-wrap: wrap;
+}
+.daily-brief button {
+  color: var(--accent-solid);
+  padding: 4px;
+  border-radius: 5px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+.daily-brief button:hover,
+.daily-brief summary:hover {
+  background: var(--bg-hover);
+}
+.daily-brief button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.daily-line span,
+.daily-brief small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.daily-line span {
+  margin-right: auto;
+}
+.daily-body {
+  max-height: min(30dvh, 300px);
+  overflow: auto;
+  background: var(--bg-surface);
+  border-radius: 8px;
+  padding-inline: 12px;
+}
+.daily-brief strong,
+.daily-body p {
+  padding: 6px 0;
+  white-space: pre-wrap;
+}
+.daily-urgent strong {
+  color: var(--crimson-600);
+}
+.daily-brief summary {
+  cursor: pointer;
+  padding: 5px 0;
+  color: var(--text-primary);
+}
+.daily-brief details {
+  border-top: 1px solid var(--border-subtle);
+}
+.daily-brief details[open] {
+  padding-bottom: 6px;
+}
+.daily-brief blockquote {
+  border-left: 2px solid var(--border-input);
+  padding-left: 8px;
+}
+.daily-links {
+  margin-top: 4px;
+}
