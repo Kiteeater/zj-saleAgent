@@ -191,6 +191,7 @@ export interface RunHistoryItemDTO {
 }
 
 export interface VaultOverviewDTO {
+  decisionProgress?: import("@cangting/server/src/vault/decision-chain").DecisionChain["progress"];
   attentionEnabled?: boolean;
   project: ProjectDTO;
   currentRevisionId: string | null;
@@ -1081,6 +1082,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const raw = await fetchProjectVaultOverview(projectId, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
     const overview: VaultOverviewDTO = {
+      decisionProgress: raw.decisionProgress,
       attentionEnabled: raw.attentionEnabled,
       project: raw.project,
       currentRevisionId: raw.currentRevisionId ?? null,

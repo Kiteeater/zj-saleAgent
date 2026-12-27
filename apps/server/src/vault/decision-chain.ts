@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
+import { firstAction } from "@cangting/shared";
 import type { AnchoredEvidenceLocation } from "@cangting/shared";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
+
 import { db, sqlite } from "../db/index.js";
 import {
   personProjectMemberships as memberships,
@@ -10,6 +12,8 @@ import {
   sourceMaterials,
   structuredFacts,
 } from "../db/schema.js";
+import { listStructuredFactsForProject } from "./publish/queries.js";
+import { readRoadmap } from "./sales-actions.js";
 
 const roles = ["决策", "预算", "采购", "技术", "实际使用", "推动"] as const;
 const relations = ["审批", "汇报", "协作"] as const;
@@ -44,7 +48,7 @@ const hash = (data: unknown) => createHash("sha256").update(JSON.stringify(data)
 const keyOf = ({ person, other, kind }: Pick<Claim, "person" | "other" | "kind">) =>
   JSON.stringify([person, other, kind]);
 
-function readChain(projectId: string) {
+export function readChain(projectId: string) {
   if (!db.select({ id: projects.id }).from(projects).where(eq(projects.id, projectId)).get())
     return null;
   const rows = db
@@ -259,14 +263,117 @@ function readChain(projectId: string) {
               : "未知",
     };
   });
+  const action = firstAction(readRoadmap(projectId).actions);
+  const published = listStructuredFactsForProject(projectId).reverse();
+  const nodes = published
+    .flatMap((f) =>
+      f.anchors.flatMap((anchor) => {
+        const q = anchor.quote;
+        const mat = materials.get(anchor.materialId);
+        const offset = anchor.startOffset;
+        if (
+          !q.trim() ||
+          !mat ||
+          !anchor.matched ||
+          offset == null ||
+          mat.content.slice(offset, offset + q.length) !== q
+        )
+          return [];
+        const topic = /查坝/.test(q)
+          ? "查坝"
+          : /清理/.test(q)
+            ? "清理"
+            : /验收/.test(q)
+              ? "验收"
+              : /方案/.test(q)
+                ? "方案"
+                : /范围/.test(q)
+                  ? "范围"
+                  : "";
+        if (!topic || !/确认|同意|暂停|暂缓|推进|提交|通过|取消|拒绝|验收/.test(q)) return [];
+        const line = mat.content.slice(
+          mat.content.lastIndexOf("\n", offset - 1) + 1,
+          offset + q.length,
+        );
+        const speaker = rows.filter(
+          (p) => line.startsWith(`${p.name}：`) || line.startsWith(`${p.name}:`),
+        );
+        const member = speaker.length === 1 ? speaker[0] : undefined;
+        const direct =
+          (!speaker.length && /^(客户|业主)(同意|确认|已|：)/.test(line)) ||
+          member?.role === "owner_decision" ||
+          member?.role === "owner_ops";
+        const plan = /拟|计划|希望|打算|预计|将于|准备/.test(q);
+        const certain =
+          direct &&
+          f.status === "verified" &&
+          !/如果|能否|是否|没|未|不|可能|转述|听说|[？?]/.test(line) &&
+          /同意|已提交|已验收|确认|验收通过|暂缓|取消/.test(q);
+        return [
+          {
+            eventId: `${projectId}:${f.id}`,
+            revisionId: f.revisionId,
+            topic,
+            anchor,
+            memberId: member?.id,
+            at: f.validFrom && q.includes(f.validFrom) ? f.validFrom : null,
+            status:
+              f.validUntil || f.supersededByFactId
+                ? "历史"
+                : f.status === "disputed"
+                  ? "冲突待核"
+                  : plan
+                    ? "计划"
+                    : certain
+                      ? "已确认"
+                      : "待确认",
+            paused: /暂停|暂缓|取消|拒绝/.test(q),
+          },
+        ];
+      }),
+    )
+    .filter(
+      (n, i, a) =>
+        a.findIndex(
+          (x) =>
+            x.anchor.materialId === n.anchor.materialId &&
+            x.anchor.startOffset === n.anchor.startOffset,
+        ) === i,
+    );
+  for (const topic of new Set(nodes.map((n) => n.topic))) {
+    const group = nodes.filter((n) => n.topic === topic && n.status === "已确认");
+    if (new Set(group.map((n) => n.paused)).size > 1) for (const n of group) n.status = "冲突待核";
+  }
+  const gaps = published
+    .filter((f) => f.category === "missing_param" && !f.validUntil && !f.supersededByFactId)
+    .map((f) => f.title);
+  const target = people.filter(
+    (p) =>
+      !p.ambiguous &&
+      (action?.binding ? p.id === action.binding.memberId : p.name === action?.targetParty),
+  );
+  const confirmed = items.filter(
+    (i) => i.kind === "决策" && i.status === "人工确认" && i.value === "成立",
+  );
+  const contact =
+    target[0] ??
+    (confirmed.length === 1 ? people.find((p) => p.id === confirmed[0].person) : undefined);
+  const progress = {
+    nodes,
+    gaps,
+    action,
+    contact,
+    reason: target.length ? "行动对象" : contact ? "人工确认的决策人" : "待核实联系人",
+  };
   return {
+    progress,
     projectId,
     people,
     roles,
     relations,
     items,
     invalid: invalid.size,
-    version: hash([projectId, people, items, history.length]),
+    version: hash([projectId, people, items, history.length, progress]),
   };
 }
 export type DecisionChain = NonNullable<ReturnType<typeof readChain>>;

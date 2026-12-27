@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { resolveOperatorContext } from "../../agent/harness-flags.js";
 import {
   decisionChangeSchema,
   getDecisionChain,
@@ -6,6 +7,13 @@ import {
 } from "../../vault/decision-chain.js";
 
 export const decisionRoutes = new Hono()
+  .use("/:projectId/decision-chain", async (c, next) => {
+    const op = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!op.ok || !op.context.allowedProjectIds.has(c.req.param("projectId")))
+      return c.json({ error: "无权访问" }, 403);
+    c.header("Cache-Control", "no-store");
+    await next();
+  })
   .get("/:projectId/decision-chain", (c) => {
     const chain = getDecisionChain(c.req.param("projectId"));
     return chain ? c.json(chain) : c.json({ error: "项目不存在" }, 404);

@@ -30,6 +30,22 @@ export async function run(port, projectId, jobId) {
       );
       await page.goto("http://127.0.0.1:19378");
       const nav = (name) => page.locator(".rail-item").filter({ hasText: name }).click();
+      if (jobId === "SA-08" || jobId === "SA-09") {
+        await nav("项目");
+        await page.locator(".project-dir-card").filter({ hasText: "SA8泵站" }).click();
+        const progress = page.getByLabel("客户决策", { exact: true });
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 830 });
+          await progress.locator("summary").click();
+          await progress.getByText(/计划 · 时间待核/).waitFor();
+          await progress.locator("summary").click();
+          assert(await progress.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+        }
+        await progress.getByRole("button", { name: /吕师傅/ }).click();
+        await page.getByText("沟通准备", { exact: true }).first().waitFor();
+        console.log(jobId, "browser passed");
+        return;
+      }
       if (jobId === "SA-07") {
         const rows = page.locator(".todo-row");
         await page.getByText("另有 1 件逾期").click();

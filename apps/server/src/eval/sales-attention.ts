@@ -181,6 +181,77 @@ try {
     }
   }
   console.log("SA-01 passed");
+  if (["SA-08", "SA-09"].includes(process.argv[2])) {
+    const jobs = await create("SA8");
+    const id = jobs.split("/")[1];
+    process.env.SALES_ATTENTION_SCOPE = id;
+    const url = `/${id}/decision-chain`;
+    const chain = async () =>
+      (await api(url)) as import("../vault/decision-chain.js").DecisionChain;
+    assert.deepEqual((await chain()).progress.nodes, []);
+    await api(`/${base.split("/")[1]}/decision-chain`, undefined, 403);
+    await paste(jobs, "客户计划下周提交方案。");
+    assert.equal((await chain()).progress.nodes[0]?.status, "计划");
+    await paste(jobs, "吕师傅：确认查坝独立推进，留意旧绳。");
+    const before = await chain();
+    const person = before.people[0];
+    assert.equal(before.progress.nodes[0].memberId, person.id);
+    assert.equal(before.progress.nodes[0].status, "已确认");
+    assert.equal(before.progress.nodes[0].at, null);
+    const role = {
+      version: before.version,
+      person: person.id,
+      kind: "决策",
+      value: "成立",
+      reason: "现场复核",
+      other: null,
+    };
+    await api(url, role);
+    await api(url, role, 409);
+    const overview = await api(`/${id}/vault-overview`);
+    assert.equal(overview.decisionProgress.contact.id, person.id);
+    assert.deepEqual(overview.decisionProgress, (await chain()).progress);
+    if (process.argv.includes("--browser")) {
+      const { serve } = await import("@hono/node-server");
+      const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+      try {
+        await new Promise<void>((resolve) => server.once("listening", resolve));
+        const address = server.address();
+        assert(address && typeof address !== "string");
+        const driver = await import(
+          new URL("../../../web/eval/draft-review.mjs", import.meta.url).href
+        );
+        await driver.run(address.port, id, process.argv[2]);
+      } finally {
+        server.close();
+      }
+    }
+
+    await paste(jobs, "客户确认查坝暂停。");
+    assert.equal((await chain()).progress.nodes.filter((n) => n.status === "冲突待核").length, 2);
+    const source = sqlite
+      .prepare("select * from people_profiles where id=?")
+      .get(person.id) as Record<string, unknown>;
+    const link = sqlite
+      .prepare("select * from person_project_memberships where person_id=?")
+      .get(person.id) as Record<string, unknown>;
+    function duplicate(table: string, row: Record<string, unknown>) {
+      sqlite
+        .prepare(
+          `insert into ${table} values (${Object.keys(row)
+            .map(() => "?")
+            .join(",")})`,
+        )
+        .run(...Object.values(row));
+    }
+    duplicate("people_profiles", { ...source, id: "other", slug: "other", note_path: "other.md" });
+    duplicate("person_project_memberships", { ...link, id: "other-link", person_id: "other" });
+    assert.equal(
+      (await chain()).progress.nodes.find((n) => n.anchor.quote.includes("旧绳"))?.memberId,
+      undefined,
+    );
+    console.log(process.argv[2], "passed");
+  }
   if (process.argv[2] === "SA-07") {
     const { priority, localDay, actionTime, comparePriority } = await import("@cangting/shared");
     const { readRoadmap } = await import("../vault/sales-actions.js");

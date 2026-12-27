@@ -61,20 +61,10 @@ export function computeProjectProgress(params: {
   const withinStage = Math.round(actionRatio * 20);
   const readinessPct = Math.min(98, Math.max(12, stageBase + withinStage));
 
-  let unlockHint = "";
   const pendingActions = Math.max(0, totalActions - completedActions);
-  if (stageIndex === 2) {
-    if (pendingActions > 0) {
-      unlockHint = `完成剩余 ${pendingActions} 项待办即可推进至「${nextStage?.label ?? "分项报价"}」`;
-    } else {
-      unlockHint = "当前阶段条件已满足，可推进至「分项报价」";
-    }
-  } else if (nextStage) {
-    unlockHint = `完成当前阶段剩余 ${pendingActions} 项任务，推进至「${nextStage.label}」`;
-  } else {
-    unlockHint = "已进入最终签约交付阶段";
-  }
-
+  const unlockHint = nextStage
+    ? `还有 ${pendingActions} 项待办，向客户核实能否进入「${nextStage.label}」`
+    : "签约和交付以客户确认为准";
   return {
     stageIndex,
     stageLabel: stage.label,

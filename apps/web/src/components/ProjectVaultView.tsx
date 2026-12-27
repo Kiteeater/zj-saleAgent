@@ -48,7 +48,7 @@ import {
   getProjectNotePaths,
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
-import { DecisionChainView } from "./DecisionChainView";
+import { DecisionChainView, DecisionProgress } from "./DecisionChainView";
 import { FollowUp } from "./FollowUp";
 import {
   AnimatedCollapse,
@@ -910,6 +910,13 @@ export function ProjectVaultView() {
     return (
       <div className="doc-paper">
         {/* 1. Ultra-Scannable Progress & KPI Bar */}
+        <DecisionProgress
+          data={
+            vaultOverview?.project.id === currentProjectId
+              ? vaultOverview?.decisionProgress
+              : undefined
+          }
+        />
         <section className="paper-section progress-hero-section">
           <div className="progress-compact-head">
             <ol className="pipeline-stepper-compact" aria-label="销售推进五阶段进度">

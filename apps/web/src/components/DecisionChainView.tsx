@@ -29,6 +29,59 @@ const icons = {
 };
 const directions = { 审批: "提交 → 审批", 汇报: "汇报 → 接收", 协作: "协作 ↔" };
 
+export function DecisionProgress({ data }: { data?: DecisionChain["progress"] }) {
+  const select = useWorkspaceStore((s) => s.selectPerson);
+  const focus = useWorkspaceStore((s) => s.focusFactAnchor);
+  const current = data?.nodes.find((n) => n.status === "已确认");
+  const person = data?.contact;
+  return (
+    <section className="paper-section" aria-label="客户决策" style={{ overflowWrap: "anywhere" }}>
+      <strong>客户决策 · {current ? current.anchor.quote : "暂无已确认的里程碑"}</strong>
+      {data?.nodes.some((n) => n.status === "冲突待核") && <p>客户表态有冲突，先核对原话</p>}
+      <p>卡点 · {data?.gaps.join("、") || data?.action?.reviewReason || "暂无明确阻碍"}</p>
+      <p>
+        下一步 · {data?.action?.title || "核实客户当前决定"}　{data?.reason}{" "}
+        {person && (
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => select(person.id)}>
+            {person.name} · {person.org}
+          </button>
+        )}
+      </p>
+      {!!data?.nodes.length && (
+        <details>
+          <summary>查看原话和计划（{data.nodes.length}）</summary>
+          {data.nodes.map((n) => (
+            <p key={n.eventId + n.anchor.materialId + n.anchor.startOffset}>
+              {n.status} · {n.at || "时间待核"}　
+              <button
+                className="btn btn-ghost btn-sm"
+                style={{ whiteSpace: "normal", height: "auto", textAlign: "left" }}
+                type="button"
+                onClick={() =>
+                  focus(
+                    {
+                      id: n.eventId,
+                      title: n.topic,
+                      category: "confirmed_fact",
+                      statement: n.anchor.quote,
+                      severity: "normal",
+                      relatedPeople: [],
+                      anchors: [n.anchor],
+                    },
+                    n.anchor,
+                  )
+                }
+              >
+                {n.anchor.quote}
+              </button>
+            </p>
+          ))}
+        </details>
+      )}
+      <small className="muted-copy">下方阶段为估算，仅供参考</small>
+    </section>
+  );
+}
 export function DecisionChainView({ projectId }: { projectId: string }) {
   const [chain, setChain] = useState<DecisionChain>();
   const [error, setError] = useState("");
@@ -92,6 +145,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
         return;
       }
       setChain(data);
+      void useWorkspaceStore.getState().loadVaultOverview(projectId);
       setEditing(undefined);
     } catch {
       setError("保存失败，请刷新核对");

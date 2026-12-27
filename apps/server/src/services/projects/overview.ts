@@ -2,6 +2,7 @@ import { recentRuns } from "../../db/agent-run-repository.js";
 import { recentUserRevisions } from "../../db/knowledge-repository.js";
 import { projectMaterialsByUpdate } from "../../db/material-repository.js";
 import { findProject } from "../../db/project-repository.js";
+import { getDecisionChain } from "../../vault/decision-chain.js";
 import { attentionEnabled } from "../../vault/impact-planner.js";
 import {
   getProjectCurrentRevisionId,
@@ -35,6 +36,7 @@ export function getVaultOverview(projectId: string) {
 
   return {
     project,
+    decisionProgress: getDecisionChain(projectId)?.progress,
     attentionEnabled: attentionEnabled(projectId),
     currentRevisionId: getProjectCurrentRevisionId(projectId),
     notes,

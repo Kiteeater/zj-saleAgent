@@ -76,6 +76,10 @@ export const vaultSearchRoutes = new Hono().get("/search", (c) => {
 export const vaultOverviewRoutes = new Hono().get("/:projectId/vault-overview", (c) => {
   const projectId = c.req.param("projectId");
 
+  const op = resolveOperatorContext(c.req.header("x-operator-id"));
+  if (!op.ok || !op.context.allowedProjectIds.has(c.req.param("projectId")))
+    return c.json({ error: "无权访问" }, 403);
+  c.header("Cache-Control", "no-store");
   const overview = getVaultOverview(projectId);
   if (!overview) return c.json({ error: "项目不存在" }, 404);
   return c.json(overview);

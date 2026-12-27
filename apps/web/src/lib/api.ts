@@ -1,4 +1,5 @@
 import type { AppType } from "@cangting/server/src/app";
+import type { DecisionChain } from "@cangting/server/src/vault/decision-chain";
 import { DraftReviewSchema } from "@cangting/shared";
 import type {
   AgentTraceEvent,
@@ -644,6 +645,7 @@ export async function fetchProjectVaultOverview(projectId: string, signal?: Abor
   }
   return (await res.json()) as {
     project: ProjectSummaryResponse;
+    decisionProgress?: DecisionChain["progress"];
     attentionEnabled?: boolean;
     currentRevisionId?: string | null;
     notes: VaultNoteMeta[];
