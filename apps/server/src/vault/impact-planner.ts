@@ -943,6 +943,14 @@ function splitStatements(projectId: string, facts: Statement[]) {
       if (/希望做清理/.test(q)) add("清理意向", "未承诺");
       const request = q.match(/请(周[一二三四五六日]前)回复/);
       if (request) add("客户请求", `${request[1]}回复 · 负责人未定`);
+      if (/清理先?暂缓/.test(q)) add("清理范围", "暂缓");
+      if (/查坝独立推进/.test(q)) add("查坝范围", "独立推进");
+      const depth = q.match(
+        /([\u4e00-\u9fa5A-Za-z0-9-]{1,12}(?:口|段|点|区))水深\s*(\d+(?:\.\d+)?)\s*[–—至~-]\s*(\d+(?:\.\d+)?)\s*米/,
+      );
+      if (depth && Number(depth[2]) <= Number(depth[3]))
+        add(`${depth[1]}水深范围`, `${depth[2]}–${depth[3]} 米`);
+      if (/有缠绕风险/.test(q) && !/没有缠绕风险/.test(q)) add("现场风险", "缠绕风险，需研发评估");
       if (/研发还?没确认/.test(q)) add("研发可行性", "未确认");
     }
     if (!matched) out.set(`fact:${out.size}`, f);
@@ -954,6 +962,7 @@ export function businessEvents(
   projectId: string,
   revisionId: string,
   ids: string[],
+  decisions: ArchiveImpactPlan["decisions"] = [],
 ): import("@cangting/shared").BusinessEvent[] {
   if (!ids.length || !attentionEnabled(projectId)) return [];
   const facts = db
@@ -979,6 +988,18 @@ export function businessEvents(
     .map((f) => {
       const after = value(f);
       const limit = after.basis.startsWith("新上限");
+      const decision = decisions.filter((d) => d.eventId === `${projectId}:${f.id}`).at(-1);
+      const budget = db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .get()?.estimatedAmount;
+      const progress = db
+        .select()
+        .from(vaultNotes)
+        .where(eq(vaultNotes.projectId, projectId))
+        .all()
+        .find((n) => n.moduleKey === "progress");
       const before = limit && estimates.length === 1 ? value(estimates[0]) : undefined;
       return {
         projectId,
@@ -991,7 +1012,35 @@ export function businessEvents(
         after,
         deltaCny:
           before?.cny !== undefined && after.cny !== undefined ? after.cny - before.cny : undefined,
-        state: limit ? "proposed" : "published",
+        reads: [f.id, ...(before ? [before.factId] : [])],
+        writes: limit
+          ? ["02/budget"]
+          : after.basis.includes("范围") && !after.basis.includes("水深")
+            ? ["02/scope", "actions"]
+            : ["01/site", "04/facts"],
+        base: crypto
+          .createHash("sha256")
+          .update(
+            JSON.stringify([
+              f.id,
+              after,
+              before,
+              budget,
+              decision,
+              progress?.content.match(/^预算口径：.*$/m)?.[0],
+              progress?.manualOverride,
+            ]),
+          )
+          .digest("hex"),
+        state: decision
+          ? decision.action === "accept"
+            ? "accepted"
+            : decision.action === "reject"
+              ? "rejected"
+              : "undone"
+          : limit
+            ? "proposed"
+            : "published",
         evidenceIds: [...(before?.evidence ?? []), ...after.evidence].map((e) =>
           [e.materialId, e.parseVersion, e.startOffset, e.endOffset].join(":"),
         ),

@@ -151,3 +151,37 @@ export function mergeActions(
   }
   return { actions };
 }
+
+export function applyScopeChanges(
+  roadmap: ActionRoadmapPayload,
+  facts: { id: string; predicate: string; evidence: Action["evidence"] }[],
+) {
+  for (const f of facts) {
+    if (f.predicate === "业务原话/清理范围") {
+      for (const a of roadmap.actions)
+        if (!a.completed && !a.manual && a.title.includes("清理") && !a.details.includes("暂缓"))
+          a.details += " · 清理暂缓，原承诺仍计到期，请协商复核";
+    }
+    const title =
+      f.predicate === "业务原话/查坝范围"
+        ? "单列查坝方案"
+        : f.predicate === "业务原话/现场风险"
+          ? "研发评估缠绕风险"
+          : "";
+    if (title && !roadmap.actions.some((a) => a.id === f.id || a.title === title))
+      roadmap.actions.push({
+        id: f.id,
+        title,
+        side: "内部",
+        confirmed: false,
+        owner: "待确认",
+        targetParty: "待确认",
+        deadline: "待确认",
+        urgency: "normal",
+        category: "internal_align",
+        details: f.evidence[0].quote,
+        completed: false,
+        evidence: f.evidence,
+      });
+  }
+}

@@ -379,6 +379,20 @@ export async function cancelArchiveJobApi(params: {
   return data;
 }
 
+export function decideBusinessApi(
+  projectId: string,
+  taskId: string,
+  input: import("@cangting/shared").BusinessCommand,
+) {
+  return fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/archive-jobs/${encodeURIComponent(taskId)}/${input.action === "undo" ? "undo" : "decide"}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+}
 export async function confirmArchiveJobApi(params: {
   projectId: string;
   taskId: string;

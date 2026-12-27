@@ -210,6 +210,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
     retryArchiveJob,
     resumeArchiveJob,
     cancelArchiveJob,
+    decideBusiness,
     confirmArchiveJob,
   } = useWorkspaceStore();
   const meta = JOB_STATUS_META[job.status];
@@ -308,13 +309,56 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
             {event.before && `${event.before.basis} ${event.before.value} → `}
             {event.after.basis} {event.after.value}{" "}
             {event.deltaCny !== undefined && `（数值差 ${event.deltaCny / 10000} 万，口径不同）`} ·{" "}
-            {event.state === "proposed" ? "待确认" : "已记录"} · 查看原话
+            {
+              {
+                proposed: "待确认",
+                published: "已记录",
+                accepted: "已采用",
+                rejected: "已拒绝",
+                undone: "已撤销 · 待确认",
+              }[event.state]
+            }{" "}
+            · 查看原话
           </summary>
           {[...(event.before?.evidence ?? []), ...event.after.evidence].map((e, i) => (
             <blockquote key={event.evidenceIds[i]}>
               {e.materialTitle} · {e.speaker} {e.lineStart && `第${e.lineStart}行`}「{e.quote}」
             </blockquote>
           ))}
+          {event.kind === "budget_limit_proposed" &&
+            (["accept", "reject", "undo"] as const)
+              .filter(
+                (a) =>
+                  (a === "undo") === (event.state === "accepted" || event.state === "rejected"),
+              )
+              .map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={acting}
+                  onClick={() => {
+                    const reason =
+                      action === "reject"
+                        ? window.prompt("拒绝原因")
+                        : action === "undo"
+                          ? "撤销预算裁决"
+                          : "确认上限并重算方案";
+                    if (reason?.trim())
+                      void runAction(() =>
+                        decideBusiness(job.id, {
+                          action,
+                          eventId: event.id,
+                          base: event.base,
+                          key: crypto.randomUUID(),
+                          reason,
+                        }),
+                      );
+                  }}
+                >
+                  {{ accept: "采用上限", reject: "拒绝", undo: "撤销裁决" }[action]}
+                </button>
+              ))}
         </details>
       ))}
       {pending && job.status === "waiting" && (

@@ -35,6 +35,7 @@ import {
   cancelArchiveJobApi,
   confirmArchiveJobApi,
   createProjectApi,
+  decideBusinessApi,
   fetchArchiveJobDetail,
   fetchArchiveJobs,
   fetchChatMessages,
@@ -443,6 +444,10 @@ interface WorkspaceState {
   }) => Promise<void>;
   resumeArchiveJob: (taskId: string) => Promise<void>;
   cancelArchiveJob: (taskId: string) => Promise<void>;
+  decideBusiness: (
+    taskId: string,
+    input: import("@cangting/shared").BusinessCommand,
+  ) => Promise<void>;
   confirmArchiveJob: (
     taskId: string,
     input: ConfirmArchiveJobInput,
@@ -1170,6 +1175,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  decideBusiness: async (taskId, input) => {
+    const { activeProjectId: id, projectSwitchSeq: seq } = get();
+    if (!id) return;
+    try {
+      const res = await decideBusinessApi(id, taskId, input);
+      if (seq !== get().projectSwitchSeq) return;
+      if (!res.ok) get().pushToast("warn", "基线或人工内容已变化，请展开原话重新比较");
+      await Promise.all([
+        get().loadArchiveJobs(id, seq),
+        get().loadProject(id, seq),
+        get().loadVaultOverview(id, seq),
+        get().loadProjectsList(),
+      ]);
+      if (seq !== get().projectSwitchSeq) return;
+      const { selectedPersonId, selectedNotePath, projectViewMode } = get();
+      if (selectedPersonId) await get().selectPerson(selectedPersonId);
+      if (selectedNotePath && seq === get().projectSwitchSeq)
+        await get().selectVaultNote(selectedNotePath, projectViewMode);
+    } catch {
+      get().pushToast("error", "未收到结果，请刷新任务核对");
+    }
+  },
   confirmArchiveJob: async (taskId, input) => {
     const { activeProjectId, projectSwitchSeq } = get();
     if (!activeProjectId) return { ok: false, error: "当前无选中项目" };

@@ -225,6 +225,8 @@ interface VerifyItem {
 }
 
 interface ResolvedParamUndo {
+  id: string;
+  projectId: string;
   paramName: string;
   whyCritical: string;
   askWhom: string;
@@ -1498,15 +1500,13 @@ export function ProjectVaultView() {
     setSubmittingParam(true);
     try {
       const confirmedValue = paramValueInput.trim();
-      const res = await patchVaultNote({
+      await patchVaultNote({
         projectId: project?.id ?? DEFAULT_PROJECT_ID,
         path: currentPaths.background,
         expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
           ?.version,
         structuredPatch: {
-          resolveMissingParam: confirmedValue
-            ? { paramName: mp.paramName, confirmedValue }
-            : mp.paramName,
+          resolveMissingParam: { id: mp.id, paramName: mp.paramName, confirmedValue },
         },
         reason: confirmedValue
           ? `补齐关键参数「${mp.paramName}」：${confirmedValue}`
@@ -1515,15 +1515,15 @@ export function ProjectVaultView() {
 
       setFillingParamId(null);
       setParamValueInput("");
-      setLastResolvedUndo(
-        res.resolvedParam ?? {
-          paramName: mp.paramName,
-          whyCritical: mp.whyCritical,
-          askWhom: mp.askWhom,
-          blockingStep: mp.blockingStep,
-          confirmedValue: confirmedValue || undefined,
-        },
-      );
+      setLastResolvedUndo({
+        id: mp.id,
+        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        paramName: mp.paramName,
+        whyCritical: mp.whyCritical,
+        askWhom: mp.askWhom,
+        blockingStep: mp.blockingStep,
+        confirmedValue: confirmedValue || undefined,
+      });
       completeOnboardingStep("resolvedParam");
       pushToast(
         "success",
@@ -1545,7 +1545,7 @@ export function ProjectVaultView() {
   };
 
   const handleUndoResolvedParam = async () => {
-    if (!lastResolvedUndo) return;
+    if (!lastResolvedUndo || lastResolvedUndo.projectId !== project?.id) return;
     const item = lastResolvedUndo;
     setLastResolvedUndo(null);
     try {
@@ -1556,6 +1556,7 @@ export function ProjectVaultView() {
           ?.version,
         structuredPatch: {
           upsertMissingParam: {
+            id: item.id,
             paramName: item.paramName,
             whyCritical: item.whyCritical,
             askWhom: item.askWhom,

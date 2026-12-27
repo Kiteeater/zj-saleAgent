@@ -112,6 +112,8 @@ export const TechBoundaryPayloadSchema = z.object({
   missingParameters: z.array(
     z.object({
       id: z.string(),
+      site: z.string().optional(),
+      precision: z.enum(["range", "exact"]).optional(),
       paramName: z.string(),
       whyCritical: z.string(),
       askWhom: z.string(),
@@ -712,11 +714,22 @@ const BusinessValueSchema = z.object({
   cny: z.number().optional(),
   evidence: z.array(AnchoredEvidenceLocationSchema),
 });
+export const BusinessCommandSchema = z.object({
+  eventId: z.string(),
+  action: z.enum(["accept", "reject", "undo"]),
+  base: z.string(),
+  key: z.string().min(1),
+  reason: z.string().trim().min(1),
+});
+export type BusinessCommand = z.infer<typeof BusinessCommandSchema>;
 export const BusinessEventSchema = z.object({
   id: z.string(),
   projectId: z.string(),
   revisionId: z.string(),
   kind: z.string(),
+  reads: z.array(z.string()),
+  writes: z.array(z.string()),
+  base: z.string(),
   recordedAt: z.number(),
   occurredAt: z.string().nullable(),
   before: BusinessValueSchema.optional(),
@@ -727,6 +740,17 @@ export const BusinessEventSchema = z.object({
 });
 export type BusinessEvent = z.infer<typeof BusinessEventSchema>;
 export const ArchiveImpactPlanSchema = z.object({
+  decisions: z
+    .array(
+      BusinessCommandSchema.extend({
+        actor: z.string(),
+        at: z.number(),
+        previous: z.string(),
+        result: z.string(),
+        revision: z.string(),
+      }),
+    )
+    .optional(),
   businessFactIds: z.array(z.string()).optional(),
   taskId: z.string(),
   projectId: z.string(),

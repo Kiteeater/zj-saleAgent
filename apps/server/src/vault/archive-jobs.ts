@@ -159,6 +159,7 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
             row.projectId,
             row.publishedRevisionId,
             row.impactPlanJson?.businessFactIds ?? [],
+            row.impactPlanJson?.decisions,
           )
         : [],
     impactPlan: row.impactPlanJson ?? null,

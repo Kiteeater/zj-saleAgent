@@ -48,12 +48,15 @@ import {
 import { indexProjectDerivedData } from "./derived-index.js";
 import {
   type ConfirmationResolution,
+  attentionEnabled,
   buildArchiveImpactPlan,
+  businessEvents,
   resolveStrictEvidenceQuote,
 } from "./impact-planner.js";
 import {
   actionEvidence,
   actionFromFact,
+  applyScopeChanges,
   linkActionEvidence,
   mergeActions,
 } from "./sales-actions.js";
@@ -1091,13 +1094,45 @@ export function validateAndPlanPublishCandidate(params: {
   const mergedFacts = [...mergedFactsMap.values()];
 
   const folder = projectStorageFolder(project);
-  const bgPath = assertSafeVaultRelativePath(`${folder}/01-项目背景与能力边界.md`);
+  const enabled = attentionEnabled(project.id);
+  const notes = db.select().from(vaultNotes).where(eq(vaultNotes.projectId, project.id)).all();
+  const bgPath =
+    (enabled && notes.find((n) => n.moduleKey === "background")?.path) ||
+    assertSafeVaultRelativePath(`${folder}/01-项目背景与能力边界.md`);
   const factsPath = assertSafeVaultRelativePath(`${folder}/04-对话历史与事实索引.md`);
 
   const projectSummary =
     extraction.projectSummary?.trim() || validatedFacts.map((f) => f.statement).join("；");
   const projectStage = extraction.projectStage?.trim() || project.currentStage || "现场信息核实中";
 
+  const resolvedIds = new Set<string>();
+  if (enabled) {
+    const missing =
+      db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, project.id), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .get()?.vaultSnapshot?.techBoundary.missingParameters ?? [];
+    for (const f of validatedFacts) {
+      if (!f.predicate.startsWith("业务原话/") || !f.predicate.endsWith("水深范围")) continue;
+      const label = f.predicate.slice(5);
+      const matches = missing.filter(
+        (m) =>
+          m.precision !== "exact" &&
+          !/精确|工况/.test(m.whyCritical) &&
+          (m.site
+            ? `${m.site}水深范围` === label &&
+              ["水深范围", "水深"].includes(m.paramName) &&
+              (m.precision === "range" || m.paramName === "水深范围")
+            : m.paramName === label),
+      );
+      if (matches.length === 1) {
+        resolvedIds.add(matches[0].id);
+        f.supersedesFactId = matches[0].id;
+      }
+    }
+  }
   const candidateFiles: CandidateFileEntry[] = [];
 
   const pushCandidateFile = (spec: {
@@ -1153,6 +1188,36 @@ export function validateAndPlanPublishCandidate(params: {
     });
   };
 
+  if (enabled) {
+    for (const [moduleKey, title] of [
+      ["progress", "02-项目进展与快照"],
+      ["people", "03-涉及人员"],
+    ] as const) {
+      const old = notes.find((n) => n.moduleKey === moduleKey);
+      const lines = validatedFacts
+        .filter((f) =>
+          moduleKey === "progress"
+            ? /业务原话\/(查坝范围|清理范围|原估)/.test(f.predicate)
+            : f.relatedPeople.length && f.predicate.startsWith("业务原话/"),
+        )
+        .map(
+          (f) => (moduleKey === "people" ? `${f.relatedPeople.join("、")} · ` : "") + f.statement,
+        );
+      const original = old?.content ?? `# ${title}\n`;
+      const additions = lines.filter((line) => !original.includes(line));
+      if (old && (!additions.length || old.manualOverride)) continue;
+      pushCandidateFile({
+        logicalPath: old?.path ?? `${folder}/${title}.md`,
+        category: "projects",
+        moduleKey,
+        title,
+        projectId: project.id,
+        personId: null,
+        content: original + additions.map((l) => `\n- ${l}`).join(""),
+        tags: [title],
+      });
+    }
+  }
   pushCandidateFile({
     logicalPath: bgPath,
     category: "projects",
@@ -1160,13 +1225,22 @@ export function validateAndPlanPublishCandidate(params: {
     title: "01-项目背景与能力边界",
     projectId: project.id,
     personId: null,
-    content: renderMinimalBackgroundMarkdown({
-      project,
-      summary: projectSummary,
-      stage: projectStage,
-      facts: mergedFacts,
-      people: validatedPeople,
-    }),
+    content:
+      renderMinimalBackgroundMarkdown({
+        project,
+        summary: projectSummary,
+        stage: projectStage,
+        facts: mergedFacts.filter((f) => !resolvedIds.has(f.id)),
+        people: validatedPeople,
+      }) +
+      (enabled
+        ? (notes
+            .find((n) => n.path === bgPath)
+            ?.content.split("\n")
+            .filter((line) => line.includes(" · 参数编号 "))
+            .map((line) => `\n${line}`)
+            .join("") ?? "")
+        : ""),
     tags: ["项目背景", "能力边界", ...(project.code ? [project.code] : [])],
   });
 
@@ -1622,7 +1696,12 @@ export function commitStagedRevision(revisionId: string): {
             supersededByFactId: fact.id,
             validUntil: fact.validFrom ?? String(now),
           })
-          .where(eq(structuredFacts.id, fact.supersedesFactId))
+          .where(
+            and(
+              eq(structuredFacts.projectId, candidate.projectId),
+              eq(structuredFacts.id, fact.supersedesFactId),
+            ),
+          )
           .run();
       }
     }
@@ -1881,6 +1960,56 @@ export function commitStagedRevision(revisionId: string): {
       isolatedDrafts: { drafts: [] },
     };
 
+    if (attentionEnabled(candidate.projectId)) {
+      const prior = db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, candidate.projectId), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .get()?.vaultSnapshot;
+      if (prior) {
+        compatVault.techBoundary = prior.techBoundary;
+        compatVault.isolatedDrafts = prior.isolatedDrafts;
+        compatVault.stakeholderProtocol = {
+          ...prior.stakeholderProtocol,
+          stakeholders: [
+            ...prior.stakeholderProtocol.stakeholders.filter(
+              (s) => !candidate.people.some((p) => p.id === s.id),
+            ),
+            ...compatVault.stakeholderProtocol.stakeholders,
+          ],
+        };
+        compatVault.truthReconciliation = {
+          ...prior.truthReconciliation,
+          projectStage: candidate.projectStage,
+        };
+      }
+      const missing = compatVault.techBoundary.missingParameters;
+      for (const f of candidate.facts) {
+        if (f.category === "missing_param" && !missing.some((m) => m.id === f.id))
+          missing.push({
+            id: f.id,
+            paramName: f.title,
+            blockingStep: "研发评估",
+            whyCritical: f.statement,
+            askWhom: f.relatedPeople[0] ?? "待确认",
+            evidence: f.anchors.map(actionEvidence),
+          });
+        if (
+          f.predicate === "业务原话/原估" &&
+          !prior?.truthReconciliation.budgetStatus.includes("上限")
+        )
+          compatVault.truthReconciliation.budgetStatus = `原估 ${f.value}`;
+        if (f.supersedesFactId && f.predicate.endsWith("水深范围")) {
+          const index = missing.findIndex((m) => m.id === f.supersedesFactId);
+          if (index >= 0) missing.splice(index, 1);
+        }
+      }
+      applyScopeChanges(
+        compatVault.actionRoadmap,
+        candidate.facts.map((f) => ({ ...f, evidence: f.anchors.map(actionEvidence) })),
+      );
+    }
     const runId = `run-${revisionId}`;
     const existingRun = db.select().from(agentRuns).where(eq(agentRuns.id, runId)).get();
     if (!existingRun) {
@@ -1909,7 +2038,30 @@ export function commitStagedRevision(revisionId: string): {
         .run();
     }
 
-    if (candidate.actions?.length) {
+    if (attentionEnabled(candidate.projectId)) {
+      const payload = compatVault.techBoundary;
+      const change = {
+        runId,
+        payload,
+        updatedAt: now,
+        changeStatus: "updated" as const,
+        changeSummary: "同步参数",
+      };
+      db.insert(knowledgeCards)
+        .values({
+          id: `${candidate.projectId}:tech_boundary`,
+          projectId: candidate.projectId,
+          cardType: "tech_boundary",
+          title: "技术边界",
+          ...change,
+        })
+        .onConflictDoUpdate({ target: knowledgeCards.id, set: change })
+        .run();
+    }
+    if (
+      candidate.actions?.length ||
+      (attentionEnabled(candidate.projectId) && compatVault.actionRoadmap.actions.length)
+    ) {
       const payload = compatVault.actionRoadmap;
       const change = {
         runId,
@@ -2703,4 +2855,152 @@ export function listStructuredFactsForProject(projectId: string): DeterministicF
     supersedesFactId: r.supersedesFactId ?? null,
     supersededByFactId: r.supersededByFactId ?? null,
   }));
+}
+
+export function reviseBlock(note: VaultNoteRow, content: string, summary: string) {
+  const id = crypto.randomUUID();
+  const contentHash = sha256Hex(content);
+  const now = Date.now();
+  readVerifiedPublishedNoteContent(note);
+  db.update(vaultNotes)
+    .set({
+      content,
+      contentHash,
+      version: note.version + 1,
+      updatedAt: now,
+      releaseFilePath: null,
+      publishedRevisionId: null,
+    })
+    .where(eq(vaultNotes.path, note.path))
+    .run();
+  db.insert(vaultRevisions)
+    .values({
+      id,
+      notePath: note.path,
+      projectId: note.projectId,
+      source: "user_edit",
+      summary,
+      contentHash,
+      beforeExcerpt: note.content,
+      afterExcerpt: content,
+      excerptOnly: false,
+      createdAt: now,
+    })
+    .run();
+  if (note.projectId) indexProjectDerivedData(note.projectId);
+  return id;
+}
+
+export function decideBusiness(
+  projectId: string,
+  taskId: string,
+  command: import("@cangting/shared").BusinessCommand,
+) {
+  return sqlite
+    .transaction(() => {
+      const job = db
+        .select()
+        .from(archiveJobs)
+        .where(and(eq(archiveJobs.id, taskId), eq(archiveJobs.projectId, projectId)))
+        .get();
+      const plan = job?.impactPlanJson;
+      if (
+        !job?.publishedRevisionId ||
+        job.status !== "succeeded" ||
+        !plan ||
+        !attentionEnabled(projectId)
+      )
+        return null;
+      const history = plan.decisions ?? [];
+      const prior = history.find((h) => h.key === command.key);
+      if (prior)
+        return prior.eventId === command.eventId &&
+          prior.action === command.action &&
+          prior.base === command.base &&
+          prior.reason === command.reason
+          ? prior
+          : null;
+      const event = businessEvents(
+        projectId,
+        job.publishedRevisionId,
+        plan.businessFactIds ?? [],
+        history,
+      ).find((e) => e.id === command.eventId);
+      const note = db
+        .select()
+        .from(vaultNotes)
+        .where(and(eq(vaultNotes.projectId, projectId), eq(vaultNotes.moduleKey, "progress")))
+        .get();
+      const run = db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .get();
+      if (
+        !event ||
+        event.kind !== "budget_limit_proposed" ||
+        event.base !== command.base ||
+        !note ||
+        note.frozen ||
+        note.manualOverride ||
+        !run?.vaultSnapshot
+      )
+        return null;
+      const snapshot = run.vaultSnapshot;
+      const previous = snapshot.truthReconciliation.budgetStatus;
+      const last = history.filter((h) => h.eventId === event.id).at(-1);
+      const undo = command.action === "undo";
+      if (
+        undo
+          ? !last || last.action === "undo" || previous !== last.result
+          : event.state !== "proposed" && event.state !== "undone"
+      )
+        return null;
+      const result =
+        undo && last
+          ? last.previous
+          : command.action === "accept"
+            ? `上限 ${event.after.value}`
+            : previous;
+      const at = Math.max(Date.now(), run.createdAt + 1);
+      const revision = reviseBlock(
+        note,
+        `${note.content.replace(/\n预算口径：.*$/gm, "")}\n预算口径：${result}`,
+        command.reason,
+      );
+      const record = { ...command, actor: "local-user", at, previous, result, revision };
+      db.update(archiveJobs)
+        .set({ impactPlanJson: { ...plan, decisions: [...history, record] }, updatedAt: at })
+        .where(eq(archiveJobs.id, taskId))
+        .run();
+      db.update(structuredFacts)
+        .set({ status: undo ? "pending" : command.action === "accept" ? "verified" : "disputed" })
+        .where(eq(structuredFacts.id, event.after.factId))
+        .run();
+      snapshot.truthReconciliation.budgetStatus = result;
+      db.insert(agentRuns)
+        .values({
+          ...run,
+          id: revision,
+          createdAt: at,
+          triggerReason: command.reason,
+          modelName: "local-user",
+          traceEvents: [],
+          diffSummary: [],
+          vaultSnapshot: snapshot,
+        })
+        .run();
+      db.update(knowledgeCards)
+        .set({ payload: snapshot.truthReconciliation, runId: revision, updatedAt: at })
+        .where(
+          and(
+            eq(knowledgeCards.projectId, projectId),
+            eq(knowledgeCards.cardType, "truth_reconciliation"),
+          ),
+        )
+        .run();
+      return record;
+    })
+    .immediate();
 }

@@ -216,7 +216,12 @@ export function dailyBriefing({
       and(
         inArray(structuredFacts.projectId, ids),
         isNull(structuredFacts.supersededByFactId),
-        inArray(structuredFacts.category, ["confirmed_action", "missing_param", "conflict_ruling"]),
+        inArray(structuredFacts.category, [
+          "confirmed_action",
+          "missing_param",
+          "conflict_ruling",
+          "confirmed_fact",
+        ]),
       ),
     )
     .all();
@@ -228,6 +233,15 @@ export function dailyBriefing({
       (from && z.string().date().safeParse(from).success && from > day)
     )
       continue;
+    if (f.category === "confirmed_fact") {
+      if (
+        f.predicate === "业务原话/现场风险" ||
+        f.predicate === "业务原话/清理范围" ||
+        (f.predicate.startsWith("业务原话/新上限") && f.status === "pending")
+      )
+        add(f.projectId, 3, f.title, "变化待核", f.statement, f.evidenceJson);
+      continue;
+    }
     const action = f.category === "confirmed_action";
     if (
       action &&

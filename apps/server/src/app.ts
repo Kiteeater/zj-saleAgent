@@ -4,6 +4,7 @@ import {
   type ActionRoadmapPayload,
   ActionSideSchema,
   type AgentTraceEvent,
+  BusinessCommandSchema,
   type ChatStreamEvent,
   ConfirmArchiveJobInputSchema,
   type ParsedFileResult,
@@ -53,6 +54,7 @@ import { prepareContact } from "./vault/contact-prep.js";
 import { decisionRoutes } from "./vault/decision-chain.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
+import { decideBusiness } from "./vault/publish-service.js";
 import {
   VaultIntegrityError,
   getProjectCurrentRevisionId,
@@ -1318,6 +1320,28 @@ const apiRoutes = new Hono()
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   })
+  .post(
+    "/projects/:projectId/archive-jobs/:taskId/:command{decide|undo}",
+    zValidator("json", BusinessCommandSchema),
+    (c) => {
+      const { projectId, taskId, command } = c.req.param();
+      const input = c.req.valid("json");
+      if ((input.action === "undo") !== (command === "undo"))
+        return c.json({ error: "操作不一致" }, 400);
+      const result = decideBusiness(projectId, taskId, input);
+      const job = getArchiveJob(projectId, taskId);
+      if (!result) return c.json({ error: "基线或人工内容已变化，请重新比较", job }, 409);
+      return c.json({
+        result,
+        job,
+        effective: input.action === "accept" ? ["02/budget"] : [],
+        pending: job?.businessEvents
+          ?.filter((e) => e.state === "proposed" || e.state === "undone")
+          .map((e) => e.id),
+        compensated: input.action === "undo" ? ["02/budget"] : [],
+      });
+    },
+  )
   .post("/projects/:projectId/archive-jobs/:taskId/retry", async (c) => {
     const { projectId, taskId } = c.req.param();
     const contentType = c.req.header("content-type") ?? "";

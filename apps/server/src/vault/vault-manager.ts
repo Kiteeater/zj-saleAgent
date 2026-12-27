@@ -24,7 +24,7 @@ import type {
 import { and, asc, desc, eq } from "drizzle-orm";
 import { CANGTING_HANDBOOK, verifyDraftsAgainstPolicy } from "../agent/cangting-skill.js";
 import { computeVaultDiff } from "../agent/diff-engine.js";
-import { db, getVaultDir } from "../db/index.js";
+import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   type AgentRunRow,
   type MaterialRow,
@@ -51,6 +51,7 @@ import {
   inferModuleKeyFromPath,
   isReservedInternalVaultPath,
   readVerifiedPublishedNoteContent,
+  reviseBlock,
   sha256Hex,
   stableNoteIdForPath,
 } from "./publish-service.js";
@@ -67,10 +68,12 @@ export interface StructuredVaultPatch {
   resolveMissingParam?:
     | string
     | {
+        id?: string;
         paramName: string;
         confirmedValue?: string;
       };
   upsertMissingParam?: {
+    id?: string;
     paramName: string;
     whyCritical: string;
     askWhom: string;
@@ -2256,6 +2259,10 @@ function checkRawOwnerDraftSectionPolicy(
 }
 
 export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
+  if (params.structuredPatch) return sqlite.transaction(() => applyPatch(params)).immediate();
+  return applyPatch(params);
+}
+function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
   const normalizedPath = normalizeVaultPath(params.notePath);
   const project = db.select().from(projects).where(eq(projects.id, params.projectId)).get();
   if (!project) {
@@ -2358,9 +2365,19 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
         typeof sp.resolveMissingParam === "object"
           ? sp.resolveMissingParam.confirmedValue?.trim()
           : undefined;
-      const matchedItem = nextVault.techBoundary.missingParameters.find(
-        (m) => m.paramName.includes(kw) || kw.includes(m.paramName),
+      const id = typeof sp.resolveMissingParam === "object" ? sp.resolveMissingParam.id : undefined;
+      const matches = nextVault.techBoundary.missingParameters.filter(
+        (m) => m.paramName === kw && (!id || id === m.id),
       );
+      if (matches.length !== 1)
+        return {
+          ok: false,
+          policyBlocked: false,
+          violations: [],
+          affectedPeople: [],
+          error: "参数已变化或重名，请刷新",
+        };
+      const matchedItem = matches[0];
       if (matchedItem) {
         resolvedParamMeta = {
           paramName: matchedItem.paramName,
@@ -2371,7 +2388,7 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
         };
       }
       nextVault.techBoundary.missingParameters = nextVault.techBoundary.missingParameters.filter(
-        (m) => !m.paramName.includes(kw) && !kw.includes(m.paramName),
+        (m) => m.id !== matchedItem.id,
       );
       if (confirmedValue) {
         const stamp = new Date().toLocaleString("zh-CN", {
@@ -2387,14 +2404,32 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
 
     if (sp.upsertMissingParam) {
       const p = sp.upsertMissingParam;
-      const existingIdx = nextVault.techBoundary.missingParameters.findIndex(
-        (m) => m.paramName === p.paramName,
+      const existingIdx = nextVault.techBoundary.missingParameters.findIndex((m) =>
+        p.id ? m.id === p.id : m.paramName === p.paramName,
       );
-      const item = {
+      const original = p.id
+        ? db
+            .select()
+            .from(agentRuns)
+            .where(eq(agentRuns.projectId, params.projectId))
+            .orderBy(desc(agentRuns.createdAt))
+            .all()
+            .flatMap((run) => run.vaultSnapshot?.techBoundary.missingParameters ?? [])
+            .find((m) => m.id === p.id && m.paramName === p.paramName)
+        : undefined;
+      if (p.id && !original)
+        return {
+          ok: false,
+          policyBlocked: false,
+          violations: [],
+          affectedPeople: [],
+          error: "原参数不存在",
+        };
+      const item = original ?? {
         id:
           existingIdx >= 0
             ? (nextVault.techBoundary.missingParameters[existingIdx]?.id ?? `miss-${Date.now()}`)
-            : `miss-${crypto.randomUUID().slice(0, 6)}`,
+            : (p.id ?? `miss-${crypto.randomUUID().slice(0, 6)}`),
         paramName: p.paramName,
         whyCritical: p.whyCritical,
         askWhom: p.askWhom,
@@ -2450,6 +2485,28 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       }
     }
 
+    const paramId =
+      typeof sp.resolveMissingParam === "object"
+        ? sp.resolveMissingParam.id
+        : sp.upsertMissingParam?.id;
+    const marker = ` · 参数编号 ${paramId}`;
+    if (
+      paramId &&
+      (!existingNote ||
+        existingNote.projectId !== params.projectId ||
+        (existingNote.moduleKey ??
+          inferModuleKeyFromPath(existingNote.path, existingNote.category)) !== "background" ||
+        existingNote.frozen ||
+        (sp.upsertMissingParam &&
+          !existingNote.content.split("\n").some((line) => line.endsWith(marker))))
+    )
+      return {
+        ok: false,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        error: "参数基线已变化",
+      };
     const { diffSummary, changeMap } = computeVaultDiff(latestVault, nextVault);
     const runId = `run-patch-${crypto.randomUUID().slice(0, 8)}`;
     const now = Date.now();
@@ -2486,6 +2543,33 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       changeMap,
     });
 
+    if (paramId && existingNote) {
+      const content = sp.upsertMissingParam
+        ? existingNote.content
+            .split("\n")
+            .filter((line) => !line.endsWith(marker))
+            .join("\n")
+        : `${existingNote.content}\n${(confirmedParamRecordText ?? `已确认参数 ${resolvedParamMeta?.paramName}`).replace(/[\r\n]/g, " ")}${marker}`;
+      reviseBlock(existingNote, content, params.reason);
+      db.update(structuredFacts)
+        .set({ supersededByFactId: sp.upsertMissingParam ? null : runId })
+        .where(
+          and(
+            eq(structuredFacts.id, paramId),
+            eq(structuredFacts.projectId, params.projectId),
+            eq(structuredFacts.category, "missing_param"),
+          ),
+        )
+        .run();
+      return {
+        ok: true,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        note: getVaultNote(normalizedPath) ?? undefined,
+        resolvedParam: resolvedParamMeta,
+      };
+    }
     const materials = db
       .select()
       .from(sourceMaterials)
@@ -2643,6 +2727,9 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       content: nextContent,
       wikilinks,
       manualOverride: true,
+      contentHash: sha256Hex(nextContent),
+      releaseFilePath: null,
+      publishedRevisionId: null,
       version: nextVersion,
       updatedAt: now,
     })
