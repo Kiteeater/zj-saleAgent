@@ -161,7 +161,7 @@ export interface ToastItem {
 }
 
 export type ProjectModuleKey = "background" | "progress" | "people" | "facts";
-export type ActiveNav = "people" | "chat" | "projects";
+export type ActiveNav = "todos" | "people" | "chat" | "projects";
 
 export interface PendingProjectCreation {
   suggestedName: string;
@@ -1592,7 +1592,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!res.ok) return;
     const data = await res.json();
     set((s) => ({
-      cards: s.cards.map((c) =>
+      cards: s.project?.id !== project.id ? s.cards : s.cards.map((c) =>
         c.cardType === "action_roadmap"
           ? { ...c, payload: { ...c.payload, actions: data.actions } }
           : c,

@@ -1,3 +1,4 @@
+import { SalesTodos } from "./components/SalesTodos";
 import {
   Compass,
   FileText,
@@ -272,6 +273,8 @@ export function App() {
             </div>
           ) : error ? (
             <div className="center-state is-error">加载失败：{error}</div>
+          ) : activeNav === "todos" ? (
+            <SalesTodos modelReady={llmReady} />
           ) : activeNav === "people" ? (
             <PeopleGraphView />
           ) : activeNav === "chat" ? (

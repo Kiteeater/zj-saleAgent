@@ -123,11 +123,17 @@ export const TechBoundaryPayloadSchema = z.object({
 export type TechBoundaryPayload = z.infer<typeof TechBoundaryPayloadSchema>;
 
 // Card 4: 推进路线卡
+export const ActionSideSchema = z.enum(["我方", "客户", "内部", "待确认"]);
+
 export const ActionRoadmapPayloadSchema = z.object({
   actions: z.array(
     z.object({
       id: z.string(),
       title: z.string(),
+      side: ActionSideSchema.optional(),
+      confirmed: z.boolean().optional(),
+      manual: z.boolean().optional(),
+      sourceKey: z.string().optional(),
       owner: z.string(),
       targetParty: z.string(),
       deadline: z.string(),
@@ -813,6 +819,12 @@ export const ExtractedArchiveFactSchema = z.object({
   subject: z.string().min(1),
   predicate: z.string().min(1),
   value: z.string().min(1),
+  commitment: z.object({
+    owner: z.string(),
+    targetParty: z.string(),
+    side: ActionSideSchema,
+    deadline: z.string(),
+  }).optional(),
   category: DeterministicFactCategorySchema.default("confirmed_fact"),
   status: z.enum(["verified", "inferred", "pending", "disputed"]).default("verified"),
   validFrom: z.string().optional(),

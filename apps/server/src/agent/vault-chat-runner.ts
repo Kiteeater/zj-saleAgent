@@ -1,3 +1,4 @@
+import { mergeActions } from "../vault/sales-actions.js";
 import crypto from "node:crypto";
 import type {
   AgentTraceEvent,
@@ -846,6 +847,7 @@ export async function runVaultChatTurn(params: {
         },
       });
 
+      result.vault.actionRoadmap = mergeActions(project.id,result.vault.actionRoadmap.actions,allMaterials);
       const { diffSummary, changeMap } = computeVaultDiff(previousVault, result.vault);
       runId = `run-${crypto.randomUUID().slice(0, 10)}`;
       const now = Date.now();

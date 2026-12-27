@@ -1,4 +1,4 @@
-import { FolderKanban, Sparkles, Users } from "lucide-react";
+import { ListChecks, FolderKanban, Sparkles, Users } from "lucide-react";
 import { type ActiveNav, useWorkspaceStore } from "../store/useWorkspaceStore";
 
 const NAV_ITEMS: Array<{
@@ -9,6 +9,7 @@ const NAV_ITEMS: Array<{
 }> = [
   { id: "projects", label: "项目", desc: "项目管理、能力边界与分口径草稿", icon: FolderKanban },
   { id: "chat", label: "Agent", desc: "材料导入归档、进度追问与纠错改稿", icon: Sparkles },
+  { id: "todos", label: "待办", desc: "销售待办与承诺跟进", icon: ListChecks },
   { id: "people", label: "人物", desc: "干系人关系网、新动态与口径红线", icon: Users },
 ];
 

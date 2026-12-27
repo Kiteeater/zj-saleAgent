@@ -1,3 +1,4 @@
+import { actionEvidence, actionFromFact, linkActionEvidence, mergeActions } from "./sales-actions.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -582,6 +583,7 @@ interface CandidateFileEntry {
 }
 
 export interface PublishCandidatePayload {
+  actions?: KnowledgeVault["actionRoadmap"]["actions"];
   projectId: string;
   taskId: string;
   materialId: string;
@@ -859,6 +861,7 @@ export function validateAndPlanPublishCandidate(params: {
   const errors: string[] = [];
   const now = Date.now();
   const validatedFacts: ValidatedFactChange[] = [];
+  const actions: KnowledgeVault["actionRoadmap"]["actions"] = [];
 
   const existingFacts = db
     .select()
@@ -914,6 +917,9 @@ export function validateAndPlanPublishCandidate(params: {
     }
     const factKey = `${project.id}:${rawFact.subject}:${rawFact.predicate}:${rawFact.value}`;
     const factId = `fact-${sha256Hex(factKey).slice(0, 10)}`;
+    if (rawFact.category === "confirmed_action") {
+      actions.push(actionFromFact({ ...rawFact, evidence: evCheck.anchors.map(actionEvidence) }, factId));
+    }
     const firstAnchor = evCheck.anchors[0];
     const validFrom = rawFact.validFrom || firstAnchor?.timestamp || null;
     const supersedesFactId = impact.supersededFactMap.get(factKey) ?? null;
@@ -1236,8 +1242,9 @@ export function validateAndPlanPublishCandidate(params: {
   const assistantSummary = [
     `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」的后台核实与发布：`,
     "",
-    "**新增已核实事实**",
+    actions.length ? "**归档事实与行动**" : "**新增已核实事实**",
     factSummaryLine,
+    actions.length ? `请在「待办」中核对 ${actions.length} 项行动的承诺方、对接方与截止时间。` : "",
     validatedPeople.length > 0 ? `\n**人物动态更新**\n${peopleSummaryLine}` : "",
     "",
     "点击下方快捷标签可直达项目背景、事实索引原文定位或人物档案。",
@@ -1250,6 +1257,7 @@ export function validateAndPlanPublishCandidate(params: {
     mode: "publish",
     impactPlan: impact.plan,
     candidate: {
+      actions,
       projectId: project.id,
       taskId,
       materialId,
@@ -1860,7 +1868,7 @@ export function commitStagedRevision(revisionId: string): {
         capabilityItems: [],
         missingParameters: [],
       },
-      actionRoadmap: { actions: [] },
+      actionRoadmap: mergeActions(candidate.projectId, candidate.actions ?? []),
       isolatedDrafts: { drafts: [] },
     };
 
@@ -1890,6 +1898,24 @@ export function commitStagedRevision(revisionId: string): {
           createdAt: now,
         })
         .run();
+    }
+
+    if (candidate.actions?.length) {
+      const payload = compatVault.actionRoadmap;
+      const change = {
+        runId,
+        payload,
+        updatedAt: now,
+        changeStatus: "updated" as const,
+        changeSummary: "归档销售待办",
+      };
+      db.insert(knowledgeCards).values({
+        id: `${candidate.projectId}:action_roadmap`,
+        projectId: candidate.projectId,
+        cardType: "action_roadmap",
+        title: "分阶段推进路线卡",
+        ...change,
+      }).onConflictDoUpdate({ target: knowledgeCards.id, set: change }).run();
     }
 
     db.delete(knowledgeCards)
@@ -2061,6 +2087,9 @@ export function applyLinkOnlyDecision(params: {
         })
         .where(eq(structuredFacts.id, existing.id))
         .run();
+      if (existing.category === "confirmed_action") {
+        linkActionEvidence(params.projectId, existing.id, mergeAnchors(existing.evidenceJson, lu.anchors));
+      }
       linkedFactIds.push(existing.id);
     }
     const linkedPersonIds: string[] = [];
