@@ -146,7 +146,7 @@ export function DailyBriefing() {
                     {label} · {items.length}
                   </strong>
                   {items.map((item) => (
-                    <details key={JSON.stringify([item.projectId, item.title])}>
+                    <details key={JSON.stringify([item.projectId, item.actionId, item.title])}>
                       <summary>
                         <span>
                           {item.project} · {item.title}

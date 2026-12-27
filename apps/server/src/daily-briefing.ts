@@ -1,8 +1,9 @@
-import type {
-  ActionRoadmapPayload,
-  ChatCitationItem,
-  TechBoundaryPayload,
-  TruthReconciliationPayload,
+import {
+  type ActionRoadmapPayload,
+  type ChatCitationItem,
+  type TechBoundaryPayload,
+  type TruthReconciliationPayload,
+  actionDate,
 } from "@cangting/shared";
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
@@ -45,20 +46,25 @@ type Item = {
   reason: string;
   detail: string;
   citation?: ChatCitationItem;
+  actionId?: string;
 };
 
-function actionRows(actions: ActionRoadmapPayload["actions"], day: string) {
-  return actions
-    .filter((a) => !a.completed && a.category !== "cross_project")
-    .map((a) => {
-      const date = a.deadline.match(/^\d{4}-\d{2}-\d{2}(?!\d)/)?.[0];
-      const due = date && z.string().date().safeParse(date).success ? date : undefined;
-      if (due && due < day) return { a, due, rank: 0, reason: "逾期" };
-      if (due === day) return { a, due, rank: 1, reason: "今日到期" };
-      if (a.urgency === "urgent") return { a, due, rank: 2, reason: "紧急" };
-      if (a.urgency === "high") return { a, due, rank: 4, reason: "优先跟进" };
-      return { a, due, rank: 5, reason: "跟进" };
-    });
+type Action = ActionRoadmapPayload["actions"][number];
+
+function isTodo(a: Action) {
+  return (
+    a.confirmed !== undefined || a.side !== undefined || a.manual !== undefined || !!a.sourceKey
+  );
+}
+
+function actionPriority(a: Action, day: string) {
+  const legacyDate = !isTodo(a) && a.deadline.match(/^\d{4}-\d{2}-\d{2}(?!\d)/)?.[0];
+  const due = actionDate(a.deadline) ?? (legacyDate ? actionDate(legacyDate) : null);
+  if (due && due < day) return { due, rank: 0, reason: "逾期" };
+  if (due === day) return { due, rank: 1, reason: "今日到期" };
+  if (a.urgency === "urgent") return { due, rank: 2, reason: "紧急" };
+  if (a.urgency === "high") return { due, rank: 4, reason: "优先跟进" };
+  return { due, rank: 5, reason: "跟进" };
 }
 
 export function dailyBriefing({
@@ -75,7 +81,9 @@ export function dailyBriefing({
   const names = new Map(scope.map((p) => [p.id, p.name]));
   const ids = [...names.keys()];
   const rows: (Item & { rank: number; order: string })[] = [];
-  const completed = new Set<string>();
+  const actionIds = new Set<string>();
+  const actionTitles = new Set<string>();
+  const todoTitles = new Set<string>();
   const key = (id: string, title: string) => JSON.stringify([id, title.replace(/\s/g, "")]);
   function add(
     projectId: string,
@@ -85,6 +93,7 @@ export function dailyBriefing({
     detail: string,
     evidence: ChatCitationItem[] = [],
     order = "~",
+    actionId?: string,
   ) {
     const project = names.get(projectId);
     if (!project || !title.trim()) return;
@@ -125,6 +134,7 @@ export function dailyBriefing({
       reason,
       detail,
       citation,
+      actionId,
       rank,
       order,
     });
@@ -146,16 +156,34 @@ export function dailyBriefing({
   for (const { projectId: id, cardType, payload } of cards) {
     if (cardType === "action_roadmap") {
       const { actions } = payload as ActionRoadmapPayload;
-      for (const a of actions) if (a.completed) completed.add(key(id, a.title));
-      for (const { a, reason, rank, due } of actionRows(actions, day)) {
+      for (const a of actions) {
+        if (a.id) actionIds.add(key(id, a.id));
+        actionTitles.add(key(id, a.title));
+        if (isTodo(a)) todoTitles.add(key(id, a.title));
+      }
+      for (const a of actions) {
+        const todo = isTodo(a);
+        if (
+          a.completed ||
+          a.category === "cross_project" ||
+          (!todo && todoTitles.has(key(id, a.title)))
+        )
+          continue;
+        const { reason, rank, due } = actionPriority(a, day);
+        const status = todo ? (a.confirmed ? "已确认" : "待确认") : "";
+        const deadline = todo && a.deadline === "待确认" ? "日期待确认" : a.deadline;
+        const parties = todo
+          ? [a.side ?? "待确认", [a.owner, a.targetParty].filter(Boolean).join(" → ")]
+          : [a.owner, a.targetParty];
         add(
           id,
           rank,
           a.title,
-          [reason, a.deadline].filter(Boolean).join(" · "),
-          [a.owner, a.targetParty, a.details, a.dependsOn].filter(Boolean).join(" · "),
+          [reason, deadline, status].filter(Boolean).join(" · "),
+          [...parties, a.details, a.dependsOn, a.manual && "人工修订"].filter(Boolean).join(" · "),
           a.evidence,
-          due,
+          due ?? undefined,
+          todo ? a.id : undefined,
         );
       }
     } else if (cardType === "tech_boundary") {
@@ -204,8 +232,9 @@ export function dailyBriefing({
     if (
       action &&
       (f.status !== "verified" ||
-        completed.has(key(f.projectId, f.title)) ||
-        completed.has(key(f.projectId, f.statement)))
+        actionIds.has(key(f.projectId, f.id)) ||
+        actionTitles.has(key(f.projectId, f.title)) ||
+        actionTitles.has(key(f.projectId, f.statement)))
     )
       continue;
     if (f.category === "conflict_ruling" && f.status !== "disputed") continue;
@@ -258,7 +287,9 @@ export function dailyBriefing({
       a.project.localeCompare(b.project, "zh") ||
       a.title.localeCompare(b.title, "zh"),
   )) {
-    const k = key(item.projectId, (item.kind === "change" ? "版本" : "事项") + item.title);
+    const k = item.actionId
+      ? key(item.projectId, `待办${item.actionId}`)
+      : key(item.projectId, (item.kind === "change" ? "版本" : "事项") + item.title);
     if (unique.has(k)) continue;
     unique.add(k);
     items.push(item);
