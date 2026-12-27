@@ -5,9 +5,11 @@ import type {
   ArchiveJobEventItem,
   ArchiveJobItem,
   CardDiffItem,
+  ChatCitationItem,
   ChatMessage,
   ChatNoteChange,
   ChatPersonAlertChange,
+  ConfirmArchiveJobInput,
   DeterministicFactItem,
   EvidenceQuote,
   IsolatedDraftsPayload,
@@ -30,6 +32,8 @@ import {
   type PersonDetailResponse,
   type ProjectSummaryResponse,
   apiClient,
+  cancelArchiveJobApi,
+  confirmArchiveJobApi,
   createProjectApi,
   fetchArchiveJobDetail,
   fetchArchiveJobs,
@@ -42,6 +46,8 @@ import {
   fetchVaultNote,
   postMarkAllPeopleRead,
   postMarkPersonRead,
+  resumeArchiveJobApi,
+  retryArchiveJobApi,
   searchVaultApi,
   streamArchiveJobEvents,
   streamVaultChat,
@@ -104,6 +110,9 @@ export interface FocusedAnchorState {
   startOffset: number | null;
   endOffset: number | null;
   lineStart: number | null;
+  paragraphIndex?: number | null;
+  sheetName?: string | null;
+  cellRef?: string | null;
 }
 
 export interface GraphFilters {
@@ -127,6 +136,8 @@ export interface PendingProjectCreation {
   suggestedName: string;
   suggestedCode: string;
   originalMessage: string;
+  stagedFiles?: File[];
+  supplementNote?: string;
 }
 
 const ACTIVE_PROJECT_STORAGE_KEY = "cangting_active_project_id";
@@ -316,10 +327,31 @@ interface WorkspaceState {
   ) => Promise<ArchiveJobItem[]>;
   subscribeArchiveJob: (projectId: string, taskId: string, seq?: number) => Promise<void>;
 
-  requestProjectCreationFromChat: (message: string) => void;
+  requestProjectCreationFromChat: (
+    message: string,
+    files?: File[],
+    supplementNote?: string,
+  ) => void;
   cancelPendingProjectCreation: () => void;
   confirmPendingProjectCreation: (params: { name: string; code: string }) => Promise<boolean>;
-  submitArchiveInput: (params: { message: string; idempotencyKey?: string }) => Promise<void>;
+  submitArchiveInput: (params: {
+    message?: string;
+    supplementNote?: string;
+    files?: File[];
+    idempotencyKey?: string;
+  }) => Promise<void>;
+  retryArchiveJob: (params: {
+    taskId: string;
+    skipFailedAttachments?: boolean;
+    replaceAttachments?: Array<{ attachmentId: string; file: File }>;
+  }) => Promise<void>;
+  resumeArchiveJob: (taskId: string) => Promise<void>;
+  cancelArchiveJob: (taskId: string) => Promise<void>;
+  confirmArchiveJob: (
+    taskId: string,
+    input: ConfirmArchiveJobInput,
+  ) => Promise<{ ok: boolean; conflict?: boolean; error?: string }>;
+  focusChatCitation: (citation: ChatCitationItem) => Promise<void>;
 
   setGraphFilters: (patch: Partial<GraphFilters>) => Promise<void>;
   selectPerson: (personId: string | null) => Promise<void>;
@@ -342,6 +374,7 @@ interface WorkspaceState {
 
   sendChatTurn: (input: {
     message: string;
+    supplementNote?: string;
     files?: File[];
     mode?: "auto" | "chat" | "ingest";
     idempotencyKey?: string;
@@ -772,15 +805,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
-  requestProjectCreationFromChat: (message) => {
+  requestProjectCreationFromChat: (message, files, supplementNote) => {
     const trimmed = message.trim();
-    if (!trimmed) return;
-    const { suggestedName, suggestedCode } = inferProjectSuggestionFromText(trimmed);
+    if (!trimmed && (!files || files.length === 0)) return;
+    const { suggestedName, suggestedCode } = inferProjectSuggestionFromText(
+      trimmed || files?.[0]?.name || "未命名项目",
+    );
     set({
       pendingProjectCreation: {
         suggestedName,
         suggestedCode,
         originalMessage: trimmed,
+        stagedFiles: files && files.length > 0 ? files : undefined,
+        supplementNote,
       },
     });
   },
@@ -801,19 +838,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
     await get().submitArchiveInput({
       message: pending.originalMessage,
+      supplementNote: pending.supplementNote,
+      files: pending.stagedFiles,
     });
     return Boolean(created.id);
   },
 
-  submitArchiveInput: async ({ message, idempotencyKey }) => {
+  submitArchiveInput: async ({ message, supplementNote, files, idempotencyKey }) => {
     const { activeProjectId, llmOverride, projectSwitchSeq, submittingArchiveJob } = get();
-    if (!activeProjectId || !message.trim() || submittingArchiveJob) return;
+    const hasFiles = Boolean(files && files.length > 0);
+    if (!activeProjectId || (!message?.trim() && !hasFiles) || submittingArchiveJob) return;
     const key = idempotencyKey ?? `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     set({ submittingArchiveJob: true, chatError: null });
     try {
       const res = await submitArchiveJobApi({
         projectId: activeProjectId,
         message,
+        supplementNote,
+        files,
         idempotencyKey: key,
         llmOverride,
       });
@@ -831,7 +873,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (res.deduplicated) {
         get().pushToast("info", `检测到重复原话，已复用原任务 ${res.taskId}`);
       } else {
-        get().pushToast("info", `已接收原话，后台任务 ${res.taskId} 开始整理`);
+        get().pushToast("info", `已接收材料，后台任务 ${res.taskId} 开始整理`);
       }
 
       void get().subscribeArchiveJob(activeProjectId, res.taskId, projectSwitchSeq);
@@ -842,6 +884,115 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     } finally {
       set({ submittingArchiveJob: false });
     }
+  },
+
+  retryArchiveJob: async ({ taskId, skipFailedAttachments, replaceAttachments }) => {
+    const { activeProjectId, llmOverride, projectSwitchSeq } = get();
+    if (!activeProjectId) return;
+    const res = await retryArchiveJobApi({
+      projectId: activeProjectId,
+      taskId,
+      skipFailedAttachments,
+      replaceAttachments,
+      llmOverride,
+    });
+    if (res.job) {
+      set((s) => ({
+        archiveJobs: s.archiveJobs.map((j) => (j.id === taskId ? (res.job as ArchiveJobItem) : j)),
+      }));
+    }
+    get().pushToast("info", `任务 ${taskId} 已重新入队重试`);
+    void get().subscribeArchiveJob(activeProjectId, taskId, projectSwitchSeq);
+  },
+
+  resumeArchiveJob: async (taskId) => {
+    const { activeProjectId, llmOverride, projectSwitchSeq } = get();
+    if (!activeProjectId) return;
+    const res = await resumeArchiveJobApi({
+      projectId: activeProjectId,
+      taskId,
+      llmOverride,
+    });
+    if (res.job) {
+      set((s) => ({
+        archiveJobs: s.archiveJobs.map((j) => (j.id === taskId ? (res.job as ArchiveJobItem) : j)),
+      }));
+    }
+    get().pushToast("info", `任务 ${taskId} 已恢复执行`);
+    void get().subscribeArchiveJob(activeProjectId, taskId, projectSwitchSeq);
+  },
+
+  cancelArchiveJob: async (taskId) => {
+    const { activeProjectId } = get();
+    if (!activeProjectId) return;
+    const res = await cancelArchiveJobApi({ projectId: activeProjectId, taskId });
+    if (res.job) {
+      set((s) => ({
+        archiveJobs: s.archiveJobs.map((j) => (j.id === taskId ? (res.job as ArchiveJobItem) : j)),
+      }));
+    }
+    if (res.alreadyCompleted) {
+      get().pushToast("warn", `任务 ${taskId} 已完成发布，未回滚已提交版本`);
+    } else {
+      get().pushToast("info", `任务 ${taskId} 已取消并清理临时文件`);
+    }
+  },
+
+  confirmArchiveJob: async (taskId, input) => {
+    const { activeProjectId, projectSwitchSeq } = get();
+    if (!activeProjectId) return { ok: false, error: "当前无选中项目" };
+    const res = await confirmArchiveJobApi({
+      projectId: activeProjectId,
+      taskId,
+      input,
+    });
+    if (res.job) {
+      set((s) => ({
+        archiveJobs: s.archiveJobs.map((j) => (j.id === taskId ? (res.job as ArchiveJobItem) : j)),
+      }));
+    }
+    if (res.conflict) {
+      get().pushToast("warn", "基线版本已变化，已刷新影响范围，请重新确认");
+      return { ok: false, conflict: true, error: res.error };
+    }
+    if (!res.ok) {
+      get().pushToast("error", res.error ?? "确认裁决失败");
+      return { ok: false, error: res.error };
+    }
+    if (input.action === "supplement") {
+      get().pushToast("info", "已补充说明，正在重新规划");
+      void get().subscribeArchiveJob(activeProjectId, taskId, projectSwitchSeq);
+    } else {
+      await Promise.all([
+        get().loadProjectsList(),
+        get().loadProject(activeProjectId, projectSwitchSeq),
+        get().loadVaultOverview(activeProjectId, projectSwitchSeq),
+        get().loadChatMessages(activeProjectId, projectSwitchSeq),
+        get().loadPeopleGraph(projectSwitchSeq),
+      ]);
+      get().pushToast("success", "已按确认结果更新知识库");
+    }
+    return { ok: true };
+  },
+
+  focusChatCitation: async (citation) => {
+    set({
+      activeNav: "projects",
+      selectedMaterialId: citation.materialId,
+      focusedAnchor: {
+        factId: citation.factId ?? "chat-citation",
+        factTitle: citation.materialTitle,
+        materialId: citation.materialId,
+        quote: citation.quote,
+        startOffset: citation.startOffset ?? null,
+        endOffset: citation.endOffset ?? null,
+        lineStart: citation.lineStart ?? null,
+        paragraphIndex: citation.paragraphIndex ?? null,
+        sheetName: citation.sheetName ?? null,
+        cellRef: citation.cellRef ?? null,
+      },
+    });
+    await get().selectProjectModule("facts", "structured");
   },
 
   setGraphFilters: async (patch) => {
@@ -968,6 +1119,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         startOffset: targetAnchor.startOffset,
         endOffset: targetAnchor.endOffset,
         lineStart: targetAnchor.lineStart,
+        paragraphIndex: targetAnchor.paragraphIndex ?? null,
+        sheetName: targetAnchor.sheetName ?? null,
+        cellRef: targetAnchor.cellRef ?? null,
       },
     });
     await get().selectProjectModule("facts", "structured");
@@ -1066,13 +1220,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().selectVaultNote(targetPath, mode);
   },
 
-  sendChatTurn: async ({ message, files, mode = "auto", idempotencyKey }) => {
+  sendChatTurn: async ({ message, supplementNote, files, mode = "auto", idempotencyKey }) => {
     const { project, isStreamingChat, llmOverride, projectSwitchSeq } = get();
     if (!project || isStreamingChat) return;
-    if (!message.trim() && (!files || files.length === 0)) return;
+    const hasFiles = Boolean(files && files.length > 0);
+    if (!message.trim() && !hasFiles) return;
 
-    if ((!files || files.length === 0) && (mode === "ingest" || mode === "auto")) {
-      await get().submitArchiveInput({ message, idempotencyKey });
+    if (mode === "ingest" || mode === "auto" || hasFiles) {
+      await get().submitArchiveInput({ message, supplementNote, files, idempotencyKey });
       return;
     }
 
@@ -1130,7 +1285,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
 
       if (get().projectSwitchSeq !== projectSwitchSeq) return;
-      if (sawVaultUpdate || mode === "ingest" || (files && files.length > 0)) {
+      if (sawVaultUpdate) {
         await Promise.all([
           get().loadProject(project.id, projectSwitchSeq),
           get().loadPeopleGraph(projectSwitchSeq),

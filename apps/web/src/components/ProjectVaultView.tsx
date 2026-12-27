@@ -314,15 +314,21 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
 function FactsAnchorSplitView() {
   const {
     vaultOverview,
+    chatMessages,
     selectedMaterialId,
     setSelectedMaterialId,
     focusedAnchor,
     focusFactAnchor,
+    focusChatCitation,
     clearFocusedAnchor,
   } = useWorkspaceStore();
 
   const [catFilter, setCatFilter] = useState<DeterministicFactCategory | "all">("all");
+  const [statusFilter, setStatusFilter] = useState<"all" | "verified" | "pending" | "disputed">(
+    "all",
+  );
   const [factQuery, setFactQuery] = useState("");
+  const [focusedChatFactId, setFocusedChatFactId] = useState<string | null>(null);
   const readerRef = useRef<HTMLDivElement | null>(null);
 
   const facts = vaultOverview?.deterministicFacts ?? [];
@@ -332,15 +338,36 @@ function FactsAnchorSplitView() {
     const q = factQuery.trim().toLowerCase();
     return facts.filter((f) => {
       if (catFilter !== "all" && f.category !== catFilter) return false;
+      if (statusFilter !== "all" && (f.status ?? "verified") !== statusFilter) return false;
       if (q) {
-        const hay = `${f.title} ${f.statement} ${f.relatedPeople.join(" ")}`.toLowerCase();
+        const hay =
+          `${f.subject ?? ""} ${f.predicate ?? ""} ${f.value ?? ""} ${f.title} ${f.statement} ${f.relatedPeople.join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [facts, catFilter, factQuery]);
+  }, [facts, catFilter, statusFilter, factQuery]);
 
   const activeMaterial = materials.find((m) => m.id === selectedMaterialId) ?? materials[0] ?? null;
+
+  const reverseFacts = useMemo(() => {
+    if (!activeMaterial) return [];
+    return facts.filter((f) => f.anchors.some((a) => a.materialId === activeMaterial.id));
+  }, [facts, activeMaterial]);
+
+  const visibleMessages = useMemo(() => {
+    if (!focusedChatFactId) return chatMessages;
+    const fact = facts.find((f) => f.id === focusedChatFactId);
+    if (!fact) return chatMessages;
+    const matIds = new Set(fact.anchors.map((a) => a.materialId));
+    return chatMessages.filter(
+      (m) =>
+        m.citations?.some((c) => c.factId === fact.id || matIds.has(c.materialId)) ||
+        m.attachments.some((a) => matIds.has(a.materialId)) ||
+        m.content.includes(fact.title) ||
+        (fact.value ? m.content.includes(fact.value) : false),
+    );
+  }, [chatMessages, focusedChatFactId, facts]);
 
   useEffect(() => {
     if (!focusedAnchor || !activeMaterial || focusedAnchor.materialId !== activeMaterial.id) {
@@ -401,17 +428,35 @@ function FactsAnchorSplitView() {
   };
 
   return (
-    <div className="facts-split-grid">
+    <div className="facts-tri-grid">
       <div className="facts-index-col">
         <div className="facts-filter-head">
           <input
             type="search"
             className="input"
             aria-label="搜索确定性事实"
-            placeholder="筛选确定性事实、冲突、红线、人物…"
+            placeholder="筛选事实、主体、值、人物…"
             value={factQuery}
             onChange={(e) => setFactQuery(e.target.value)}
           />
+          <div className="facts-cat-row">
+            {(["all", "verified", "pending", "disputed"] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                className={`chip ${statusFilter === st ? "active" : ""}`}
+                onClick={() => setStatusFilter(st)}
+              >
+                {st === "all"
+                  ? "全部状态"
+                  : st === "verified"
+                    ? "已核实"
+                    : st === "pending"
+                      ? "待确认"
+                      : "有冲突"}
+              </button>
+            ))}
+          </div>
           <div className="facts-cat-row">
             {(Object.keys(FACT_CATEGORY_LABELS) as Array<DeterministicFactCategory | "all">).map(
               (key) => (
@@ -443,9 +488,73 @@ function FactsAnchorSplitView() {
                   >
                     {FACT_CATEGORY_LABELS[fact.category] ?? fact.category}
                   </span>
+                  {fact.status && (
+                    <span
+                      className={`badge ${
+                        fact.status === "verified"
+                          ? "badge-ok"
+                          : fact.status === "disputed"
+                            ? "badge-danger"
+                            : "badge-warn"
+                      }`}
+                    >
+                      {fact.status}
+                    </span>
+                  )}
                   <h4 className="fact-card-title">{fact.title}</h4>
                 </div>
+                {fact.subject && fact.predicate && fact.value && (
+                  <div className="fact-triple-pill num-tabular">
+                    {fact.subject} · {fact.predicate} = {fact.value}
+                  </div>
+                )}
                 <p className="fact-card-statement">{fact.statement}</p>
+                {(fact.validFrom ||
+                  fact.validUntil ||
+                  fact.supersedesFactId ||
+                  fact.supersededByFactId) && (
+                  <div className="fact-temporal-row num-tabular">
+                    {fact.validFrom && <span>生效：{fact.validFrom}</span>}
+                    {fact.validUntil && <span>截止：{fact.validUntil}</span>}
+                    {fact.supersedesFactId && (
+                      <button
+                        type="button"
+                        className="anchor-inline-link"
+                        onClick={() => {
+                          const target = facts.find((x) => x.id === fact.supersedesFactId);
+                          if (target) void focusFactAnchor(target);
+                        }}
+                      >
+                        替代旧事实
+                      </button>
+                    )}
+                    {fact.supersededByFactId && (
+                      <button
+                        type="button"
+                        className="anchor-inline-link"
+                        onClick={() => {
+                          const target = facts.find((x) => x.id === fact.supersededByFactId);
+                          if (target) void focusFactAnchor(target);
+                        }}
+                      >
+                        已被新事实替代
+                      </button>
+                    )}
+                  </div>
+                )}
+                {fact.sources && fact.sources.length > 0 && (
+                  <div className="fact-sources-row">
+                    {fact.sources.map((src, sIdx) => (
+                      <span key={`${fact.id}-src-${sIdx}`} className="micro-tag">
+                        {src.kind === "user_confirmation"
+                          ? "用户确认"
+                          : src.kind === "historical_card"
+                            ? "历史卡"
+                            : "原件"}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 {fact.relatedPeople.length > 0 && (
                   <div className="fact-people-row">
                     <WikilinkText text={fact.relatedPeople.map((p) => `[[${p}]]`).join(" ")} />
@@ -462,12 +571,28 @@ function FactsAnchorSplitView() {
                       <MapPin size={12} aria-hidden="true" />
                       <span>
                         {anchor.materialTitle}
-                        {anchor.lineStart ? ` · L${anchor.lineStart}` : ""}
+                        {anchor.sheetName && anchor.cellRef
+                          ? ` · ${anchor.sheetName}!${anchor.cellRef}`
+                          : anchor.paragraphIndex
+                            ? ` · ¶${anchor.paragraphIndex}`
+                            : anchor.lineStart
+                              ? ` · L${anchor.lineStart}`
+                              : ""}
                         {anchor.speaker ? ` · ${anchor.speaker}` : ""}
                         {anchor.timestamp ? ` · ${anchor.timestamp}` : ""}
                       </span>
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="anchor-jump-btn"
+                    onClick={() =>
+                      setFocusedChatFactId((prev) => (prev === fact.id ? null : fact.id))
+                    }
+                  >
+                    <MessageSquareText size={12} aria-hidden="true" />
+                    <span>{focusedChatFactId === fact.id ? "取消对话筛选" : "定位对话"}</span>
+                  </button>
                 </div>
               </article>
             );
@@ -499,7 +624,13 @@ function FactsAnchorSplitView() {
               <MapPin size={14} aria-hidden="true" />
               <span>
                 已定位原句：<strong>{focusedAnchor.factTitle}</strong>
-                {focusedAnchor.lineStart ? `（第 ${focusedAnchor.lineStart} 行）` : ""}
+                {focusedAnchor.sheetName && focusedAnchor.cellRef
+                  ? `（${focusedAnchor.sheetName}!${focusedAnchor.cellRef}）`
+                  : focusedAnchor.paragraphIndex
+                    ? `（¶${focusedAnchor.paragraphIndex}）`
+                    : focusedAnchor.lineStart
+                      ? `（第 ${focusedAnchor.lineStart} 行）`
+                      : ""}
               </span>
             </div>
             <button type="button" className="btn btn-ghost btn-sm" onClick={clearFocusedAnchor}>
@@ -512,14 +643,87 @@ function FactsAnchorSplitView() {
         <div ref={readerRef} className="dialogue-reader-body">
           {activeMaterial && (
             <div className="dialogue-meta-strip">
-              <span>来源：{activeMaterial.sourceAuthor}</span>
+              <span>只读原件 · 来源：{activeMaterial.sourceAuthor}</span>
               <span className="num-tabular">时间：{activeMaterial.recordedAt}</span>
               <span className="num-tabular">{activeMaterial.content.length} 字</span>
             </div>
           )}
           {renderAnchoredContent()}
+          {reverseFacts.length > 0 && (
+            <div className="reverse-facts-strip">
+              <span className="field-hint">引用本原件的事实：</span>
+              <div className="chip-wrap">
+                {reverseFacts.map((rf) => (
+                  <button
+                    key={rf.id}
+                    type="button"
+                    className="citation-chip"
+                    onClick={() => {
+                      const matched = rf.anchors.find((a) => a.materialId === activeMaterial?.id);
+                      void focusFactAnchor(rf, matched);
+                    }}
+                  >
+                    {rf.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
+
+      <aside className="facts-chat-col" aria-label="项目对话溯源">
+        <div className="facts-chat-head">
+          <strong>项目对话记录</strong>
+          {focusedChatFactId && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setFocusedChatFactId(null)}
+            >
+              显示全部
+            </button>
+          )}
+        </div>
+        <div className="facts-chat-list">
+          {visibleMessages.length === 0 ? (
+            <p className="muted-copy">暂无匹配的项目对话。</p>
+          ) : (
+            visibleMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`mini-chat-item ${msg.role === "user" ? "is-user" : ""}`}
+              >
+                <div className="mini-chat-meta">
+                  <span>{msg.role === "user" ? "输入" : "Agent"}</span>
+                  <span className="num-tabular">{formatDateTime(msg.createdAt)}</span>
+                </div>
+                <p className="mini-chat-text">{msg.content.slice(0, 220)}</p>
+                {msg.citations && msg.citations.length > 0 && (
+                  <div className="chat-citations-row">
+                    {msg.citations.map((cit, idx) => (
+                      <button
+                        key={`${msg.id}-cit-${idx}`}
+                        type="button"
+                        className="citation-chip"
+                        onClick={() => void focusChatCitation(cit)}
+                      >
+                        {cit.sheetName && cit.cellRef
+                          ? `${cit.sheetName}!${cit.cellRef}`
+                          : cit.paragraphIndex
+                            ? `¶${cit.paragraphIndex}`
+                            : cit.lineStart
+                              ? `L${cit.lineStart}`
+                              : cit.materialTitle}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

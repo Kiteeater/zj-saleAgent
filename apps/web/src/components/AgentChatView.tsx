@@ -93,7 +93,7 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 }
 
 function ChatBubble({ message }: { message: ChatMessage }) {
-  const { jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
+  const { jumpToPerson, jumpToVaultNote, focusChatCitation } = useWorkspaceStore();
   const isUser = message.role === "user";
 
   return (
@@ -129,6 +129,31 @@ function ChatBubble({ message }: { message: ChatMessage }) {
         <WikilinkText text={message.content} multiline />
       </div>
 
+      {!isUser && message.citations && message.citations.length > 0 && (
+        <div className="chat-citations-row">
+          {message.citations.map((cit, idx) => (
+            <button
+              key={`${cit.materialId}-${cit.startOffset ?? idx}`}
+              type="button"
+              className="citation-chip"
+              onClick={() => void focusChatCitation(cit)}
+            >
+              <FileText size={11} aria-hidden="true" />
+              <span>
+                {cit.materialTitle}
+                {cit.sheetName && cit.cellRef
+                  ? ` · ${cit.sheetName}!${cit.cellRef}`
+                  : cit.paragraphIndex
+                    ? ` · ¶${cit.paragraphIndex}`
+                    : cit.lineStart
+                      ? ` · L${cit.lineStart}`
+                      : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {!isUser && <TraceAccordion events={message.traceEvents} />}
 
       {(message.updatedNotes.length > 0 || message.affectedPeople.length > 0) && (
@@ -161,13 +186,47 @@ function ChatBubble({ message }: { message: ChatMessage }) {
   );
 }
 
+const ATT_STATUS_META: Record<string, { label: string; cls: string }> = {
+  queued: { label: "待解析", cls: "badge-neutral" },
+  parsing: { label: "解析中", cls: "badge--constant" },
+  parsed: { label: "已解析", cls: "badge-ok" },
+  reused: { label: "已复用", cls: "badge-ok" },
+  failed: { label: "失败", cls: "badge-danger" },
+  skipped: { label: "已跳过", cls: "badge-neutral" },
+};
+
 function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
-  const { archiveJobEventsByTask, jumpToPerson, jumpToVaultNote, setShowSettingsModal } =
-    useWorkspaceStore();
+  const {
+    archiveJobEventsByTask,
+    jumpToPerson,
+    jumpToVaultNote,
+    setShowSettingsModal,
+    retryArchiveJob,
+    resumeArchiveJob,
+    cancelArchiveJob,
+    confirmArchiveJob,
+  } = useWorkspaceStore();
   const meta = JOB_STATUS_META[job.status];
   const events = archiveJobEventsByTask[job.id] ?? [];
   const [eventsOpen, setEventsOpen] = useState(meta.active);
+  const [supplementInput, setSupplementInput] = useState("");
+  const [acting, setActing] = useState(false);
   const summary = job.resultSummary;
+  const attachments = job.attachments ?? [];
+  const failedAtts = attachments.filter((a) => a.status === "failed");
+  const isTerminal = job.status === "succeeded" || job.status === "cancelled";
+  const pending = job.pendingConfirmation ?? null;
+  const impactDecision = job.impactPlan?.overallDecision ?? summary?.decision ?? null;
+
+  const runAction = async (fn: () => Promise<unknown>) => {
+    if (acting) return;
+    setActing(true);
+    try {
+      await fn();
+    } finally {
+      setActing(false);
+    }
+  };
 
   return (
     <article className="archive-job-card" data-job-id={job.id} data-job-status={job.status}>
@@ -182,15 +241,25 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
           )}
           <span className="archive-job-id num-tabular">{job.id}</span>
           <span className={`badge ${meta.cls}`}>{meta.label}</span>
+          {impactDecision && <span className="badge badge-neutral">决策：{impactDecision}</span>}
         </div>
         <span className="chat-time num-tabular">{formatClock(job.updatedAt)}</span>
       </div>
+
+      {job.supplementNote && (
+        <div className="archive-supplement-banner">
+          <strong>补充说明（不计为证据原文）：</strong>
+          <span>{job.supplementNote}</span>
+        </div>
+      )}
 
       {job.stageDetail && <p className="archive-job-detail">{job.stageDetail}</p>}
       {job.errorMessage && (
         <div className="archive-job-error">
           <span>{job.errorMessage}</span>
-          {job.errorMessage.includes("API Key") && (
+          {(job.errorMessage.includes("API Key") ||
+            job.waitingReason === "missing_api_key" ||
+            job.waitingReason === "invalid_api_key") && (
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -199,6 +268,161 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
               配置 API Key
             </button>
           )}
+        </div>
+      )}
+
+      {attachments.length > 0 && (
+        <ul className="archive-attachment-list">
+          {attachments.map((att) => {
+            const aMeta = ATT_STATUS_META[att.status] ?? ATT_STATUS_META.queued;
+            return (
+              <li key={att.id} className="archive-attachment-row">
+                <span className="archive-att-name">
+                  <FileText size={12} aria-hidden="true" />
+                  <span>{att.fileName}</span>
+                  {att.sourceKind === "supplement" && (
+                    <span className="badge badge-neutral">补充说明</span>
+                  )}
+                </span>
+                <span className="archive-att-right">
+                  {att.errorMessage && <span className="text-danger">{att.errorMessage}</span>}
+                  <span className={`badge ${aMeta.cls}`}>{aMeta.label}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {pending && job.status === "waiting" && (
+        <section className="archive-confirm-box" aria-label="待确认裁决">
+          <div className="archive-confirm-head">
+            <strong>{pending.prompt}</strong>
+            <span className="badge badge-warn">{pending.kind}</span>
+          </div>
+          {pending.impactSummary.length > 0 && (
+            <ul className="archive-confirm-impact">
+              {pending.impactSummary.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+          <div className="archive-confirm-actions">
+            {pending.candidates.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={acting}
+                onClick={() =>
+                  void runAction(() =>
+                    confirmArchiveJob(job.id, {
+                      expectedBaseRevisionId: job.baseRevisionId ?? null,
+                      action:
+                        pending.allowSplit && cand.actionKind === "keep_current_project"
+                          ? "split"
+                          : "select_candidate",
+                      selectedCandidateId: cand.id,
+                    }),
+                  )
+                }
+              >
+                {cand.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={acting}
+              onClick={() =>
+                void runAction(() =>
+                  confirmArchiveJob(job.id, {
+                    expectedBaseRevisionId: job.baseRevisionId ?? null,
+                    action: "reject",
+                  }),
+                )
+              }
+            >
+              拒绝并取消
+            </button>
+          </div>
+          <div className="archive-confirm-supplement">
+            <input
+              type="text"
+              className="input"
+              aria-label="补充说明文本"
+              placeholder="补充说明（将重新规划，不计为证据原文）…"
+              value={supplementInput}
+              onChange={(e) => setSupplementInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting || !supplementInput.trim()}
+              onClick={() =>
+                void runAction(async () => {
+                  const text = supplementInput.trim();
+                  setSupplementInput("");
+                  await confirmArchiveJob(job.id, {
+                    expectedBaseRevisionId: job.baseRevisionId ?? null,
+                    action: "supplement",
+                    supplementText: text,
+                  });
+                })
+              }
+            >
+              提交补充
+            </button>
+          </div>
+        </section>
+      )}
+
+      {!isTerminal && (
+        <div className="archive-job-controls">
+          {(job.status === "failed" || job.waitingReason === "attachment_parse_failed") && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting}
+              onClick={() => void runAction(() => retryArchiveJob({ taskId: job.id }))}
+            >
+              重试
+            </button>
+          )}
+          {failedAtts.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting}
+              onClick={() =>
+                void runAction(() =>
+                  retryArchiveJob({ taskId: job.id, skipFailedAttachments: true }),
+                )
+              }
+            >
+              跳过失败附件继续
+            </button>
+          )}
+          {(job.waitingReason === "missing_api_key" ||
+            job.waitingReason === "invalid_api_key" ||
+            job.waitingReason === "revision_conflict") && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={acting}
+              onClick={() => void runAction(() => resumeArchiveJob(job.id))}
+            >
+              从检查点恢复
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={acting}
+            onClick={() => void runAction(() => cancelArchiveJob(job.id))}
+          >
+            取消任务
+          </button>
         </div>
       )}
 
@@ -310,6 +534,8 @@ export function AgentChatView() {
   } = useWorkspaceStore();
 
   const [inputText, setInputText] = useState("");
+  const [supplementText, setSupplementText] = useState("");
+  const [showSupplement, setShowSupplement] = useState(false);
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [mode, setMode] = useState<"auto" | "ingest" | "chat">("auto");
   const [dragActive, setDragActive] = useState(false);
@@ -361,7 +587,7 @@ export function AgentChatView() {
     if (!inputText.trim() && stagedFiles.length === 0) return;
 
     if (!project) {
-      requestProjectCreationFromChat(inputText);
+      requestProjectCreationFromChat(inputText, stagedFiles, supplementText.trim() || undefined);
       return;
     }
 
@@ -371,10 +597,12 @@ export function AgentChatView() {
     const idempotencyKey = draftIdempotencyKeyRef.current;
     const msg = inputText;
     const files = stagedFiles;
+    const supplementNote = supplementText.trim() || undefined;
     setInputText("");
+    setSupplementText("");
     setStagedFiles([]);
     draftIdempotencyKeyRef.current = null;
-    await sendChatTurn({ message: msg, files, mode, idempotencyKey });
+    await sendChatTurn({ message: msg, supplementNote, files, mode, idempotencyKey });
   };
 
   const handleConfirmProjectCreation = async () => {
@@ -608,33 +836,80 @@ export function AgentChatView() {
             )}
 
             <div className="composer-toolbar">
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                accept={ACCEPTED_EXT}
-                className="visually-hidden"
-                aria-label="选择要导入的会话或表格文件"
-                onChange={(e) => {
-                  if (e.target.files) appendFiles(e.target.files);
-                  e.target.value = "";
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={!project}
-                title={project ? "选择文件导入当前项目" : "请先创建项目或粘贴原话触发新建"}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Paperclip size={13} aria-hidden="true" />
-                导入会话 / 表格文件
-              </button>
+              <div className="composer-toolbar-left">
+                <div className="composer-mode-switch" role="tablist" aria-label="对话模式">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode !== "chat"}
+                    className={`composer-mode-btn ${mode !== "chat" ? "is-active" : ""}`}
+                    onClick={() => setMode("auto")}
+                  >
+                    归档入库
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={mode === "chat"}
+                    className={`composer-mode-btn ${mode === "chat" ? "is-active" : ""}`}
+                    onClick={() => setMode("chat")}
+                  >
+                    只读问答
+                  </button>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  accept={ACCEPTED_EXT}
+                  className="visually-hidden"
+                  aria-label="选择要导入的会话或表格文件"
+                  onChange={(e) => {
+                    if (e.target.files) appendFiles(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+                {mode !== "chat" && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!project}
+                      title={project ? "选择文件导入当前项目" : "请先创建项目或粘贴原话触发新建"}
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Paperclip size={13} aria-hidden="true" />
+                      导入会话 / 表格文件
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowSupplement((prev) => !prev)}
+                    >
+                      补充说明
+                    </button>
+                  </>
+                )}
+              </div>
 
               <span className="field-hint">
-                支持直接粘贴现场原话入库，或拖入 .docx / .xlsx / .txt / .md · ⌘/Ctrl + Enter 发送
+                {mode === "chat"
+                  ? "仅查询已发布事实与原件出处，不改写知识库 · ⌘/Ctrl + Enter 发送"
+                  : "支持直接粘贴现场原话入库，或拖入 .docx / .xlsx / .txt / .md · ⌘/Ctrl + Enter 发送"}
               </span>
             </div>
+
+            {mode !== "chat" && (showSupplement || supplementText.trim().length > 0) && (
+              <input
+                type="text"
+                className="composer-supplement-input"
+                aria-label="补充背景或归属说明"
+                placeholder="补充背景或归属说明（仅作归档提示，不计入原件证据池）"
+                value={supplementText}
+                onChange={(e) => setSupplementText(e.target.value)}
+              />
+            )}
 
             {stagedFiles.length > 0 && (
               <div className="staged-files-row">
@@ -666,7 +941,9 @@ export function AgentChatView() {
                 aria-label="输入消息或粘贴原始会话材料"
                 placeholder={
                   project
-                    ? "粘贴微信聊天、现场实测原话或拖入文档，后台将自动归档并点亮人物蓝点…"
+                    ? mode === "chat"
+                      ? "输入关于当前项目已核实事实、人物口径或原件出处的问题（只读问答，附可点击引用）…"
+                      : "粘贴微信聊天、现场实测原话或拖入文档，后台将自动归档并点亮人物蓝点…"
                     : "直接粘贴第一段项目原话（例如：青岚泵站 QL-01，现场负责人陈工 09:15 说：进水口实测水深 12 米。）…"
                 }
                 value={inputText}

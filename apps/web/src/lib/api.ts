@@ -5,6 +5,7 @@ import type {
   ArchiveJobItem,
   ChatMessage,
   ChatStreamEvent,
+  ConfirmArchiveJobInput,
   IsolatedDraftItem,
   PeopleGraphEdge,
   PeopleGraphProjectNode,
@@ -65,6 +66,9 @@ export interface PersonMentionItem {
   lineStart: number | null;
   startOffset: number | null;
   endOffset: number | null;
+  paragraphIndex?: number | null;
+  sheetName?: string | null;
+  cellRef?: string | null;
 }
 
 export interface PersonDetailResponse {
@@ -194,32 +198,171 @@ export async function fetchProjectDetail(projectId: string, signal?: AbortSignal
 
 export async function submitArchiveJobApi(params: {
   projectId: string;
-  message: string;
+  message?: string;
+  supplementNote?: string;
+  files?: File[];
   idempotencyKey?: string;
   fileName?: string;
   llmOverride?: LlmOverrideConfig;
 }): Promise<SubmitArchiveJobResponse> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-  };
-  if (params.idempotencyKey) {
-    headers["Idempotency-Key"] = params.idempotencyKey;
+  const hasFiles = Boolean(params.files && params.files.length > 0);
+  let res: Response;
+  if (hasFiles && params.files) {
+    const formData = new FormData();
+    if (params.message?.trim()) formData.append("message", params.message);
+    if (params.supplementNote?.trim()) formData.append("supplementNote", params.supplementNote);
+    if (params.idempotencyKey) formData.append("idempotencyKey", params.idempotencyKey);
+    if (params.llmOverride?.apiKey) {
+      formData.append("llmOverride", JSON.stringify(params.llmOverride));
+    }
+    for (const file of params.files) {
+      formData.append("files", file, file.name);
+    }
+    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
+      method: "POST",
+      headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
+      body: formData,
+    });
+  } else {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (params.idempotencyKey) {
+      headers["Idempotency-Key"] = params.idempotencyKey;
+    }
+    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: params.message ?? "",
+        ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+        ...(params.fileName ? { fileName: params.fileName } : {}),
+        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+      }),
+    });
   }
-  const res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      message: params.message,
-      ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-      ...(params.fileName ? { fileName: params.fileName } : {}),
-      ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
-    }),
-  });
   const data = (await res.json()) as SubmitArchiveJobResponse & { error?: string };
   if (!res.ok) {
     throw new Error(data.error ?? `提交归档任务失败 (${res.status})`);
   }
   return data;
+}
+
+export async function retryArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  skipFailedAttachments?: boolean;
+  replaceAttachments?: Array<{ attachmentId: string; file: File }>;
+  llmOverride?: LlmOverrideConfig;
+}): Promise<{ ok: boolean; error?: string; job?: ArchiveJobItem }> {
+  const hasReplace = Boolean(params.replaceAttachments && params.replaceAttachments.length > 0);
+  let res: Response;
+  if (hasReplace && params.replaceAttachments) {
+    const formData = new FormData();
+    if (params.skipFailedAttachments) formData.append("skipFailedAttachments", "true");
+    formData.append(
+      "replaceAttachmentIds",
+      params.replaceAttachments.map((r) => r.attachmentId).join(","),
+    );
+    if (params.llmOverride?.apiKey) {
+      formData.append("llmOverride", JSON.stringify(params.llmOverride));
+    }
+    for (const r of params.replaceAttachments) {
+      formData.append("files", r.file, r.file.name);
+    }
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/retry`,
+      { method: "POST", body: formData },
+    );
+  } else {
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/retry`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(params.skipFailedAttachments ? { skipFailedAttachments: true } : {}),
+          ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+        }),
+      },
+    );
+  }
+  const data = (await res.json()) as { ok: boolean; error?: string; job?: ArchiveJobItem };
+  if (!res.ok) {
+    throw new Error(data.error ?? `重试任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function resumeArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  llmOverride?: LlmOverrideConfig;
+}): Promise<{ ok: boolean; error?: string; job?: ArchiveJobItem }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/resume`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+      }),
+    },
+  );
+  const data = (await res.json()) as { ok: boolean; error?: string; job?: ArchiveJobItem };
+  if (!res.ok) {
+    throw new Error(data.error ?? `恢复任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function cancelArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+}): Promise<{ ok: boolean; alreadyCompleted?: boolean; error?: string; job?: ArchiveJobItem }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/cancel`,
+    { method: "POST" },
+  );
+  const data = (await res.json()) as {
+    ok: boolean;
+    alreadyCompleted?: boolean;
+    error?: string;
+    job?: ArchiveJobItem;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `取消任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function confirmArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  input: ConfirmArchiveJobInput;
+}): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  status: number;
+  error?: string;
+  job?: ArchiveJobItem;
+}> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/confirm`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params.input),
+    },
+  );
+  const data = (await res.json()) as {
+    ok: boolean;
+    conflict?: boolean;
+    error?: string;
+    job?: ArchiveJobItem;
+  };
+  return { ...data, status: res.status };
 }
 
 export async function fetchArchiveJobs(
