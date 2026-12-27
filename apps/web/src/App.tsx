@@ -1,34 +1,11 @@
-import {
-  Compass,
-  Cpu,
-  LayoutGrid,
-  ListChecks,
-  Loader2,
-  Mail,
-  MessageCircleQuestion,
-  Play,
-  RotateCcw,
-  Settings,
-  Sparkles,
-  Square,
-  Users,
-} from "lucide-react";
-import { useEffect } from "react";
-import { AdvisorTab } from "./components/AdvisorTab";
-import { KnowledgeCardsView } from "./components/KnowledgeCardsView";
-import { MaterialsPane } from "./components/MaterialsPane";
+import { Compass, FileText, Loader2, RotateCcw, Search, Settings, User, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AgentChatView } from "./components/AgentChatView";
+import { ObsidianRail } from "./components/ObsidianRail";
+import { PeopleGraphView } from "./components/PeopleGraphView";
+import { ProjectVaultView } from "./components/ProjectVaultView";
 import { SettingsModal } from "./components/SettingsModal";
-import { type ActiveVaultTab, useWorkspaceStore } from "./store/useWorkspaceStore";
-
-const TABS: Array<{ id: ActiveVaultTab; label: string; icon: typeof LayoutGrid }> = [
-  { id: "all", label: "全部知识卡片", icon: LayoutGrid },
-  { id: "truth_reconciliation", label: "1. 真相对账", icon: Sparkles },
-  { id: "stakeholder_protocol", label: "2. 人物与红线", icon: Users },
-  { id: "tech_boundary", label: "3. 技术与边界", icon: Cpu },
-  { id: "action_roadmap", label: "4. 推进路线", icon: ListChecks },
-  { id: "isolated_drafts", label: "5. 分口径草稿", icon: Mail },
-  { id: "advisor", label: "副驾追问", icon: MessageCircleQuestion },
-];
+import { PROJECT_NOTE_PATHS, useWorkspaceStore } from "./store/useWorkspaceStore";
 
 export function App() {
   const {
@@ -36,150 +13,194 @@ export function App() {
     error,
     health,
     project,
-    activeTab,
-    isRunningAgent,
-    hasPendingMaterialChanges,
+    activeNav,
     llmOverride,
-    loadHealth,
-    loadProject,
-    setActiveTab,
+    globalSearchQuery,
+    globalSearchHits,
+    isSearchingVault,
+    loadWorkspaceAll,
     setShowSettingsModal,
-    runAgent,
-    cancelAgent,
     resetDemoProject,
+    runGlobalSearch,
+    clearGlobalSearch,
+    jumpToPerson,
+    jumpToVaultNote,
+    setSelectedMaterialId,
   } = useWorkspaceStore();
 
-  useEffect(() => {
-    void loadHealth();
-    void loadProject("scene-c-yanhu");
-  }, [loadHealth, loadProject]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
 
-  const effectiveModel = llmOverride.model || health?.model || "未配置模型";
+  useEffect(() => {
+    void loadWorkspaceAll("scene-c-yanhu");
+  }, [loadWorkspaceAll]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
+
   const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
+  const effectiveModel = llmOverride.model || health?.model || "未配置模型";
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
           <div className="brand-mark">
-            <span className="brand-icon">
-              <Compass size={17} />
+            <span className="brand-icon" aria-hidden="true">
+              <Compass size={16} />
             </span>
-            <span>沧汀 · 销售知识卡片仓库</span>
+            <span className="brand-name">沧汀 Vault</span>
           </div>
 
           {project && (
-            <div className="project-badge">
-              <span className="project-code">{project.code}</span>
-              <span className="project-title-text">{project.name}</span>
-              <span className="badge badge-brand">{project.sceneTag}</span>
+            <div className="project-pill">
+              <span className="project-code num-tabular">{project.code}</span>
+              <span className="project-pill-name">{project.name}</span>
             </div>
           )}
         </div>
 
+        <div ref={searchWrapRef} className="global-search-wrap">
+          <Search size={14} className="global-search-icon" aria-hidden="true" />
+          <input
+            type="search"
+            className="global-search-input"
+            aria-label="全局检索 Vault 笔记、对话原句和人物"
+            placeholder="搜索笔记、原对话、[[人物]]（支持栏屋山↔拦污栅）…"
+            value={globalSearchQuery}
+            onFocus={() => setSearchOpen(true)}
+            onChange={(e) => {
+              setSearchOpen(true);
+              void runGlobalSearch(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setSearchOpen(false);
+                clearGlobalSearch();
+              }
+            }}
+          />
+          {globalSearchQuery && (
+            <button
+              type="button"
+              className="global-search-clear"
+              aria-label="清空搜索"
+              onClick={() => {
+                clearGlobalSearch();
+                setSearchOpen(false);
+              }}
+            >
+              <X size={13} aria-hidden="true" />
+            </button>
+          )}
+
+          {searchOpen && globalSearchQuery.trim() && (
+            <section className="global-search-popover" aria-label="检索结果">
+              {isSearchingVault ? (
+                <div className="search-empty-row">正在检索知识库…</div>
+              ) : globalSearchHits.length === 0 ? (
+                <div className="search-empty-row">未找到匹配内容。</div>
+              ) : (
+                globalSearchHits.map((hit) => (
+                  <button
+                    key={`${hit.kind}-${hit.id}-${hit.lineStart}`}
+                    type="button"
+                    className="search-hit-row"
+                    onClick={() => {
+                      setSearchOpen(false);
+                      if (hit.kind === "person") {
+                        void jumpToPerson(hit.id);
+                      } else if (hit.kind === "material") {
+                        setSelectedMaterialId(hit.pathOrMaterialId);
+                        void jumpToVaultNote(PROJECT_NOTE_PATHS.facts, "structured");
+                      } else {
+                        void jumpToVaultNote(hit.pathOrMaterialId);
+                      }
+                    }}
+                  >
+                    <div className="search-hit-top">
+                      {hit.kind === "person" ? (
+                        <User size={12} aria-hidden="true" />
+                      ) : (
+                        <FileText size={12} aria-hidden="true" />
+                      )}
+                      <span className="search-hit-title">{hit.title}</span>
+                      <span className="badge badge-neutral num-tabular">L{hit.lineStart}</span>
+                    </div>
+                    <p className="search-hit-snippet">{hit.snippet}</p>
+                  </button>
+                ))
+              )}
+            </section>
+          )}
+        </div>
+
         <div className="topbar-actions">
-          <span className="status-pill" title="DeepSeek Harness 业务沙箱（已禁用 Shell 工具）">
-            <span className={`status-dot ${llmReady ? "" : "warn"}`} />
-            {llmReady ? `Harness · ${effectiveModel}` : "未配置 API Key"}
+          <span
+            className={`status-pill ${llmReady ? "" : "is-warn"}`}
+            title="DeepSeek Harness 业务沙箱（已禁用 Shell 工具）"
+          >
+            <span className={`status-dot ${llmReady ? "" : "is-warn"}`} aria-hidden="true" />
+            <span className="status-pill-label">
+              {llmReady ? `Harness · ${effectiveModel}` : "离线解析态"}
+            </span>
           </span>
 
           <button
             type="button"
             className="btn btn-sm"
-            onClick={() => setShowSettingsModal(true)}
+            aria-label="模型设置"
             title="配置 OpenAI 兼容模型接口"
+            onClick={() => setShowSettingsModal(true)}
           >
-            <Settings size={14} />
-            模型设置
+            <Settings size={14} aria-hidden="true" />
+            <span className="btn-label-desktop">模型设置</span>
           </button>
 
           <button
             type="button"
             className="btn btn-sm"
-            disabled={isRunningAgent}
+            aria-label="重置演示"
+            title="恢复场景 C 初始演示数据"
             onClick={() => {
-              if (window.confirm("确定将场景 C 重置回原始 5 份拜访材料和初始知识卡片吗？")) {
+              if (window.confirm("确定将场景 C 重置回初始 Vault 笔记、人物状态和 5 份材料吗？")) {
                 void resetDemoProject();
               }
             }}
-            title="恢复原始演示材料"
           >
-            <RotateCcw size={14} />
-            重置演示
+            <RotateCcw size={14} aria-hidden="true" />
+            <span className="btn-label-desktop">重置演示</span>
           </button>
-
-          {isRunningAgent ? (
-            <button type="button" className="btn btn-danger btn-sm" onClick={cancelAgent}>
-              <Square size={13} />
-              中断运行
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`btn btn-primary btn-sm ${hasPendingMaterialChanges ? "pulse-attention" : ""}`}
-              onClick={() => void runAgent()}
-            >
-              <Play size={13} />
-              {hasPendingMaterialChanges ? "重跑 Agent 更新卡片" : "运行 Agent 重新整理"}
-            </button>
-          )}
         </div>
       </header>
 
-      {loading && !project ? (
-        <div
-          style={{
-            flex: 1,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 10,
-            color: "#64748b",
-          }}
-        >
-          <Loader2 size={18} className="spin" />
-          正在加载沧汀项目知识卡片仓库……
-        </div>
-      ) : error ? (
-        <div
-          style={{
-            flex: 1,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "#b91c1c",
-          }}
-        >
-          加载失败：{error}
-        </div>
-      ) : (
-        <main className="workspace-split">
-          <MaterialsPane />
+      <div className="obsidian-body">
+        <ObsidianRail />
 
-          <section className="vault-pane">
-            <nav className="vault-tabs">
-              {TABS.map((t) => {
-                const Icon = t.icon;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    className={`vault-tab ${activeTab === t.id ? "active" : ""}`}
-                    onClick={() => setActiveTab(t.id)}
-                  >
-                    <Icon size={14} />
-                    {t.label}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="vault-scroll">
-              {activeTab === "advisor" ? <AdvisorTab /> : <KnowledgeCardsView />}
+        <main className="obsidian-stage">
+          {loading && !project ? (
+            <div className="center-state">
+              <Loader2 size={18} className="spin" aria-hidden="true" />
+              <span>正在加载沧汀 Obsidian 知识库……</span>
             </div>
-          </section>
+          ) : error ? (
+            <div className="center-state is-error">加载失败：{error}</div>
+          ) : activeNav === "people" ? (
+            <PeopleGraphView />
+          ) : activeNav === "chat" ? (
+            <AgentChatView />
+          ) : (
+            <ProjectVaultView />
+          )}
         </main>
-      )}
+      </div>
 
       <SettingsModal />
     </div>
