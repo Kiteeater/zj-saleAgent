@@ -19,6 +19,8 @@ import {
 export interface ArchiveExtractionInput {
   project: ProjectRow;
   material: MaterialRow;
+  materials?: MaterialRow[];
+  supplementNote?: string | null;
   existingMaterials: MaterialRow[];
   llmOverride?: Partial<RuntimeLlmSettings>;
   signal?: AbortSignal;
@@ -30,6 +32,53 @@ export interface ArchiveExtractionResult {
   modelName: string;
   modelCalls: number;
   traceEvents: AgentTraceEvent[];
+  waitingReason?: string;
+}
+
+export function redactSecrets(input: string): string {
+  return input
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "sk-[REDACTED]");
+}
+
+export function classifyArchiveError(err: unknown): {
+  kind: "auth" | "transient" | "fatal";
+  statusCode: number | null;
+  message: string;
+} {
+  const rawMsg = err instanceof Error ? err.message : String(err);
+  const message = redactSecrets(rawMsg);
+  const statusCandidate =
+    typeof err === "object" && err !== null && "status" in err
+      ? Number((err as { status?: unknown }).status)
+      : typeof err === "object" && err !== null && "statusCode" in err
+        ? Number((err as { statusCode?: unknown }).statusCode)
+        : Number.NaN;
+  const statusCode = Number.isFinite(statusCandidate) ? statusCandidate : null;
+  const transientFlag =
+    typeof err === "object" &&
+    err !== null &&
+    "transient" in err &&
+    Boolean((err as { transient?: unknown }).transient);
+
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    /\b(401|403)\b|invalid[_\s-]?api[_\s-]?key|unauthorized|incorrect api key/i.test(rawMsg)
+  ) {
+    return { kind: "auth", statusCode: statusCode ?? 401, message };
+  }
+  if (
+    transientFlag ||
+    statusCode === 429 ||
+    (statusCode !== null && statusCode >= 500 && statusCode <= 599) ||
+    /\b(429|500|502|503|504)\b|rate limit|timeout|timed out|ECONNRESET|ETIMEDOUT|temporarily unavailable/i.test(
+      rawMsg,
+    )
+  ) {
+    return { kind: "transient", statusCode, message };
+  }
+  return { kind: "fatal", statusCode, message };
 }
 
 export type ArchiveExtractorFn = (
@@ -59,11 +108,13 @@ const ARCHIVE_EXTRACTION_PERSONA = `你是「沧汀水下科技」知识库归�
 
 function createArchiveExtractionTools(params: {
   project: ProjectRow;
-  material: MaterialRow;
+  materials: MaterialRow[];
+  supplementNote?: string | null;
   onTrace: (event: AgentTraceEvent) => void;
   onCommitted: (output: ArchiveExtractionOutput) => void;
 }): ToolDefinition[] {
-  const { project, material, onTrace, onCommitted } = params;
+  const { project, materials, supplementNote, onTrace, onCommitted } = params;
+  const allowedMaterials = new Map(materials.map((m) => [m.id, m]));
 
   const handbookTool = defineTool({
     name: "get_cangting_handbook",
@@ -94,7 +145,8 @@ function createArchiveExtractionTools(params: {
 
   const readInputTool = defineTool({
     name: "read_archive_input",
-    description: "读取当前项目元数据与本次待归档原始材料的完整文本和 materialId。",
+    description:
+      "读取当前项目元数据与本次待归档只读原件列表（materials[]）及独立补充说明（supplementNote，严禁引用为事实证据）。",
     parameters: {},
     output: {
       schema: { type: "json" },
@@ -103,16 +155,17 @@ function createArchiveExtractionTools(params: {
     isConcurrencySafe: () => true,
     async execute(_args, exec): Promise<JsonValue> {
       exec.signal.throwIfAborted();
+      const totalChars = materials.reduce((sum, m) => sum + m.content.length, 0);
       onTrace({
         type: "tool_call",
         toolName: "read_archive_input",
-        summary: `读取原件 ${material.id}`,
+        summary: `读取 ${materials.length} 份原件`,
         timestamp: Date.now(),
       });
       onTrace({
         type: "tool_result",
         toolName: "read_archive_input",
-        summary: `已载入原件（${material.content.length} 字）`,
+        summary: `已载入 ${materials.length} 份原件（${totalChars} 字）`,
         timestamp: Date.now(),
       });
       return toLosslessJson({
@@ -123,12 +176,15 @@ function createArchiveExtractionTools(params: {
           ownerOrg: project.ownerOrg,
           currentStage: project.currentStage,
         },
-        material: {
-          materialId: material.id,
-          title: material.title,
-          recordedAt: material.recordedAt,
-          content: material.content,
-        },
+        materials: materials.map((m) => ({
+          materialId: m.id,
+          title: m.title,
+          recordedAt: m.recordedAt,
+          content: m.content,
+        })),
+        supplementNote: supplementNote || null,
+        evidenceRule:
+          "只能从 materials[] 的正文中逐字引用 evidence.quote；禁止引用 supplementNote，禁止引用其他项目材料。",
       });
     },
   });
@@ -136,13 +192,13 @@ function createArchiveExtractionTools(params: {
   const commitExtractionTool = defineTool({
     name: "commit_archive_extraction",
     description:
-      "提交结构化归档提取结果（confidence、projectSummary、projectStage、people、facts）。每条 evidence.quote 必须逐字出现在原件中。",
+      "提交结构化归档提取结果（confidence、projectSummary、projectStage、people、facts）。每条 evidence.quote 必须逐字出现在本次原件中。",
     parameters: {
       extraction: {
         type: "json",
         required: true,
         description:
-          "{ confidence: 'high'|'medium'|'low', reason: string, projectSummary?: string, projectStage?: string, people: [{ name, aliases?, org?, roleType('owner_decision'|'owner_ops'|'channel_partner'|'internal'|'sales'), relationLabel?, stance?, coreConcerns?, redlines?, mustNotMention?, evidence: [{ materialId, materialTitle, quote, speaker?, timestamp? }] }], facts: [{ subject, predicate, value, category('confirmed_fact'|'conflict_ruling'|'redline_rule'|'capability_boundary'|'missing_param'|'confirmed_action'|'asr_correction'), status('verified'|'inferred'|'pending'|'disputed'), title, statement, severity('critical'|'high'|'medium'|'normal'), relatedPeople: string[], evidence: [{ materialId, materialTitle, quote, speaker?, timestamp? }] }] }",
+          "{ confidence: 'high'|'medium'|'low', reason: string, projectSummary?: string, projectStage?: string, people: [{ name, aliases?, org?, roleType('owner_decision'|'owner_ops'|'channel_partner'|'internal'|'sales'), relationLabel?, stance?, coreConcerns?, redlines?, mustNotMention?, evidence: [{ materialId, materialTitle, quote, speaker?, timestamp?, paragraphIndex?, sheetName?, cellRef?, occurrenceIndex? }] }], facts: [{ subject, predicate, value, category('confirmed_fact'|'conflict_ruling'|'redline_rule'|'capability_boundary'|'missing_param'|'confirmed_action'|'asr_correction'), status('verified'|'inferred'|'pending'|'disputed'), title, statement, severity('critical'|'high'|'medium'|'normal'), relatedPeople: string[], evidence: [{ materialId, materialTitle, quote, speaker?, timestamp?, paragraphIndex?, sheetName?, cellRef?, occurrenceIndex? }] }] }",
       },
     },
     output: {
@@ -176,21 +232,28 @@ function createArchiveExtractionTools(params: {
 
       const verbatimErrors: string[] = [];
       if (parsed.data.confidence !== "low") {
+        const allowedList = [...allowedMaterials.keys()].join(", ");
         for (const f of parsed.data.facts) {
           for (const ev of f.evidence) {
-            if (ev.materialId !== material.id) {
-              verbatimErrors.push(`事实「${f.title}」的 materialId 必须为 ${material.id}`);
-            } else if (!material.content.includes(ev.quote.trim())) {
-              verbatimErrors.push(`事实「${f.title}」的引文「${ev.quote}」未逐字出现在原件中`);
+            const mat = allowedMaterials.get(ev.materialId);
+            if (!mat) {
+              verbatimErrors.push(`事实「${f.title}」的 materialId 必须属于 [${allowedList}]`);
+            } else if (!mat.content.includes(ev.quote.trim())) {
+              verbatimErrors.push(
+                `事实「${f.title}」的引文「${ev.quote}」未逐字出现在原件 ${mat.id} 中`,
+              );
             }
           }
         }
         for (const p of parsed.data.people) {
           for (const ev of p.evidence) {
-            if (ev.materialId !== material.id) {
-              verbatimErrors.push(`人物「${p.name}」的 materialId 必须为 ${material.id}`);
-            } else if (!material.content.includes(ev.quote.trim())) {
-              verbatimErrors.push(`人物「${p.name}」的引文「${ev.quote}」未逐字出现在原件中`);
+            const mat = allowedMaterials.get(ev.materialId);
+            if (!mat) {
+              verbatimErrors.push(`人物「${p.name}」的 materialId 必须属于 [${allowedList}]`);
+            } else if (!mat.content.includes(ev.quote.trim())) {
+              verbatimErrors.push(
+                `人物「${p.name}」的引文「${ev.quote}」未逐字出现在原件 ${mat.id} 中`,
+              );
             }
           }
         }
@@ -249,9 +312,12 @@ export async function runArchiveExtractionAgent(
       modelName: llmSettings.model,
       modelCalls: 0,
       traceEvents: [],
+      waitingReason: "missing_api_key",
     };
   }
 
+  const evidenceMaterials =
+    input.materials && input.materials.length > 0 ? input.materials : [input.material];
   const traceEvents: AgentTraceEvent[] = [];
   const emit = (ev: AgentTraceEvent) => {
     traceEvents.push(ev);
@@ -265,7 +331,8 @@ export async function runArchiveExtractionAgent(
   const ctx = await bootHarnessContext(llmSettings, ARCHIVE_EXTRACTION_PERSONA);
   const tools = createArchiveExtractionTools({
     project: input.project,
-    material: input.material,
+    materials: evidenceMaterials,
+    supplementNote: input.supplementNote,
     onTrace: emit,
     onCommitted: (out) => {
       committed = out;
@@ -346,7 +413,8 @@ export async function runArchiveExtractionAgent(
   }
 
   if (agentError) {
-    throw agentError instanceof Error ? agentError : new Error(String(agentError));
+    const rawMsg = agentError instanceof Error ? agentError.message : String(agentError);
+    throw new Error(redactSecrets(rawMsg));
   }
 
   if (!committed) {
