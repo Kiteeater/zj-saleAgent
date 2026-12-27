@@ -2,18 +2,14 @@ import crypto from "node:crypto";
 import type {
   AgentTraceEvent,
   AnchoredEvidenceLocation,
-  ChatAttachmentItem,
   ChatCitationItem,
   ChatMessage,
   ChatNoteChange,
   ChatPersonAlertChange,
   ChatStreamEvent,
   EvidenceQuote,
-  ParsedFileResult,
   SourceMaterialType,
 } from "@cangting/shared";
-import { createUserMessage } from "@deepseek-ai/dsh-llm";
-import { SessionId } from "@deepseek-ai/dsh-session";
 import { type ToolDefinition, defineTool } from "@deepseek-ai/dsh-tools";
 import type { JsonValue } from "@deepseek-ai/dsh-util-values";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -21,53 +17,32 @@ import { db } from "../db/index.js";
 import {
   type MaterialRow,
   type ProjectRow,
-  agentRuns,
   chatMessages,
   peopleProfiles,
   sourceMaterials,
   structuredFacts,
-  vaultNotes,
 } from "../db/schema.js";
-import { persistVaultCards } from "../db/seed.js";
-import { parseRawTextImport, parseUploadedFileBuffer } from "../vault/file-parser.js";
+import { submitArchiveJob } from "../vault/archive-jobs.js";
 import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import {
   type StructuredVaultPatch,
   applyVaultPatch,
   flagPeopleUnreadFromMaterials,
-  getLatestCompletedVault,
   getVaultNote,
   getVaultTree,
   searchVault,
-  syncObsidianVaultFromRun,
 } from "../vault/vault-manager.js";
-import { computeVaultDiff } from "./diff-engine.js";
+import type { DraftHarnessAnswerInput } from "./answer-verifier.js";
 import {
-  type RuntimeLlmSettings,
-  bootHarnessContext,
-  resolveLlmSettings,
-  runKnowledgeVaultAgent,
-} from "./harness-runner.js";
+  getOrCreateProjectDefaultConversation,
+  runScopedConversationTurn,
+} from "./conversation-service.js";
+import { resolveOperatorContext } from "./harness-flags.js";
+import type { RuntimeLlmSettings } from "./harness-runner.js";
 
 function toLosslessJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
-
-const CHAT_SYSTEM_PERSONA = `你是「沧汀水下科技」知识库里的嵌入式 AI 销售助手，服务一线销售林可。
-当前项目的所有信息已整理为类 Obsidian 的 Markdown Vault（含 \`_rules/\` 产品手册、\`people/\` 人物档案、\`projects/<编号>/\` 四份项目核心笔记）以及原始对话材料（\`source_materials\`）。
-
-你可以调用以下受控业务工具（无 shell 沙箱）：
-- \`vault_list\`：查看 Vault 目录结构、所有原始材料摘要以及各人物当前的未读蓝点/红线警告状态；
-- \`vault_search\`：按关键词或术语别名（支持 ASR 词扩展，如栏屋山↔拦污栅）检索笔记、原始材料与人物；
-- \`vault_read\`：读取某篇 Markdown 笔记全文或某份原始材料全文；
-- \`vault_patch_note\`：当用户指出某处录入错误或要求更新草稿/缺失参数/人物信息时，精准修订 Vault 文件（内置确定性口径红线 Verifier：若试图违背红线写入，将被拦截并要求你改正或如实向用户说明原因）；
-- \`vault_record_material_note\`：当用户在对话里随口补充了新的现场情报（但没上传文件）时，先把它作为证据记录写入原始材料池，再按需更新对应笔记。
-
-工作守则：
-1. 回答进度或事实时先查 \`vault_search\` / \`vault_read\`，引用明确文件名与原话，严禁编造；
-2. 修改文件前必须先 \`vault_read\` 确认最新原文，再调用 \`vault_patch_note\`（优先使用 \`structuredPatch\` 保持知识卡片与 Markdown 双向一致）；
-3. 若红线 Verifier 拦截了用户的要求（例如往给邱主任的草稿里加 16 万或保证清干净），必须坦诚向用户说明触发了哪条红线、为什么不能直接写入，并给出合规替代写法；
-4. 回复简洁、清晰、直接，像搭档一样给出可执行结论。`;
 
 export function looksLikeRawMaterialPaste(text: string): boolean {
   const trimmed = text.trim();
@@ -141,7 +116,8 @@ export function createVaultChatTools(params: {
   onPeopleChange: (people: ChatPersonAlertChange[]) => void;
   onCitation?: (citation: ChatCitationItem) => void;
 }): ToolDefinition[] {
-  const { project, readonlyOnly, onTrace, onNoteChange, onPeopleChange, onCitation } = params;
+  const { project, onTrace, onNoteChange, onPeopleChange, onCitation } = params;
+  const readonlyOnly = params.readonlyOnly ?? true;
   const linkedPersonIds = getLinkedPersonIdsForProject(project.id, project.code);
 
   const vaultListTool = defineTool({
@@ -482,29 +458,31 @@ export function createVaultChatTools(params: {
     },
   });
 
+  const baseTools = [
+    vaultListTool,
+    vaultSearchTool,
+    vaultQueryFactsTool,
+    vaultCiteEvidenceTool,
+    vaultReadTool,
+  ];
+  if (readonlyOnly) {
+    return baseTools;
+  }
+
   const vaultPatchNoteTool = defineTool({
     name: "vault_patch_note",
-    description:
-      "精准修订 Vault Markdown 笔记或结构化知识库（自动运行红线 Verifier 门禁并写入修订历史）。",
+    description: "精准修订 Vault Markdown 笔记或结构化知识库。",
     parameters: {
-      notePath: {
-        type: "string",
-        required: true,
-        description: "目标 Vault 笔记路径，如 projects/CT-26114-yanhu/02-项目进展与快照.md",
-      },
+      notePath: { type: "string", required: true, description: "目标 Vault 笔记路径" },
       operation: {
         type: "string",
         enum: ["replace_text", "append_section"],
-        description: "纯文本修改方式，默认为 replace_text",
+        description: "修改方式",
       },
-      oldText: { type: "string", description: "replace_text 时要替换的原文片段（必须精确匹配）" },
-      newText: { type: "string", description: "新文本内容" },
-      structuredPatch: {
-        type: "json",
-        description:
-          "可选的结构化纠错对象：{ updateDraft?: { draftIdOrRecipient, newContent, newTitle? }, resolveMissingParam?: string, upsertMissingParam?: { paramName, whyCritical, askWhom, blockingStep }, updateProjectStage?: string, updateBudgetStatus?: string, updatePerson?: { nameOrSlug, stance?, addConcern?, addRedline? } }",
-      },
-      reason: { type: "string", required: true, description: "简明说明本次修订原因" },
+      oldText: { type: "string", description: "原文本" },
+      newText: { type: "string", description: "新文本" },
+      structuredPatch: { type: "json", description: "可选结构化补丁" },
+      reason: { type: "string", required: true, description: "修订原因" },
     },
     output: {
       schema: { type: "json" },
@@ -512,13 +490,6 @@ export function createVaultChatTools(params: {
     },
     async execute(args, exec): Promise<JsonValue> {
       exec.signal.throwIfAborted();
-      onTrace({
-        type: "tool_call",
-        toolName: "vault_patch_note",
-        summary: `修订 Vault：${args.notePath}（${args.reason}）`,
-        timestamp: Date.now(),
-      });
-
       const structured =
         args.structuredPatch &&
         typeof args.structuredPatch === "object" &&
@@ -538,39 +509,15 @@ export function createVaultChatTools(params: {
       });
 
       if (res.policyBlocked) {
-        onTrace({
-          type: "policy_check",
-          draftId: args.notePath,
-          recipient: "口径红线拦截",
-          passed: false,
-          violations: res.violations,
-          autoRevised: false,
-          timestamp: Date.now(),
-        });
-        onTrace({
-          type: "tool_result",
-          toolName: "vault_patch_note",
-          summary: `红线自检拦截 ${res.violations.length} 处违规，已拒绝写入`,
-          timestamp: Date.now(),
-        });
         return toLosslessJson({
           ok: false,
           policyBlocked: true,
           violations: res.violations,
-          instruction: "请消除违规内容后重试，或向用户说明触碰了哪条红线。",
         });
       }
-
       if (!res.ok) {
-        onTrace({
-          type: "tool_result",
-          toolName: "vault_patch_note",
-          summary: `修订失败：${res.error ?? "未知错误"}`,
-          timestamp: Date.now(),
-        });
         return toLosslessJson({ ok: false, error: res.error ?? "修订失败" });
       }
-
       onNoteChange({
         notePath: res.note?.path ?? args.notePath,
         action: "patched",
@@ -579,37 +526,27 @@ export function createVaultChatTools(params: {
       if (res.affectedPeople.length > 0) {
         onPeopleChange(res.affectedPeople);
       }
-
-      onTrace({
-        type: "tool_result",
-        toolName: "vault_patch_note",
-        summary: `已更新「${res.note?.path ?? args.notePath}」（v${res.note?.version ?? 1}）并记录版本历史`,
-        timestamp: Date.now(),
-      });
-
       return toLosslessJson({
         ok: true,
         notePath: res.note?.path ?? args.notePath,
         version: res.note?.version ?? null,
         revisionId: res.revision?.id ?? null,
-        affectedPeople: res.affectedPeople,
       });
     },
   });
 
   const vaultRecordMaterialNoteTool = defineTool({
     name: "vault_record_material_note",
-    description:
-      "当用户在聊天中口头补充了新的现场线索（未上传文件）时，将其写入原始材料证据池，并自动点亮提及人物的未读蓝点。",
+    description: "记录口头补充材料。",
     parameters: {
-      title: { type: "string", required: true, description: "简明标题" },
-      sourceAuthor: { type: "string", required: true, description: "来源人/渠道" },
+      title: { type: "string", required: true, description: "标题" },
+      sourceAuthor: { type: "string", required: true, description: "来源人" },
       type: {
         type: "string",
         enum: ["wechat_chat", "field_note", "transcript", "table_data", "other"],
         description: "材料类型",
       },
-      content: { type: "string", required: true, description: "记录的原文或事实内容" },
+      content: { type: "string", required: true, description: "正文" },
     },
     output: {
       schema: { type: "json" },
@@ -617,13 +554,6 @@ export function createVaultChatTools(params: {
     },
     async execute(args, exec): Promise<JsonValue> {
       exec.signal.throwIfAborted();
-      onTrace({
-        type: "tool_call",
-        toolName: "vault_record_material_note",
-        summary: `记入新线索到证据池：「${args.title}」`,
-        timestamp: Date.now(),
-      });
-
       const existingCount = db
         .select()
         .from(sourceMaterials)
@@ -653,37 +583,17 @@ export function createVaultChatTools(params: {
       if (alerted.length > 0) {
         onPeopleChange(alerted);
       }
-
-      onTrace({
-        type: "tool_result",
-        toolName: "vault_record_material_note",
-        summary: `已保存证据 ${row.id}，点亮 ${alerted.length} 位关联人物蓝点`,
-        timestamp: Date.now(),
-      });
-
-      return toLosslessJson({
-        ok: true,
-        materialId: row.id,
-        affectedPeople: alerted,
-      });
+      return toLosslessJson({ ok: true, materialId: row.id, affectedPeople: alerted });
     },
   });
 
-  const baseTools = [
-    vaultListTool,
-    vaultSearchTool,
-    vaultQueryFactsTool,
-    vaultCiteEvidenceTool,
-    vaultReadTool,
-  ];
-  if (readonlyOnly) {
-    return baseTools;
-  }
   return [...baseTools, vaultPatchNoteTool, vaultRecordMaterialNoteTool];
 }
 
 export async function runVaultChatTurn(params: {
   project: ProjectRow;
+  operatorHeader?: string | null;
+  conversationId?: string | null;
   message: string;
   mode?: "auto" | "chat" | "ingest";
   readonlyOnly?: boolean;
@@ -701,600 +611,175 @@ export async function runVaultChatTurn(params: {
     uploads.length > 0 ||
     (requestedMode === "auto" && looksLikeRawMaterialPaste(trimmedMsg));
 
-  const traceEvents: AgentTraceEvent[] = [];
-  const updatedNotes: ChatNoteChange[] = [];
-  const affectedPeopleMap = new Map<string, ChatPersonAlertChange>();
-
-  const emitTrace = async (ev: AgentTraceEvent) => {
-    traceEvents.push(ev);
-    await onEvent({ type: "trace", event: ev });
-  };
-
-  // --- Mode 1: Ingest Mode (File uploads or pasted raw session material) ---
   if (shouldIngest) {
-    const parsedItems: ParsedFileResult[] = [];
-    const createdMaterials: MaterialRow[] = [];
-    const attachments: ChatAttachmentItem[] = [];
-    const existingCount = db
-      .select()
-      .from(sourceMaterials)
-      .where(eq(sourceMaterials.projectId, project.id))
-      .all().length;
-
-    let nextOrder = existingCount + 1;
-
-    await emitTrace({
-      type: "stage",
-      stage: "parse_upload",
-      title: "解析导入材料并自动识别元数据",
-      status: "running",
-      detail: `待处理 ${uploads.length > 0 ? `${uploads.length} 个文件` : "粘贴文本"}`,
-      timestamp: Date.now(),
-    });
-
-    for (const file of uploads) {
-      const parsed = await parseUploadedFileBuffer({
-        fileName: file.fileName,
-        buffer: file.buffer,
-      });
-      parsedItems.push(parsed);
-      const now = Date.now();
-      const row: MaterialRow = {
-        id: `mat-file-${crypto.randomUUID().slice(0, 8)}`,
-        projectId: project.id,
-        type: parsed.inferredType,
-        title: parsed.inferredTitle,
-        sourceAuthor: parsed.inferredAuthor,
-        recordedAt: parsed.inferredRecordedAt,
-        content: parsed.content,
-        isUserAdded: true,
-        sortOrder: nextOrder++,
-        updatedAt: now,
-      };
-      db.insert(sourceMaterials).values(row).run();
-      createdMaterials.push(row);
-      attachments.push({
-        materialId: row.id,
-        fileName: parsed.fileName,
-        fileType: parsed.inferredType,
-        charCount: parsed.charCount,
-      });
-    }
-
-    if (uploads.length === 0 && trimmedMsg.length > 0) {
-      const parsed = parseRawTextImport({ rawText: trimmedMsg });
-      parsedItems.push(parsed);
-      const now = Date.now();
-      const row: MaterialRow = {
-        id: `mat-paste-${crypto.randomUUID().slice(0, 8)}`,
-        projectId: project.id,
-        type: parsed.inferredType,
-        title: parsed.inferredTitle,
-        sourceAuthor: parsed.inferredAuthor,
-        recordedAt: parsed.inferredRecordedAt,
-        content: parsed.content,
-        isUserAdded: true,
-        sortOrder: nextOrder++,
-        updatedAt: now,
-      };
-      db.insert(sourceMaterials).values(row).run();
-      createdMaterials.push(row);
-      attachments.push({
-        materialId: row.id,
-        fileName: parsed.fileName,
-        fileType: parsed.inferredType,
-        charCount: parsed.charCount,
-      });
-    }
-
-    await emitTrace({
-      type: "stage",
-      stage: "parse_upload",
-      title: "材料解析与入库完成",
-      status: "done",
-      detail: createdMaterials
-        .map((m) => `「${m.title}」(${m.type} · ${m.content.length}字)`)
-        .join("、"),
-      timestamp: Date.now(),
-    });
-
-    const userMsg: ChatMessage = {
-      id: `msg-u-${crypto.randomUUID().slice(0, 8)}`,
+    const submitted = submitArchiveJob({
       projectId: project.id,
-      role: "user",
-      mode: "ingest",
-      content:
-        trimmedMsg ||
-        `导入 ${createdMaterials.length} 份材料：${createdMaterials.map((m) => m.title).join("、")}`,
-      attachments,
-      traceEvents: [],
-      updatedNotes: [],
-      affectedPeople: [],
-      runId: null,
-      createdAt: Date.now(),
-    };
-    db.insert(chatMessages).values(userMsg).run();
-
-    // Always mark detected people unread right away so blue dots light up even if LLM is skipped/offline
-    const immediateAlerted = flagPeopleUnreadFromMaterials(project.id, createdMaterials);
-    for (const ap of immediateAlerted) {
-      affectedPeopleMap.set(ap.personId, ap);
-    }
-
-    const llmSettings = resolveLlmSettings(params.llmOverride);
-    let runId: string | null = null;
-    let assistantText = "";
-
-    if (llmSettings.apiKey) {
-      const allMaterials = db
-        .select()
-        .from(sourceMaterials)
-        .where(eq(sourceMaterials.projectId, project.id))
-        .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
-        .all();
-      const previousVault = getLatestCompletedVault(project.id);
-      const triggerReason = `导入新材料（${createdMaterials.map((m) => m.title).join("、")}）触发自动整理`;
-
-      const result = await runKnowledgeVaultAgent({
-        project,
-        materials: allMaterials,
-        triggerReason,
-        llmOverride: params.llmOverride,
-        signal: params.signal,
-        onTrace: (ev) => {
-          void emitTrace(ev);
-        },
-      });
-
-      const { diffSummary, changeMap } = computeVaultDiff(previousVault, result.vault);
-      runId = `run-${crypto.randomUUID().slice(0, 10)}`;
-      const now = Date.now();
-      db.insert(agentRuns)
-        .values({
-          id: runId,
-          projectId: project.id,
-          status: "completed",
-          triggerReason,
-          modelName: result.modelName,
-          traceEvents: result.traceEvents,
-          diffSummary,
-          vaultSnapshot: result.vault,
-          policyViolationsIntercepted: result.policyViolationsIntercepted,
-          durationMs: result.durationMs,
-          createdAt: now,
-        })
-        .run();
-
-      persistVaultCards({
-        projectId: project.id,
-        runId,
-        vault: result.vault,
-        changeMap,
-      });
-
-      const syncRes = syncObsidianVaultFromRun({
-        project,
-        materials: allMaterials,
-        vault: result.vault,
-        previousVault,
-        newlyIngestedMaterials: createdMaterials,
-        source: "agent_ingest",
-        resetVault: false,
-      });
-      updatedNotes.push(...syncRes.updatedNotes);
-      for (const ap of syncRes.affectedPeople) {
-        affectedPeopleMap.set(ap.personId, ap);
-      }
-
-      const diffLines = diffSummary
-        .filter((d) => d.changeType !== "unchanged")
-        .map((d) => `- **${d.cardTitle}**（\`${d.changeType}\`）：${d.summary}`);
-      const peopleLines = [...affectedPeopleMap.values()].map(
-        (p) => `- 🔵 [[${p.name}]]：${p.summary}`,
-      );
-      assistantText = [
-        `已完成新材料入库并自动重跑 DeepSeek Harness 整理（耗时 ${(result.durationMs / 1000).toFixed(1)}s）：`,
-        "",
-        `**新增证据源**：${createdMaterials.map((m) => `\`${m.title}\``).join("、")}`,
-        "",
-        diffLines.length > 0
-          ? `**知识库变更摘要**\n${diffLines.join("\n")}`
-          : "**知识库变更摘要**：结构与原快照一致",
-        "",
-        peopleLines.length > 0 ? `**已点亮新信息提醒的人物**\n${peopleLines.join("\n")}` : "",
-        "",
-        result.assistantSummary,
-      ]
-        .filter(Boolean)
-        .join("\n");
-    } else {
-      const hintLines = parsedItems.map(
-        (p) =>
-          `- **${p.inferredTitle}**（类型：\`${p.inferredType}\`，字数：${p.charCount}，识别人物：${p.detectedPeople.join("、") || "暂无"}${p.crossProjectHints.length > 0 ? `，⚠️ 疑似跨项目：${p.crossProjectHints.join("、")}` : ""}）`,
-      );
-      const peopleLines = [...affectedPeopleMap.values()].map(
-        (p) => `- 🔵 [[${p.name}]]：${p.summary}`,
-      );
-      assistantText = [
-        "已完成文件解析并写入原始证据池，已为相关人物点亮新信息小蓝点：",
-        "",
-        hintLines.join("\n"),
-        peopleLines.length > 0 ? `\n**已标记未读提醒的人物**\n${peopleLines.join("\n")}` : "",
-        "",
-        "> 提示：当前未检测到 `LLM_API_KEY`，暂未触发后台 DeepSeek Harness 全量重整理。配置模型 Key 后可在对话中让我继续全量重算或定向修订 Vault 笔记。",
-      ]
-        .filter(Boolean)
-        .join("\n");
-    }
-
-    const affectedPeople = [...affectedPeopleMap.values()];
-    if (updatedNotes.length > 0 || affectedPeople.length > 0) {
-      await onEvent({
-        type: "vault_updated",
-        updatedNotes,
-        affectedPeople,
-        timestamp: Date.now(),
-      });
-    }
-    await onEvent({
-      type: "text_delta",
-      delta: assistantText,
-      timestamp: Date.now(),
+      message: trimmedMsg,
+      uploads,
+      llmOverride: params.llmOverride,
     });
-
-    const assistantMsg: ChatMessage = {
+    const now = Date.now();
+    await onEvent({
+      type: "archive_job",
+      taskId: submitted.taskId,
+      seq: 1,
+      status: submitted.job.status,
+      eventType: "queued",
+      materialId: submitted.materialId,
+      message: submitted.job.stageDetail,
+      deduplicated: submitted.deduplicated,
+      timestamp: now,
+    });
+    const userMessage: ChatMessage =
+      submitted.userMessage ??
+      ({
+        id: submitted.job.userMessageId,
+        projectId: project.id,
+        role: "user",
+        mode: "ingest",
+        content: trimmedMsg,
+        attachments: [],
+        traceEvents: [],
+        updatedNotes: [],
+        affectedPeople: [],
+        citations: [],
+        runId: submitted.taskId,
+        createdAt: now,
+      } satisfies ChatMessage);
+    const assistantMessage: ChatMessage = {
       id: `msg-a-${crypto.randomUUID().slice(0, 8)}`,
       projectId: project.id,
       role: "assistant",
       mode: "ingest",
-      content: assistantText,
-      attachments: [],
-      traceEvents,
-      updatedNotes,
-      affectedPeople,
-      runId,
-      createdAt: Date.now(),
-    };
-    db.insert(chatMessages).values(assistantMsg).run();
-
-    await onEvent({
-      type: "done",
-      userMessage: userMsg,
-      assistantMessage: assistantMsg,
-      timestamp: Date.now(),
-    });
-
-    return { userMessage: userMsg, assistantMessage: assistantMsg };
-  }
-
-  // --- Mode 2: Interactive Vault Chat & Note-Patch Mode ---
-  const verifiedCitations: ChatCitationItem[] = [];
-  const pushVerifiedCitation = (citation: ChatCitationItem) => {
-    const dup = verifiedCitations.some(
-      (c) =>
-        c.materialId === citation.materialId &&
-        c.quote === citation.quote &&
-        (c.startOffset ?? -1) === (citation.startOffset ?? -1),
-    );
-    if (!dup) verifiedCitations.push(citation);
-  };
-
-  if (testChatResponderOverride) {
-    const userMsg: ChatMessage = {
-      id: `msg-u-${crypto.randomUUID().slice(0, 8)}`,
-      projectId: project.id,
-      role: "user",
-      mode: "chat",
-      content: trimmedMsg,
+      content: `材料已提交后台归档任务（${submitted.taskId}），将按项核实并增量发布。`,
       attachments: [],
       traceEvents: [],
       updatedNotes: [],
       affectedPeople: [],
       citations: [],
-      runId: null,
-      createdAt: Date.now(),
+      runId: submitted.taskId,
+      createdAt: now,
     };
     db.insert(chatMessages)
       .values({
-        id: userMsg.id,
-        projectId: userMsg.projectId,
-        role: userMsg.role,
-        mode: userMsg.mode,
-        content: userMsg.content,
-        attachments: userMsg.attachments,
-        traceEvents: userMsg.traceEvents,
-        updatedNotes: userMsg.updatedNotes,
-        affectedPeople: userMsg.affectedPeople,
+        id: assistantMessage.id,
+        projectId: assistantMessage.projectId,
+        role: assistantMessage.role,
+        mode: assistantMessage.mode,
+        content: assistantMessage.content,
+        attachments: [],
+        traceEvents: [],
+        updatedNotes: [],
+        affectedPeople: [],
         citationsJson: [],
-        runId: null,
-        createdAt: userMsg.createdAt,
+        runId: submitted.taskId,
+        createdAt: now,
       })
       .run();
-
-    const projectMaterials = db
-      .select()
-      .from(sourceMaterials)
-      .where(eq(sourceMaterials.projectId, project.id))
-      .all();
-    const materialMap = new Map(projectMaterials.map((m) => [m.id, m]));
-    const projectFacts = db
-      .select()
-      .from(structuredFacts)
-      .where(eq(structuredFacts.projectId, project.id))
-      .all();
-
-    const reply = await testChatResponderOverride({
-      project,
-      message: trimmedMsg,
-      materials: projectMaterials,
-      facts: projectFacts,
-      verifyCitation: (q) => resolveStrictEvidenceQuote(q, materialMap, project.id),
-    });
-
-    for (const ev of reply.traceEvents ?? []) {
-      await emitTrace(ev);
-    }
-    for (const c of reply.citations ?? []) {
-      const checked = resolveStrictEvidenceQuote(c, materialMap, project.id);
-      if (checked.ok) {
-        pushVerifiedCitation(anchorToCitation(checked.anchor, c.factId));
-      }
-    }
-
-    await onEvent({
-      type: "text_delta",
-      delta: reply.content,
-      timestamp: Date.now(),
-    });
-
-    const assistantMsg: ChatMessage = {
-      id: `msg-a-${crypto.randomUUID().slice(0, 8)}`,
-      projectId: project.id,
-      role: "assistant",
-      mode: "chat",
-      content: reply.content,
-      attachments: [],
-      traceEvents,
-      updatedNotes: [],
-      affectedPeople: [],
-      citations: verifiedCitations,
-      runId: null,
-      createdAt: Date.now(),
-    };
-    db.insert(chatMessages)
-      .values({
-        id: assistantMsg.id,
-        projectId: assistantMsg.projectId,
-        role: assistantMsg.role,
-        mode: assistantMsg.mode,
-        content: assistantMsg.content,
-        attachments: assistantMsg.attachments,
-        traceEvents: assistantMsg.traceEvents,
-        updatedNotes: assistantMsg.updatedNotes,
-        affectedPeople: assistantMsg.affectedPeople,
-        citationsJson: verifiedCitations,
-        runId: null,
-        createdAt: assistantMsg.createdAt,
-      })
-      .run();
-
     await onEvent({
       type: "done",
-      userMessage: userMsg,
-      assistantMessage: assistantMsg,
-      timestamp: Date.now(),
+      userMessage,
+      assistantMessage,
+      timestamp: now,
     });
-    return { userMessage: userMsg, assistantMessage: assistantMsg };
+    return { userMessage, assistantMessage };
   }
 
-  const llmSettings = resolveLlmSettings(params.llmOverride);
-  if (!llmSettings.apiKey) {
-    throw new Error(
-      "未检测到模型 API Key。请在项目根目录 .env 中配置 LLM_API_KEY、LLM_BASE_URL 和 LLM_MODEL，或在页面设置中填入 API Key。",
-    );
+  const opRes = resolveOperatorContext(params.operatorHeader ?? "local-operator");
+  if (!opRes.ok) {
+    throw new Error(opRes.error);
   }
+  const conv = params.conversationId
+    ? { id: params.conversationId }
+    : getOrCreateProjectDefaultConversation({
+        operator: opRes.context,
+        project,
+      });
 
-  const userMsg: ChatMessage = {
-    id: `msg-u-${crypto.randomUUID().slice(0, 8)}`,
-    projectId: project.id,
-    role: "user",
-    mode: "chat",
-    content: trimmedMsg,
-    attachments: [],
-    traceEvents: [],
-    updatedNotes: [],
-    affectedPeople: [],
-    citations: [],
-    runId: null,
-    createdAt: Date.now(),
-  };
-  db.insert(chatMessages)
-    .values({
-      id: userMsg.id,
-      projectId: userMsg.projectId,
-      role: userMsg.role,
-      mode: userMsg.mode,
-      content: userMsg.content,
-      attachments: userMsg.attachments,
-      traceEvents: userMsg.traceEvents,
-      updatedNotes: userMsg.updatedNotes,
-      affectedPeople: userMsg.affectedPeople,
-      citationsJson: [],
-      runId: null,
-      createdAt: userMsg.createdAt,
-    })
-    .run();
-
-  const recentHistory = db
-    .select()
-    .from(chatMessages)
-    .where(eq(chatMessages.projectId, project.id))
-    .orderBy(desc(chatMessages.createdAt))
-    .limit(9)
-    .all()
-    .reverse()
-    .filter((m) => m.id !== userMsg.id)
-    .slice(-8);
-
-  const noteList = db
-    .select()
-    .from(vaultNotes)
-    .orderBy(asc(vaultNotes.path))
-    .all()
-    .map((n) => `- ${n.path} (v${n.version})`)
-    .join("\n");
-
-  const personaWithIndex = `${CHAT_SYSTEM_PERSONA}
-
-【当前项目】${project.name}（${project.code} / id=${project.id}）
-【现有 Vault 文件目录】
-${noteList}`;
-
-  await emitTrace({
-    type: "stage",
-    stage: "chat_boot",
-    title: "启动 Vault 对话与改稿 Harness（无 Shell 隔离态）",
-    status: "running",
-    detail: `模型：${llmSettings.model}`,
-    timestamp: Date.now(),
-  });
-
-  const ctx = await bootHarnessContext(llmSettings, personaWithIndex);
-  const tools = createVaultChatTools({
-    project,
-    readonlyOnly: params.readonlyOnly,
-    onTrace: (ev) => {
-      void emitTrace(ev);
-    },
-    onNoteChange: (ch) => {
-      updatedNotes.push(ch);
-    },
-    onPeopleChange: (people) => {
-      for (const p of people) {
-        affectedPeopleMap.set(p.personId, p);
-      }
-    },
-    onCitation: pushVerifiedCitation,
-  });
-  for (const tool of tools) {
-    ctx.tools.register(tool);
-  }
-
-  let assistantText = "";
-  let agentError: unknown = null;
-
-  try {
-    const sessionId = SessionId(`chat_${project.id}_${crypto.randomUUID().slice(0, 8)}`);
-    const handle = await ctx.agents.create({
-      sessionId,
-      agentOptions: {
-        provider: "openai-compat",
-        model: llmSettings.model,
-        maxTokens: 3000,
-      },
-      signal: params.signal,
-    });
-    const { agent } = handle;
-
-    if (params.signal) {
-      params.signal.addEventListener(
-        "abort",
-        () => {
-          agent.cancel({ kind: "user" });
-        },
-        { once: true },
-      );
-    }
-
-    ctx.on("agent/error", (payload) => {
-      if (payload.agent.id === agent.id) {
-        agentError = payload.error;
-      }
-    });
-
-    ctx.on("agent/assistant-stream", (payload) => {
-      if (payload.agent.id !== agent.id) return;
-      if (payload.frame.type === "chunk" && payload.frame.chunk.type === "text-delta") {
-        const delta = payload.frame.chunk.text;
-        assistantText += delta;
-        void onEvent({
-          type: "text_delta",
-          delta,
-          timestamp: Date.now(),
+  const activeOverride = testChatResponderOverride;
+  const legacyResponderAdapter = activeOverride
+    ? async (): Promise<DraftHarnessAnswerInput> => {
+        const projectMaterials = db
+          .select()
+          .from(sourceMaterials)
+          .where(eq(sourceMaterials.projectId, project.id))
+          .all();
+        const materialMap = new Map(projectMaterials.map((m) => [m.id, m]));
+        const projectFacts = db
+          .select()
+          .from(structuredFacts)
+          .where(eq(structuredFacts.projectId, project.id))
+          .all();
+        const reply = await activeOverride({
+          project,
+          message: trimmedMsg,
+          materials: projectMaterials,
+          facts: projectFacts,
+          verifyCitation: (q) => resolveStrictEvidenceQuote(q, materialMap, project.id),
         });
+        const draftEvidences = (reply.citations ?? []).map((c, idx) => ({
+          id: `legacy_ev_${idx + 1}`,
+          materialId: c.materialId,
+          quote: c.quote,
+          speaker: c.speaker ?? null,
+          occurredAt: c.timestamp ?? null,
+          startOffset: c.startOffset,
+          endOffset: c.endOffset,
+          occurrenceIndex: c.occurrenceIndex,
+          paragraphIndex: c.paragraphIndex,
+          sheetName: c.sheetName,
+          cellRef: c.cellRef,
+        }));
+        return {
+          evidences: draftEvidences,
+          claims: [
+            {
+              id: "legacy_claim_1",
+              kind: draftEvidences.length > 0 ? "fact" : "suggestion",
+              projectId: project.id,
+              evidenceIds: draftEvidences.map((e) => e.id),
+              text: reply.content,
+            },
+          ],
+          parts: [
+            {
+              type: "markdown",
+              text: reply.content,
+              claimIds: ["legacy_claim_1"],
+              ...(draftEvidences.length === 0 ? { isSuggestion: true } : {}),
+            },
+          ],
+          includePendingConfirmations: false,
+        };
       }
-    });
+    : undefined;
 
-    const historyPrompt =
-      recentHistory.length > 0
-        ? `【最近对话上下文】\n${recentHistory.map((m) => `${m.role === "user" ? "林可" : "助手"}：${m.content.slice(0, 400)}`).join("\n")}\n\n`
-        : "";
-
-    agent.followup(
-      createUserMessage({
-        content: [{ type: "text", text: `${historyPrompt}【林可当前消息】\n${trimmedMsg}` }],
-        source: { kind: "user" },
-      }),
-    );
-
-    await agent.whenIdle();
-    await handle.dispose();
-  } finally {
-    await ctx.fiber.dispose();
-  }
-
-  if (agentError) {
-    throw agentError instanceof Error ? agentError : new Error(String(agentError));
-  }
-
-  const affectedPeople = [...affectedPeopleMap.values()];
-  if (updatedNotes.length > 0 || affectedPeople.length > 0) {
-    await onEvent({
-      type: "vault_updated",
-      updatedNotes,
-      affectedPeople,
-      timestamp: Date.now(),
-    });
-  }
-
-  const finalContent = assistantText.trim() || "已处理完成。";
-  const assistantMsg: ChatMessage = {
-    id: `msg-a-${crypto.randomUUID().slice(0, 8)}`,
-    projectId: project.id,
-    role: "assistant",
-    mode: "chat",
-    content: finalContent,
-    attachments: [],
-    traceEvents,
-    updatedNotes,
-    affectedPeople,
-    citations: verifiedCitations,
-    runId: null,
-    createdAt: Date.now(),
-  };
-  db.insert(chatMessages)
-    .values({
-      id: assistantMsg.id,
-      projectId: assistantMsg.projectId,
-      role: assistantMsg.role,
-      mode: assistantMsg.mode,
-      content: assistantMsg.content,
-      attachments: assistantMsg.attachments,
-      traceEvents: assistantMsg.traceEvents,
-      updatedNotes: assistantMsg.updatedNotes,
-      affectedPeople: assistantMsg.affectedPeople,
-      citationsJson: verifiedCitations,
-      runId: null,
-      createdAt: assistantMsg.createdAt,
-    })
-    .run();
-
-  await onEvent({
-    type: "done",
-    userMessage: userMsg,
-    assistantMessage: assistantMsg,
-    timestamp: Date.now(),
+  const turnRes = await runScopedConversationTurn({
+    operator: opRes.context,
+    conversationId: conv.id,
+    input: {
+      message: trimmedMsg,
+      mode: "ask",
+      audience: "internal",
+      page: { projectId: project.id },
+      scope: {
+        kind: "project",
+        ids: [project.id],
+        projectId: project.id,
+      },
+      llmOverride: params.llmOverride,
+    },
+    legacyCompatMode: true,
+    legacyResponderAdapter,
+    signal: params.signal,
+    onEvent,
   });
 
-  return { userMessage: userMsg, assistantMessage: assistantMsg };
+  if (!turnRes.ok) {
+    throw new Error(turnRes.error);
+  }
+  return {
+    userMessage: turnRes.userMessage,
+    assistantMessage: turnRes.assistantMessage,
+  };
 }

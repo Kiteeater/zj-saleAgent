@@ -7,16 +7,25 @@ import type {
   ArchiveJobEventType,
   ArchiveJobResultSummary,
   ArchiveJobStatus,
+  ArchivePlanItemStatus,
+  ArchivePlanWaitReason,
   ArchiveToolSummaryItem,
   CardDiffItem,
   ChatAttachmentItem,
   ChatCitationItem,
   ChatNoteChange,
   ChatPersonAlertChange,
+  ConversationAudience,
+  ConversationPageContext,
+  ConversationScope,
+  ConversationTurnMode,
   DeterministicFactCategory,
+  EvidenceQuote,
   FactSourceRecord,
+  HarnessAnswerV1,
   KnowledgeCardType,
   KnowledgeVault,
+  MaterialSegmentSpeakerStatus,
   PendingConfirmation,
   PersonProjectLink,
   PersonRoleType,
@@ -149,6 +158,10 @@ export const chatMessages = sqliteTable("chat_messages", {
   projectId: text("project_id")
     .notNull()
     .references(() => projects.id, { onDelete: "cascade" }),
+  conversationId: text("conversation_id"),
+  turnId: text("turn_id"),
+  scopeJson: text("scope_json", { mode: "json" }).$type<ConversationScope | null>(),
+  answerJson: text("answer_json", { mode: "json" }).$type<HarnessAnswerV1 | null>(),
   role: text("role").$type<"user" | "assistant">().notNull(),
   mode: text("mode").$type<"chat" | "ingest">().notNull(),
   content: text("content").notNull(),
@@ -546,6 +559,175 @@ export const personProjectMemberships = sqliteTable(
   ],
 );
 
+export const conversations = sqliteTable(
+  "conversations",
+  {
+    id: text("id").primaryKey(),
+    operatorId: text("operator_id").notNull().default("local-operator"),
+    title: text("title").notNull(),
+    defaultProjectId: text("default_project_id").references(() => projects.id, {
+      onDelete: "set null",
+    }),
+    lastScopeJson: text("last_scope_json", { mode: "json" }).$type<ConversationScope | null>(),
+    audience: text("audience").$type<ConversationAudience>().notNull().default("internal"),
+    summaryText: text("summary_text"),
+    summaryScopeKey: text("summary_scope_key"),
+    isLegacyReadonly: integer("is_legacy_readonly", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [index("conversations_operator_updated_idx").on(table.operatorId, table.updatedAt)],
+);
+
+export const conversationTurns = sqliteTable(
+  "conversation_turns",
+  {
+    id: text("id").primaryKey(),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    runId: text("run_id").notNull(),
+    operatorId: text("operator_id").notNull().default("local-operator"),
+    idempotencyKey: text("idempotency_key"),
+    mode: text("mode").$type<ConversationTurnMode>().notNull(),
+    audience: text("audience").$type<ConversationAudience>().notNull().default("internal"),
+    pageJson: text("page_json", { mode: "json" }).$type<ConversationPageContext>().notNull(),
+    scopeJson: text("scope_json", { mode: "json" }).$type<ConversationScope>().notNull(),
+    scopeRef: text("scope_ref").notNull(),
+    revisionVectorJson: text("revision_vector_json", { mode: "json" })
+      .$type<Record<string, string | null>>()
+      .notNull(),
+    userMessageId: text("user_message_id").notNull(),
+    assistantMessageId: text("assistant_message_id"),
+    status: text("status").$type<"running" | "completed" | "cancelled" | "failed">().notNull(),
+    answerJson: text("answer_json", { mode: "json" }).$type<HarnessAnswerV1 | null>(),
+    errorMessage: text("error_message"),
+    createdAt: integer("created_at").notNull(),
+    completedAt: integer("completed_at"),
+  },
+  (table) => [
+    index("conversation_turns_conv_created_idx").on(table.conversationId, table.createdAt),
+    uniqueIndex("conversation_turns_conv_idem_idx").on(table.conversationId, table.idempotencyKey),
+  ],
+);
+
+export const materialSegments = sqliteTable(
+  "material_segments",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    materialId: text("material_id")
+      .notNull()
+      .references(() => sourceMaterials.id, { onDelete: "cascade" }),
+    contentHash: text("content_hash").notNull(),
+    parseVersion: integer("parse_version").notNull().default(1),
+    ordinal: integer("ordinal").notNull(),
+    rawSpeakerLabel: text("raw_speaker_label"),
+    speakerStatus: text("speaker_status")
+      .$type<MaterialSegmentSpeakerStatus>()
+      .notNull()
+      .default("narration"),
+    resolvedPersonId: text("resolved_person_id"),
+    occurredAtText: text("occurred_at_text"),
+    occurredAtMs: integer("occurred_at_ms"),
+    timezoneText: text("timezone_text"),
+    lineStart: integer("line_start").notNull(),
+    lineEnd: integer("line_end").notNull(),
+    startOffset: integer("start_offset").notNull(),
+    endOffset: integer("end_offset").notNull(),
+    rawStartOffset: integer("raw_start_offset"),
+    rawEndOffset: integer("raw_end_offset"),
+    paragraphIndex: integer("paragraph_index"),
+    sheetName: text("sheet_name"),
+    cellRef: text("cell_ref"),
+    text: text("text").notNull(),
+    normalizedTerms: text("normalized_terms").notNull().default(""),
+    sourceRevisionId: text("source_revision_id"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("material_segments_mat_ver_ord_idx").on(
+      table.materialId,
+      table.parseVersion,
+      table.ordinal,
+    ),
+    index("material_segments_proj_mat_idx").on(table.projectId, table.materialId, table.ordinal),
+  ],
+);
+
+export const vaultNoteBlocks = sqliteTable(
+  "vault_note_blocks",
+  {
+    id: text("id").primaryKey(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    notePath: text("note_path").notNull(),
+    blockId: text("block_id").notNull(),
+    heading: text("heading").notNull(),
+    content: text("content").notNull(),
+    blockHash: text("block_hash").notNull(),
+    isManualLocked: integer("is_manual_locked", { mode: "boolean" }).notNull().default(false),
+    lockedBy: text("locked_by"),
+    lockedReason: text("locked_reason"),
+    revisionId: text("revision_id"),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("vault_note_blocks_path_block_idx").on(table.notePath, table.blockId),
+    index("vault_note_blocks_proj_idx").on(table.projectId, table.notePath),
+  ],
+);
+
+export const archivePlanItems = sqliteTable(
+  "archive_plan_items",
+  {
+    id: text("id").primaryKey(),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => archiveJobs.id, { onDelete: "cascade" }),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    groupId: text("group_id").notNull(),
+    itemKind: text("item_kind")
+      .$type<"fact" | "person" | "note_block" | "cross_project_noise">()
+      .notNull(),
+    status: text("status").$type<ArchivePlanItemStatus>().notNull(),
+    waitReason: text("wait_reason").$type<ArchivePlanWaitReason | null>(),
+    dependsOnItemIdsJson: text("depends_on_item_ids_json", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    targetNotePathsJson: text("target_note_paths_json", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    targetBlockIdsJson: text("target_block_ids_json", { mode: "json" })
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    baseRevisionId: text("base_revision_id"),
+    publishedRevisionId: text("published_revision_id"),
+    blockHash: text("block_hash"),
+    proposalHash: text("proposal_hash").notNull(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    beforeValue: text("before_value"),
+    afterValue: text("after_value"),
+    payloadJson: text("payload_json", { mode: "json" }).$type<Record<string, unknown>>().notNull(),
+    evidenceJson: text("evidence_json", { mode: "json" }).$type<EvidenceQuote[]>().notNull(),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [
+    index("archive_plan_items_task_idx").on(table.taskId, table.status),
+    index("archive_plan_items_proj_status_idx").on(table.projectId, table.status),
+  ],
+);
+
 export const selectProjectSchema = createSelectSchema(projects);
 export const insertProjectSchema = createInsertSchema(projects);
 
@@ -583,3 +765,8 @@ export type VaultMigrationConflictRow = typeof vaultMigrationConflicts.$inferSel
 export type PersonReadCursorRow = typeof personReadCursors.$inferSelect;
 export type SystemRuntimeFlagRow = typeof systemRuntimeFlags.$inferSelect;
 export type MigrationReplayLogRow = typeof migrationReplayLogs.$inferSelect;
+export type ConversationRow = typeof conversations.$inferSelect;
+export type ConversationTurnRow = typeof conversationTurns.$inferSelect;
+export type MaterialSegmentRow = typeof materialSegments.$inferSelect;
+export type VaultNoteBlockRow = typeof vaultNoteBlocks.$inferSelect;
+export type ArchivePlanItemRow = typeof archivePlanItems.$inferSelect;

@@ -5,6 +5,12 @@ import {
   type AgentTraceEvent,
   type ChatStreamEvent,
   ConfirmArchiveJobInputSchema,
+  type ConversationAudience,
+  type ConversationPageContext,
+  type ConversationScope,
+  type ConversationTurnMode,
+  CreateConversationInputSchema,
+  CreateConversationTurnInputSchema,
   type ParsedFileResult,
   PersonRoleTypeSchema,
   ProjectCreateInputSchema,
@@ -17,7 +23,19 @@ import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { verifyDraftsAgainstPolicy } from "./agent/cangting-skill.js";
+import {
+  createConversation,
+  getConversationMessages,
+  listConversations,
+  mapStoredChatMessageRow,
+  runScopedConversationTurn,
+} from "./agent/conversation-service.js";
 import { computeVaultDiff } from "./agent/diff-engine.js";
+import {
+  getHarnessFeatureFlag,
+  resolveOperatorContext,
+  resolveSingleProjectTurnScope,
+} from "./agent/harness-flags.js";
 import {
   askVaultAdvisor,
   resolveLlmSettings,
@@ -29,6 +47,7 @@ import {
   type MaterialRow,
   agentRuns,
   chatMessages,
+  conversations,
   knowledgeCards,
   projects,
   rawMaterials,
@@ -47,8 +66,10 @@ import {
   submitArchiveJob,
   subscribeArchiveJobEvents,
 } from "./vault/archive-jobs.js";
+import { syncMaterialSegmentsForProject } from "./vault/derived-index.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
+import { lockVaultNoteBlock } from "./vault/note-blocks.js";
 import {
   VaultIntegrityError,
   getProjectCurrentRevisionId,
@@ -122,6 +143,9 @@ const patchVaultNoteBodySchema = z.object({
   oldText: z.string().optional(),
   newText: z.string().optional(),
   heading: z.string().optional(),
+  blockId: z.string().min(1).max(120).optional(),
+  lockBlock: z.boolean().optional(),
+  operator: z.string().min(1).max(80).optional(),
   structuredPatch: z.record(z.unknown()).optional(),
   reason: z.string().min(1).max(300).default("用户手动编辑 Vault 笔记"),
 });
@@ -410,6 +434,9 @@ const apiRoutes = new Hono()
     };
 
     db.insert(sourceMaterials).values(created).run();
+    try {
+      syncMaterialSegmentsForProject(projectId, getProjectCurrentRevisionId(projectId));
+    } catch {}
     return c.json({ material: created }, 201);
   })
   .put(
@@ -765,12 +792,40 @@ const apiRoutes = new Hono()
     }
   })
   .patch("/vault/note", zValidator("json", patchVaultNoteBodySchema), (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
     const body = c.req.valid("json");
+    if (!opRes.context.allowedProjectIds.has(body.projectId)) {
+      return c.json({ error: "无权编辑该项目笔记" }, 403);
+    }
     const note = getVaultTree(body.projectId).find((n) => n.path === body.path);
     if (!note) return c.json({ error: "该项目中未找到笔记" }, 404);
     if (note.frozen) return c.json({ error: "该版本已冻结" }, 503);
     if (body.expectedVersion !== undefined && body.expectedVersion !== note.version)
       return c.json({ error: "笔记版本已更新，请重新载入后再保存" }, 409);
+
+    if (body.lockBlock && body.blockId) {
+      const heading = body.heading?.trim() || body.blockId;
+      const content = body.newText ?? "";
+      const locked = lockVaultNoteBlock({
+        projectId: body.projectId,
+        notePath: body.path,
+        blockId: body.blockId,
+        heading,
+        content,
+        operator: body.operator ?? opRes.context.operatorId,
+        reason: body.reason,
+      });
+      return c.json({
+        ok: true,
+        note: getVaultNote(body.path),
+        lockedBlock: locked.block,
+        noteHash: locked.noteHash,
+      });
+    }
+
     const result = applyVaultPatch({
       projectId: body.projectId,
       notePath: body.path,
@@ -1123,6 +1178,9 @@ const apiRoutes = new Hono()
       }
 
       const affectedPeople = flagPeopleUnreadFromMaterials(projectId, created);
+      try {
+        syncMaterialSegmentsForProject(projectId, getProjectCurrentRevisionId(projectId));
+      } catch {}
 
       return c.json({ materials: created, parsed, affectedPeople }, 201);
     } catch (err) {
@@ -1390,25 +1448,346 @@ const apiRoutes = new Hono()
       });
     });
   })
+  .post("/conversations", async (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
+    let raw: unknown = {};
+    try {
+      raw = await c.req.json();
+    } catch {}
+    const parsed = CreateConversationInputSchema.safeParse(raw ?? {});
+    if (!parsed.success) {
+      return c.json({ error: parsed.error.issues[0]?.message ?? "参数不合法" }, 400);
+    }
+    const res = createConversation({
+      operator: opRes.context,
+      input: parsed.data,
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error }, res.status);
+    }
+    return c.json({ conversation: res.conversation }, 201);
+  })
+  .get("/conversations", (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
+    const projectId = c.req.query("projectId") || undefined;
+    const res = listConversations({
+      operator: opRes.context,
+      projectId,
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error }, res.status);
+    }
+    return c.json({ conversations: res.conversations });
+  })
+  .get("/conversations/:conversationId/messages", (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
+    const conversationId = c.req.param("conversationId");
+    const res = getConversationMessages({
+      operator: opRes.context,
+      conversationId,
+    });
+    if (!res.ok) {
+      return c.json({ error: res.error }, res.status);
+    }
+    return c.json({
+      conversation: res.conversation,
+      messages: res.messages,
+    });
+  })
+  .post("/conversations/:conversationId/turns", async (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
+    if (!getHarnessFeatureFlag("ah01_conversations")) {
+      return c.json({ error: "多会话新写入口已关闭，当前仅保留存量会话历史只读访问" }, 503);
+    }
+
+    const conversationId = c.req.param("conversationId");
+    const conv = db.select().from(conversations).where(eq(conversations.id, conversationId)).get();
+    if (!conv || conv.operatorId !== opRes.context.operatorId) {
+      return c.json({ error: "会话不存在或无访问权限" }, 403);
+    }
+    if (conv.isLegacyReadonly) {
+      return c.json({ error: "存量旧会话为只读模式，请新建会话继续提问" }, 409);
+    }
+
+    const contentType = c.req.header("content-type") ?? "";
+    let message = "";
+    let supplementNote: string | undefined;
+    let mode: ConversationTurnMode = "ask";
+    let audience: ConversationAudience = conv.audience ?? "internal";
+    let page: ConversationPageContext | undefined;
+    let explicitScope: ConversationScope | undefined;
+    let cursor: string | undefined;
+    let idempotencyKey: string | undefined =
+      c.req.header("idempotency-key") || c.req.header("x-idempotency-key") || undefined;
+    let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
+    const uploads: Array<{ fileName: string; mimeType?: string; buffer: Buffer }> = [];
+
+    if (contentType.includes("multipart/form-data")) {
+      const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+      message = typeof formBody.message === "string" ? formBody.message : "";
+      supplementNote =
+        typeof formBody.supplementNote === "string" ? formBody.supplementNote : undefined;
+      const rawMode = typeof formBody.mode === "string" ? formBody.mode : "ask";
+      mode = rawMode === "ingest" ? "ingest" : "ask";
+      if (
+        typeof formBody.audience === "string" &&
+        (formBody.audience === "internal" ||
+          formBody.audience === "owner" ||
+          formBody.audience === "channel_partner")
+      ) {
+        audience = formBody.audience;
+      }
+      if (typeof formBody.page === "string" && formBody.page.trim()) {
+        try {
+          page = JSON.parse(formBody.page) as ConversationPageContext;
+        } catch {}
+      }
+      if (typeof formBody.scope === "string" && formBody.scope.trim()) {
+        try {
+          explicitScope = JSON.parse(formBody.scope) as ConversationScope;
+        } catch {}
+      }
+      if (typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()) {
+        idempotencyKey = formBody.idempotencyKey.trim();
+      }
+      if (typeof formBody.llmOverride === "string" && formBody.llmOverride.trim()) {
+        try {
+          llmOverride = JSON.parse(formBody.llmOverride) as typeof llmOverride;
+        } catch {}
+      }
+      for (const f of collectUploadedFiles(formBody)) {
+        uploads.push({
+          fileName: f.name,
+          mimeType: f.type || "application/octet-stream",
+          buffer: Buffer.from(await f.arrayBuffer()),
+        });
+      }
+    } else {
+      let rawJson: unknown = {};
+      try {
+        rawJson = await c.req.json();
+      } catch {
+        return c.json({ error: "请求体不是有效 JSON" }, 400);
+      }
+      const parsed = CreateConversationTurnInputSchema.safeParse(rawJson);
+      if (!parsed.success) {
+        return c.json({ error: parsed.error.issues[0]?.message ?? "请求参数不合法" }, 400);
+      }
+      message = parsed.data.message;
+      mode = parsed.data.mode ?? "ask";
+      audience = parsed.data.audience ?? conv.audience ?? "internal";
+      page = parsed.data.page;
+      explicitScope = parsed.data.scope;
+      supplementNote = parsed.data.supplementNote;
+      cursor = parsed.data.cursor;
+      idempotencyKey = parsed.data.idempotencyKey ?? idempotencyKey;
+      llmOverride = parsed.data.llmOverride;
+    }
+
+    if (!message.trim() && uploads.length === 0) {
+      return c.json({ error: "消息内容和上传文件不能同时为空" }, 400);
+    }
+
+    const preflightScope = resolveSingleProjectTurnScope({
+      operator: opRes.context,
+      conversationId,
+      turnId: "turn-preflight",
+      audience,
+      defaultProjectId: conv.defaultProjectId,
+      page,
+      explicitScope,
+      readonly: mode !== "ingest" && uploads.length === 0,
+    });
+    if (!preflightScope.ok) {
+      return c.json({ error: preflightScope.error }, preflightScope.status);
+    }
+
+    const shouldIngest = mode === "ingest" || uploads.length > 0;
+    if (shouldIngest) {
+      const targetProjectId = preflightScope.bound.projectId;
+      const submitted = submitArchiveJob({
+        projectId: targetProjectId,
+        message,
+        supplementNote,
+        uploads,
+        idempotencyKey,
+        llmOverride,
+      });
+      if (submitted.userMessage) {
+        db.update(chatMessages)
+          .set({
+            conversationId,
+            scopeJson: preflightScope.bound.scope,
+          })
+          .where(eq(chatMessages.id, submitted.userMessage.id))
+          .run();
+      }
+      db.update(conversations)
+        .set({
+          defaultProjectId: conv.defaultProjectId ?? targetProjectId,
+          lastScopeJson: preflightScope.bound.scope,
+          updatedAt: Date.now(),
+        })
+        .where(eq(conversations.id, conversationId))
+        .run();
+
+      return streamSSE(c, async (stream) => {
+        let closed = false;
+        let lastSeq = 0;
+        stream.onAbort(() => {
+          closed = true;
+        });
+
+        const forwardEvent = async (ev: ReturnType<typeof listArchiveJobEvents>[number]) => {
+          if (closed || ev.seq <= lastSeq) return;
+          lastSeq = ev.seq;
+          const streamEv: ChatStreamEvent = {
+            type: "archive_job",
+            taskId: ev.taskId,
+            seq: ev.seq,
+            status: String(ev.payload.status ?? ev.eventType),
+            eventType: ev.eventType,
+            materialId:
+              typeof ev.payload.materialId === "string"
+                ? ev.payload.materialId
+                : submitted.materialId,
+            revisionId: typeof ev.payload.revisionId === "string" ? ev.payload.revisionId : null,
+            message: typeof ev.payload.message === "string" ? ev.payload.message : undefined,
+            deduplicated: ev.seq === 1 ? submitted.deduplicated : undefined,
+            timestamp: ev.createdAt,
+          };
+          await stream.writeSSE({
+            id: String(ev.seq),
+            event: "archive_job",
+            data: JSON.stringify(streamEv),
+          });
+        };
+
+        for (const ev of listArchiveJobEvents(submitted.taskId, 0)) {
+          await forwardEvent(ev);
+        }
+
+        const terminalStatuses = new Set(["succeeded", "waiting", "failed", "cancelled"]);
+        const latest = getArchiveJob(targetProjectId, submitted.taskId);
+        if (!latest || terminalStatuses.has(latest.status) || closed) {
+          for (const ev of listArchiveJobEvents(submitted.taskId, lastSeq)) await forwardEvent(ev);
+          return;
+        }
+
+        await new Promise<void>((resolve) => {
+          const unsubscribe = subscribeArchiveJobEvents(submitted.taskId, (ev) => {
+            void forwardEvent(ev).then(() => {
+              if (
+                ev.eventType === "succeeded" ||
+                ev.eventType === "waiting" ||
+                ev.eventType === "failed" ||
+                ev.eventType === "cancelled"
+              ) {
+                unsubscribe();
+                resolve();
+              }
+            });
+          });
+          stream.onAbort(() => {
+            closed = true;
+            unsubscribe();
+            resolve();
+          });
+        });
+      });
+    }
+
+    return streamSSE(c, async (stream) => {
+      const abortController = new AbortController();
+      stream.onAbort(() => {
+        abortController.abort();
+      });
+
+      const sendEvent = async (ev: ChatStreamEvent) => {
+        const seqId = "seq" in ev && typeof ev.seq === "number" ? String(ev.seq) : undefined;
+        await stream.writeSSE({
+          ...(seqId ? { id: seqId } : {}),
+          event: ev.type,
+          data: JSON.stringify(ev),
+        });
+      };
+
+      try {
+        const turnRes = await runScopedConversationTurn({
+          operator: opRes.context,
+          conversationId,
+          input: {
+            message,
+            mode: "ask",
+            audience,
+            page,
+            scope: explicitScope,
+            supplementNote,
+            idempotencyKey,
+            cursor,
+            llmOverride,
+          },
+          signal: abortController.signal,
+          onEvent: sendEvent,
+        });
+        if (!turnRes.ok) {
+          await sendEvent({
+            type: "error",
+            conversationId,
+            code: String(turnRes.status),
+            message: turnRes.error,
+            timestamp: Date.now(),
+          });
+        }
+      } catch (err) {
+        await sendEvent({
+          type: "error",
+          conversationId,
+          message: err instanceof Error ? err.message : String(err),
+          timestamp: Date.now(),
+        });
+      }
+    });
+  })
   .get("/projects/:projectId/chat/messages", (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
     const projectId = c.req.param("projectId");
+    if (!opRes.context.allowedProjectIds.has(projectId)) {
+      return c.json({ error: "无权访问该项目对话记录" }, 403);
+    }
     const rows = db
       .select()
       .from(chatMessages)
       .where(eq(chatMessages.projectId, projectId))
       .orderBy(asc(chatMessages.createdAt))
       .all();
-    const messages = rows.map((row) => {
-      const { citationsJson, ...rest } = row;
-      return {
-        ...rest,
-        citations: citationsJson ?? [],
-      };
-    });
+    const messages = rows.map(mapStoredChatMessageRow);
     return c.json({ messages });
   })
   .post("/projects/:projectId/chat/stream", async (c) => {
+    const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!opRes.ok) {
+      return c.json({ error: opRes.error }, opRes.status);
+    }
     const projectId = c.req.param("projectId");
+    if (!opRes.context.allowedProjectIds.has(projectId)) {
+      return c.json({ error: "无权访问该项目对话接口" }, 403);
+    }
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
     if (!project) {
       return c.json({ error: "项目不存在" }, 404);

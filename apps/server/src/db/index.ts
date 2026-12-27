@@ -454,6 +454,127 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      operator_id TEXT NOT NULL DEFAULT 'local-operator',
+      title TEXT NOT NULL,
+      default_project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+      last_scope_json TEXT,
+      audience TEXT NOT NULL DEFAULT 'internal',
+      summary_text TEXT,
+      summary_scope_key TEXT,
+      is_legacy_readonly INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS conversations_operator_updated_idx
+      ON conversations(operator_id, updated_at);
+
+    CREATE TABLE IF NOT EXISTS conversation_turns (
+      id TEXT PRIMARY KEY,
+      conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+      run_id TEXT NOT NULL,
+      operator_id TEXT NOT NULL DEFAULT 'local-operator',
+      idempotency_key TEXT,
+      mode TEXT NOT NULL,
+      audience TEXT NOT NULL DEFAULT 'internal',
+      page_json TEXT NOT NULL,
+      scope_json TEXT NOT NULL,
+      scope_ref TEXT NOT NULL,
+      revision_vector_json TEXT NOT NULL DEFAULT '{}',
+      user_message_id TEXT NOT NULL,
+      assistant_message_id TEXT,
+      status TEXT NOT NULL,
+      answer_json TEXT,
+      error_message TEXT,
+      created_at INTEGER NOT NULL,
+      completed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS conversation_turns_conv_created_idx
+      ON conversation_turns(conversation_id, created_at);
+    CREATE UNIQUE INDEX IF NOT EXISTS conversation_turns_conv_idem_idx
+      ON conversation_turns(conversation_id, idempotency_key);
+
+    CREATE TABLE IF NOT EXISTS material_segments (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      material_id TEXT NOT NULL REFERENCES source_materials(id) ON DELETE CASCADE,
+      content_hash TEXT NOT NULL,
+      parse_version INTEGER NOT NULL DEFAULT 1,
+      ordinal INTEGER NOT NULL,
+      raw_speaker_label TEXT,
+      speaker_status TEXT NOT NULL DEFAULT 'narration',
+      resolved_person_id TEXT,
+      occurred_at_text TEXT,
+      occurred_at_ms INTEGER,
+      timezone_text TEXT,
+      line_start INTEGER NOT NULL,
+      line_end INTEGER NOT NULL,
+      start_offset INTEGER NOT NULL,
+      end_offset INTEGER NOT NULL,
+      raw_start_offset INTEGER,
+      raw_end_offset INTEGER,
+      paragraph_index INTEGER,
+      sheet_name TEXT,
+      cell_ref TEXT,
+      text TEXT NOT NULL,
+      normalized_terms TEXT NOT NULL DEFAULT '',
+      source_revision_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS material_segments_mat_ver_ord_idx
+      ON material_segments(material_id, parse_version, ordinal);
+    CREATE INDEX IF NOT EXISTS material_segments_proj_mat_idx
+      ON material_segments(project_id, material_id, ordinal);
+
+    CREATE TABLE IF NOT EXISTS vault_note_blocks (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      note_path TEXT NOT NULL,
+      block_id TEXT NOT NULL,
+      heading TEXT NOT NULL,
+      content TEXT NOT NULL,
+      block_hash TEXT NOT NULL,
+      is_manual_locked INTEGER NOT NULL DEFAULT 0,
+      locked_by TEXT,
+      locked_reason TEXT,
+      revision_id TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS vault_note_blocks_path_block_idx
+      ON vault_note_blocks(note_path, block_id);
+    CREATE INDEX IF NOT EXISTS vault_note_blocks_proj_idx
+      ON vault_note_blocks(project_id, note_path);
+
+    CREATE TABLE IF NOT EXISTS archive_plan_items (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES archive_jobs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      group_id TEXT NOT NULL,
+      item_kind TEXT NOT NULL,
+      status TEXT NOT NULL,
+      wait_reason TEXT,
+      depends_on_item_ids_json TEXT NOT NULL DEFAULT '[]',
+      target_note_paths_json TEXT NOT NULL DEFAULT '[]',
+      target_block_ids_json TEXT NOT NULL DEFAULT '[]',
+      base_revision_id TEXT,
+      published_revision_id TEXT,
+      block_hash TEXT,
+      proposal_hash TEXT NOT NULL,
+      title TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      before_value TEXT,
+      after_value TEXT,
+      payload_json TEXT NOT NULL,
+      evidence_json TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS archive_plan_items_task_idx
+      ON archive_plan_items(task_id, status);
+    CREATE INDEX IF NOT EXISTS archive_plan_items_proj_status_idx
+      ON archive_plan_items(project_id, status);
+
     CREATE VIRTUAL TABLE IF NOT EXISTS vault_search_fts USING fts5(
       doc_id UNINDEXED,
       project_id UNINDEXED,
@@ -476,6 +597,13 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
   addColumnIfMissing(targetSqlite, "vault_revisions", "content_hash", "TEXT");
   addColumnIfMissing(targetSqlite, "vault_revisions", "excerpt_only", "INTEGER NOT NULL DEFAULT 0");
   addColumnIfMissing(targetSqlite, "chat_messages", "citations_json", "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(targetSqlite, "chat_messages", "conversation_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "chat_messages", "turn_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "chat_messages", "scope_json", "TEXT");
+  addColumnIfMissing(targetSqlite, "chat_messages", "answer_json", "TEXT");
+  targetSqlite.exec(
+    "CREATE INDEX IF NOT EXISTS chat_messages_conv_created_idx ON chat_messages(conversation_id, created_at)",
+  );
   addColumnIfMissing(
     targetSqlite,
     "raw_materials",

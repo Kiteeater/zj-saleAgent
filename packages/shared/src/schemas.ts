@@ -511,24 +511,279 @@ export const ChatAttachmentItemSchema = z.object({
 export type ChatAttachmentItem = z.infer<typeof ChatAttachmentItemSchema>;
 
 export const ChatCitationItemSchema = z.object({
+  evidenceId: z.string().optional(),
+  segmentId: z.string().nullable().optional(),
   factId: z.string().optional(),
+  projectId: z.string().optional(),
   materialId: z.string(),
   materialTitle: z.string(),
   quote: z.string(),
-  speaker: z.string().optional(),
-  timestamp: z.string().optional(),
+  speaker: z.string().nullable().optional(),
+  timestamp: z.string().nullable().optional(),
   startOffset: z.number().nullable().optional(),
   endOffset: z.number().nullable().optional(),
   lineStart: z.number().nullable().optional(),
+  lineEnd: z.number().nullable().optional(),
+  parseVersion: z.number().int().min(1).optional(),
+  contentHash: z.string().nullable().optional(),
   paragraphIndex: z.number().nullable().optional(),
   sheetName: z.string().nullable().optional(),
   cellRef: z.string().nullable().optional(),
 });
 export type ChatCitationItem = z.infer<typeof ChatCitationItemSchema>;
 
+export const HarnessFeatureFlagKeySchema = z.enum([
+  "ah01_conversations",
+  "ah02_segments_index",
+  "ah03_rich_answer",
+  "ah04_grouped_publish",
+]);
+export type HarnessFeatureFlagKey = z.infer<typeof HarnessFeatureFlagKeySchema>;
+
+export const ConversationAudienceSchema = z.enum(["internal", "owner", "channel_partner"]);
+export type ConversationAudience = z.infer<typeof ConversationAudienceSchema>;
+
+export const ConversationTurnModeSchema = z.enum(["ask", "ingest"]);
+export type ConversationTurnMode = z.infer<typeof ConversationTurnModeSchema>;
+
+export const ConversationPageContextSchema = z.object({
+  nav: z.enum(["people", "chat", "projects"]).optional(),
+  projectId: z.string().nullable().optional(),
+  materialId: z.string().nullable().optional(),
+  personId: z.string().nullable().optional(),
+});
+export type ConversationPageContext = z.infer<typeof ConversationPageContextSchema>;
+
+export const ConversationScopeSchema = z.object({
+  kind: z.enum(["project", "material", "person", "workspace"]),
+  ids: z.array(z.string()),
+  projectId: z.string().nullable().optional(),
+  label: z.string().optional(),
+  revisionId: z.string().nullable().optional(),
+  frozenAt: z.number().optional(),
+});
+export type ConversationScope = z.infer<typeof ConversationScopeSchema>;
+
+export const ConversationItemSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  defaultProjectId: z.string().nullable(),
+  lastScope: ConversationScopeSchema.nullable(),
+  audience: ConversationAudienceSchema,
+  messageCount: z.number().int().min(0),
+  isLegacyReadonly: z.boolean().default(false),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ConversationItem = z.infer<typeof ConversationItemSchema>;
+
+export const CreateConversationInputSchema = z.object({
+  title: z.string().trim().max(120).optional(),
+  projectId: z.string().trim().min(1).nullable().optional(),
+  audience: ConversationAudienceSchema.optional().default("internal"),
+  page: ConversationPageContextSchema.optional(),
+});
+export type CreateConversationInput = z.infer<typeof CreateConversationInputSchema>;
+
+export const MaterialSegmentSpeakerStatusSchema = z.enum([
+  "explicit",
+  "anonymous_code",
+  "unresolved",
+  "narration",
+]);
+export type MaterialSegmentSpeakerStatus = z.infer<typeof MaterialSegmentSpeakerStatusSchema>;
+
+export const MaterialSegmentItemSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  materialId: z.string(),
+  materialTitle: z.string(),
+  contentHash: z.string(),
+  parseVersion: z.number().int().min(1),
+  ordinal: z.number().int().min(1),
+  rawSpeakerLabel: z.string().nullable(),
+  speakerStatus: MaterialSegmentSpeakerStatusSchema,
+  resolvedPersonId: z.string().nullable(),
+  occurredAt: z.string().nullable(),
+  lineStart: z.number().int().min(1),
+  lineEnd: z.number().int().min(1),
+  startOffset: z.number().int().min(0),
+  endOffset: z.number().int().min(0),
+  rawStartOffset: z.number().int().min(0).nullable().optional(),
+  rawEndOffset: z.number().int().min(0).nullable().optional(),
+  paragraphIndex: z.number().int().min(1).nullable().optional(),
+  sheetName: z.string().nullable().optional(),
+  cellRef: z.string().nullable().optional(),
+  text: z.string(),
+});
+export type MaterialSegmentItem = z.infer<typeof MaterialSegmentItemSchema>;
+
+export const HarnessEvidenceItemSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  materialId: z.string(),
+  materialTitle: z.string(),
+  segmentId: z.string().nullable().optional(),
+  contentHash: z.string().nullable().optional(),
+  parseVersion: z.number().int().min(1).default(1),
+  lineStart: z.number().int().min(1).nullable(),
+  lineEnd: z.number().int().min(1).nullable(),
+  startOffset: z.number().int().min(0).nullable(),
+  endOffset: z.number().int().min(0).nullable(),
+  rawStartOffset: z.number().int().min(0).nullable().optional(),
+  rawEndOffset: z.number().int().min(0).nullable().optional(),
+  paragraphIndex: z.number().int().min(1).nullable().optional(),
+  sheetName: z.string().nullable().optional(),
+  cellRef: z.string().nullable().optional(),
+  speaker: z.string().nullable(),
+  resolvedPersonId: z.string().nullable().optional(),
+  occurredAt: z.string().nullable(),
+  quote: z.string(),
+});
+export type HarnessEvidenceItem = z.infer<typeof HarnessEvidenceItemSchema>;
+
+export const HarnessClaimKindSchema = z.enum([
+  "fact",
+  "estimate",
+  "limit",
+  "request",
+  "status",
+  "conflict",
+  "risk",
+  "audit",
+  "suggestion",
+]);
+export type HarnessClaimKind = z.infer<typeof HarnessClaimKindSchema>;
+
+export const HarnessClaimItemSchema = z.object({
+  id: z.string(),
+  kind: HarnessClaimKindSchema,
+  projectId: z.string(),
+  evidenceIds: z.array(z.string()),
+  factId: z.string().nullable().optional(),
+  auditId: z.string().nullable().optional(),
+  text: z.string(),
+  amountValue: z.number().nullable().optional(),
+  amountUnit: z.string().nullable().optional(),
+  amountCurrency: z.string().nullable().optional(),
+  amountBasis: z.string().nullable().optional(),
+});
+export type HarnessClaimItem = z.infer<typeof HarnessClaimItemSchema>;
+
+export const KnownHarnessAnswerPartSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("markdown"),
+    text: z.string(),
+    claimIds: z.array(z.string()).default([]),
+    isSuggestion: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("change"),
+    label: z.string(),
+    field: z.string(),
+    beforeText: z.string(),
+    afterText: z.string(),
+    deltaText: z.string().nullable().optional(),
+    unit: z.string().nullable().optional(),
+    basisNote: z.string().nullable().optional(),
+    status: z.enum(["confirmed", "pending_confirmation", "disputed"]),
+    claimIds: z.array(z.string()).default([]),
+  }),
+  z.object({
+    type: z.literal("task"),
+    title: z.string().optional(),
+    claimIds: z.array(z.string()).default([]),
+    status: z.enum(["requested", "confirmed", "in_progress", "done", "blocked"]),
+    dueText: z.string().nullable(),
+    dueAt: z.string().nullable(),
+    ownerId: z.string().nullable(),
+    ownerLabel: z.string().nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("risk"),
+    summary: z.string(),
+    gapKind: z
+      .enum([
+        "unverified",
+        "missing_param",
+        "capability_risk",
+        "not_found",
+        "budget_truncated",
+        "source_unavailable",
+      ])
+      .optional(),
+    detail: z.string().nullable().optional(),
+    claimIds: z.array(z.string()).default([]),
+  }),
+  z.object({
+    type: z.literal("timeline"),
+    items: z.array(
+      z.object({
+        label: z.string(),
+        timeText: z.string().nullable(),
+        isInternalStatus: z.boolean().optional(),
+        text: z.string(),
+        claimIds: z.array(z.string()).default([]),
+      }),
+    ),
+  }),
+  z.object({
+    type: z.literal("evidence"),
+    evidenceIds: z.array(z.string()),
+    totalCount: z.number().int().min(0).optional(),
+  }),
+  z.object({
+    type: z.literal("confirmation"),
+    taskId: z.string().nullable().optional(),
+    itemId: z.string(),
+    baseRevision: z.string().nullable(),
+    summary: z.string(),
+    diffText: z.string(),
+    allowedActions: z.array(z.enum(["confirm", "revise", "reject"])),
+    actionsDisabled: z.boolean().default(true),
+    disabledReason: z.string().nullable().optional(),
+    claimIds: z.array(z.string()).optional(),
+  }),
+]);
+export type KnownHarnessAnswerPart = z.infer<typeof KnownHarnessAnswerPartSchema>;
+
+export const UnknownHarnessAnswerPartSchema = z
+  .object({
+    type: z.string(),
+  })
+  .passthrough();
+
+export const HarnessAnswerPartSchema = z.union([
+  KnownHarnessAnswerPartSchema,
+  UnknownHarnessAnswerPartSchema,
+]);
+export type HarnessAnswerPart = z.infer<typeof HarnessAnswerPartSchema>;
+
+export const HarnessAnswerV1Schema = z.object({
+  schemaVersion: z.literal(1),
+  conversationId: z.string(),
+  turnId: z.string(),
+  scope: ConversationScopeSchema,
+  audience: ConversationAudienceSchema,
+  searchStatus: z
+    .enum(["complete", "not_found", "budget_truncated", "source_unavailable", "offline"])
+    .default("complete"),
+  nextCursor: z.string().nullable().optional(),
+  evidences: z.array(HarnessEvidenceItemSchema),
+  claims: z.array(HarnessClaimItemSchema),
+  parts: z.array(HarnessAnswerPartSchema),
+  fallbackText: z.string(),
+  richRenderEnabled: z.boolean().default(true),
+});
+export type HarnessAnswerV1 = z.infer<typeof HarnessAnswerV1Schema>;
+
 export const ChatMessageSchema = z.object({
   id: z.string(),
   projectId: z.string(),
+  conversationId: z.string().nullable().optional(),
+  turnId: z.string().nullable().optional(),
+  scope: ConversationScopeSchema.nullable().optional(),
+  answer: HarnessAnswerV1Schema.nullable().optional(),
   role: z.enum(["user", "assistant"]),
   mode: z.enum(["chat", "ingest"]),
   content: z.string(),
@@ -574,15 +829,59 @@ export const ChatStreamEventSchema = z.discriminatedUnion("type", [
     type: z.literal("done"),
     userMessage: ChatMessageSchema,
     assistantMessage: ChatMessageSchema,
+    answer: HarnessAnswerV1Schema.nullable().optional(),
+    timestamp: z.number(),
+  }),
+  z.object({
+    type: z.literal("progress"),
+    conversationId: z.string(),
+    turnId: z.string(),
+    seq: z.number().int().min(1),
+    stage: z.string(),
+    message: z.string(),
+    counts: z.record(z.number()).optional(),
+    timestamp: z.number(),
+  }),
+  z.object({
+    type: z.literal("answer"),
+    conversationId: z.string(),
+    turnId: z.string(),
+    seq: z.number().int().min(1),
+    answer: HarnessAnswerV1Schema,
+    userMessage: ChatMessageSchema,
+    assistantMessage: ChatMessageSchema,
     timestamp: z.number(),
   }),
   z.object({
     type: z.literal("error"),
+    conversationId: z.string().optional(),
+    turnId: z.string().optional(),
+    seq: z.number().int().min(1).optional(),
+    code: z.string().optional(),
     message: z.string(),
     timestamp: z.number(),
   }),
 ]);
 export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;
+
+export const CreateConversationTurnInputSchema = z.object({
+  message: z.string().max(30000).default(""),
+  mode: ConversationTurnModeSchema.optional().default("ask"),
+  audience: ConversationAudienceSchema.optional().default("internal"),
+  page: ConversationPageContextSchema.optional(),
+  scope: ConversationScopeSchema.optional(),
+  supplementNote: z.string().max(4000).optional(),
+  idempotencyKey: z.string().trim().min(1).max(120).optional(),
+  cursor: z.string().trim().max(240).optional(),
+  llmOverride: z
+    .object({
+      apiKey: z.string().optional(),
+      baseURL: z.string().optional(),
+      model: z.string().optional(),
+    })
+    .optional(),
+});
+export type CreateConversationTurnInput = z.infer<typeof CreateConversationTurnInputSchema>;
 
 export const ProjectCreateInputSchema = z.object({
   name: z.string().trim().min(1, "项目名称不能为空").max(120),
@@ -724,6 +1023,63 @@ export const ArchiveToolSummaryItemSchema = z.object({
 });
 export type ArchiveToolSummaryItem = z.infer<typeof ArchiveToolSummaryItemSchema>;
 
+export const ArchivePlanItemStatusSchema = z.enum([
+  "auto_approved",
+  "published",
+  "link_only",
+  "no_op",
+  "pending_confirmation",
+  "rejected",
+  "failed",
+]);
+export type ArchivePlanItemStatus = z.infer<typeof ArchivePlanItemStatusSchema>;
+
+export const ArchivePlanWaitReasonSchema = z.enum([
+  "budget_change",
+  "promise_or_authority_change",
+  "source_conflict",
+  "same_name_person",
+  "manual_lock",
+  "cross_project",
+  "low_confidence",
+  "feature_flag_hold",
+]);
+export type ArchivePlanWaitReason = z.infer<typeof ArchivePlanWaitReasonSchema>;
+
+export const ArchivePlanItemSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  projectId: z.string(),
+  groupId: z.string(),
+  itemKind: z.enum(["fact", "person", "note_block", "cross_project_noise"]),
+  status: ArchivePlanItemStatusSchema,
+  waitReason: ArchivePlanWaitReasonSchema.nullable(),
+  dependsOnItemIds: z.array(z.string()),
+  targetNotePaths: z.array(z.string()),
+  targetBlockIds: z.array(z.string()),
+  baseRevisionId: z.string().nullable(),
+  publishedRevisionId: z.string().nullable(),
+  blockHash: z.string().nullable(),
+  proposalHash: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  beforeValue: z.string().nullable(),
+  afterValue: z.string().nullable(),
+  evidence: z.array(EvidenceQuoteSchema),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
+export type ArchivePlanItem = z.infer<typeof ArchivePlanItemSchema>;
+
+export const ArchiveGroupCountsSchema = z.object({
+  publishedCount: z.number().int().min(0),
+  pendingCount: z.number().int().min(0),
+  failedCount: z.number().int().min(0),
+  linkOnlyCount: z.number().int().min(0),
+  noOpCount: z.number().int().min(0),
+});
+export type ArchiveGroupCounts = z.infer<typeof ArchiveGroupCountsSchema>;
+
 export const ArchiveJobResultSummarySchema = z.object({
   materialId: z.string(),
   revisionId: z.string().nullable(),
@@ -734,6 +1090,7 @@ export const ArchiveJobResultSummarySchema = z.object({
   assistantMessageId: z.string().nullable(),
   summaryText: z.string(),
   decision: ArchiveDecisionKindSchema.optional(),
+  groupCounts: ArchiveGroupCountsSchema.optional(),
 });
 export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
 
@@ -763,6 +1120,8 @@ export const ArchiveJobItemSchema = z.object({
   nextRunAt: z.number().nullable().optional(),
   impactPlan: ArchiveImpactPlanSchema.nullable().optional(),
   pendingConfirmation: PendingConfirmationSchema.nullable().optional(),
+  planItems: z.array(ArchivePlanItemSchema).optional(),
+  groupCounts: ArchiveGroupCountsSchema.optional(),
   errorMessage: z.string().nullable(),
   resultSummary: ArchiveJobResultSummarySchema.nullable(),
   createdAt: z.number(),

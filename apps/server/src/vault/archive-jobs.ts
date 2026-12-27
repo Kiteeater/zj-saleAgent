@@ -7,6 +7,7 @@ import type {
   ArchiveJobEventItem,
   ArchiveJobEventType,
   ArchiveJobItem,
+  ArchivePlanItem,
   ArchiveToolSummaryItem,
   ChatAttachmentItem,
   ChatMessage,
@@ -24,10 +25,12 @@ import {
   type ArchiveJobAttachmentRow,
   type ArchiveJobEventRow,
   type ArchiveJobRow,
+  type ArchivePlanItemRow,
   type MaterialRow,
   archiveJobAttachments,
   archiveJobEvents,
   archiveJobs,
+  archivePlanItems,
   chatMessages,
   peopleProfiles,
   projects,
@@ -47,6 +50,7 @@ import {
   applyLinkOnlyDecision,
   applyNoOpDecision,
   assertNoSymlinkEscape,
+  computeTaskGroupCounts,
   getProjectCurrentRevisionId,
   normalizeRawText,
   persistRawBinaryToDisk,
@@ -121,6 +125,32 @@ function toAttachmentItem(row: ArchiveJobAttachmentRow): ArchiveJobAttachmentIte
   };
 }
 
+function toPlanItem(row: ArchivePlanItemRow): ArchivePlanItem {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    projectId: row.projectId,
+    groupId: row.groupId,
+    itemKind: row.itemKind,
+    status: row.status,
+    waitReason: row.waitReason ?? null,
+    dependsOnItemIds: row.dependsOnItemIdsJson ?? [],
+    targetNotePaths: row.targetNotePathsJson ?? [],
+    targetBlockIds: row.targetBlockIdsJson ?? [],
+    baseRevisionId: row.baseRevisionId ?? null,
+    publishedRevisionId: row.publishedRevisionId ?? null,
+    blockHash: row.blockHash ?? null,
+    proposalHash: row.proposalHash,
+    title: row.title,
+    summary: row.summary,
+    beforeValue: row.beforeValue ?? null,
+    afterValue: row.afterValue ?? null,
+    evidence: row.evidenceJson ?? [],
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
   const attachments = db
     .select()
@@ -129,6 +159,14 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     .orderBy(asc(archiveJobAttachments.ordinal))
     .all()
     .map(toAttachmentItem);
+  const planItems = db
+    .select()
+    .from(archivePlanItems)
+    .where(eq(archivePlanItems.taskId, row.id))
+    .orderBy(asc(archivePlanItems.createdAt))
+    .all()
+    .map(toPlanItem);
+  const groupCounts = computeTaskGroupCounts(row.id);
   return {
     id: row.id,
     projectId: row.projectId,
@@ -155,6 +193,8 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     nextRunAt: row.nextRunAt ?? null,
     impactPlan: row.impactPlanJson ?? null,
     pendingConfirmation: row.pendingConfirmationJson ?? null,
+    planItems,
+    groupCounts,
     errorMessage: row.errorMessage,
     resultSummary: row.resultSummary,
     createdAt: row.createdAt,
@@ -1194,6 +1234,7 @@ function executeValidationAndPublish(params: {
     const now = Date.now();
     const nextStatus = validation.status === "waiting" ? "waiting" : "failed";
     const errText = validation.errors.join("；");
+    const groupCounts = computeTaskGroupCounts(taskId);
     db.update(archiveJobs)
       .set({
         status: nextStatus,
@@ -1219,6 +1260,7 @@ function executeValidationAndPublish(params: {
       message: errText,
       errors: validation.errors,
       waitingReason: validation.pendingConfirmation?.kind ?? null,
+      groupCounts,
     });
     return { ok: false, status: nextStatus === "waiting" ? 202 : 422, error: errText };
   }
@@ -1250,11 +1292,14 @@ function executeValidationAndPublish(params: {
       personEvidenceUpdates: validation.personEvidenceUpdates,
       assistantSummary: validation.assistantSummary,
       operator: confirmation?.operator ?? null,
+      pendingConfirmation: validation.pendingConfirmation,
+      waitingReason: validation.waitingReason,
     });
-    const success = listArchiveJobEvents(taskId, 0).find(
-      (event) => event.eventType === "succeeded",
-    );
-    if (success) dispatchEventToListeners(success);
+    const allEvs = listArchiveJobEvents(taskId, 0);
+    const terminalEv =
+      allEvs.find((event) => event.eventType === "succeeded") ??
+      [...allEvs].reverse().find((event) => event.eventType === "waiting");
+    if (terminalEv) dispatchEventToListeners(terminalEv);
     cleanupJobStagingUploads(taskId);
     return { ok: true };
   }

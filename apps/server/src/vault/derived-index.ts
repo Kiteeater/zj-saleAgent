@@ -1,12 +1,19 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import type { VaultSearchHit } from "@cangting/shared";
+import type {
+  HarnessEvidenceItem,
+  MaterialCoordinateMap,
+  MaterialSegmentItem,
+  VaultSearchHit,
+} from "@cangting/shared";
 import type Database from "better-sqlite3";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { CANGTING_HANDBOOK } from "../agent/cangting-skill.js";
+import { type BoundTurnScope, getHarnessFeatureFlag } from "../agent/harness-flags.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
+  materialSegments,
   peopleProfiles,
   projects,
   rawMaterials,
@@ -14,8 +21,10 @@ import {
   structuredFacts,
   vaultNotes,
 } from "../db/schema.js";
+import { extractMaterialSegments, mapNormalizedSpanToRaw } from "./file-parser.js";
 import {
   assertNoSymlinkEscape,
+  getProjectCurrentRevisionId,
   isReservedInternalVaultPath,
   sha256Hex,
 } from "./publish-service.js";
@@ -667,6 +676,7 @@ export function indexProjectDerivedData(
     targetSqlite.prepare("DELETE FROM vault_backlinks WHERE project_id = ?").run(projectId);
     targetSqlite.prepare("DELETE FROM vault_search_fts WHERE project_id = ?").run(projectId);
     populateProjectIndexOn(targetSqlite, vaultDir, LIVE_TABLES, projectId, sourceRevisionId);
+    populateProjectMaterialSegmentsOn(targetSqlite, projectId, sourceRevisionId ?? null);
   })();
 }
 
@@ -925,6 +935,12 @@ export function rebuildDerivedIndexes(options?: {
         }),
         Date.now(),
       );
+    for (const proj of projectRows) {
+      const ptr = targetSqlite
+        .prepare("SELECT current_revision_id FROM project_publish_pointers WHERE project_id = ?")
+        .get(proj.id) as { current_revision_id: string } | undefined;
+      populateProjectMaterialSegmentsOn(targetSqlite, proj.id, ptr?.current_revision_id ?? null);
+    }
   })();
 
   return {
@@ -1256,5 +1272,1172 @@ export function queryScopedVaultIndex(params: {
     matchedAliases,
     matchedFactIds: [...matchedFactIds],
     matchedMaterialHashes: [...matchedMaterialHashes],
+  };
+}
+
+function ensureMaterialSegmentsTableOn(targetSqlite: Database.Database): void {
+  targetSqlite.exec(`
+    CREATE TABLE IF NOT EXISTS material_segments (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      material_id TEXT NOT NULL REFERENCES source_materials(id) ON DELETE CASCADE,
+      content_hash TEXT NOT NULL,
+      parse_version INTEGER NOT NULL DEFAULT 1,
+      ordinal INTEGER NOT NULL,
+      raw_speaker_label TEXT,
+      speaker_status TEXT NOT NULL DEFAULT 'narration',
+      resolved_person_id TEXT,
+      occurred_at_text TEXT,
+      occurred_at_ms INTEGER,
+      timezone_text TEXT,
+      line_start INTEGER NOT NULL,
+      line_end INTEGER NOT NULL,
+      start_offset INTEGER NOT NULL,
+      end_offset INTEGER NOT NULL,
+      raw_start_offset INTEGER,
+      raw_end_offset INTEGER,
+      paragraph_index INTEGER,
+      sheet_name TEXT,
+      cell_ref TEXT,
+      text TEXT NOT NULL,
+      normalized_terms TEXT NOT NULL DEFAULT '',
+      source_revision_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS material_segments_mat_ver_ord_idx
+      ON material_segments(material_id, parse_version, ordinal);
+    CREATE INDEX IF NOT EXISTS material_segments_proj_mat_idx
+      ON material_segments(project_id, material_id, ordinal);
+  `);
+}
+
+function resolveProjectPersonAliasMapOn(
+  targetSqlite: Database.Database,
+  projectId: string,
+): {
+  uniqueAliasToPersonId: Map<string, string>;
+  ambiguousAliases: Set<string>;
+  personIdToNames: Map<string, string[]>;
+} {
+  const project = targetSqlite
+    .prepare("SELECT id, code FROM projects WHERE id = ?")
+    .get(projectId) as { id: string; code: string } | undefined;
+  const allPeople = targetSqlite
+    .prepare("SELECT id, name, aliases, linked_projects FROM people_profiles")
+    .all() as Array<{ id: string; name: string; aliases: string; linked_projects: string }>;
+  const memberIds = new Set(
+    (
+      targetSqlite
+        .prepare("SELECT person_id FROM person_project_memberships WHERE project_id = ?")
+        .all(projectId) as Array<{ person_id: string }>
+    ).map((r) => r.person_id),
+  );
+
+  const aliasCandidates = new Map<string, Set<string>>();
+  const personIdToNames = new Map<string, string[]>();
+
+  for (const person of allPeople) {
+    let linked = memberIds.has(person.id);
+    if (!linked) {
+      try {
+        const links = JSON.parse(person.linked_projects) as Array<{
+          projectId: string;
+          projectCode: string;
+        }>;
+        linked = links.some(
+          (lp) => lp.projectId === projectId || (project?.code && lp.projectCode === project.code),
+        );
+      } catch {}
+    }
+    if (!linked) continue;
+    let aliases: string[] = [];
+    try {
+      aliases = JSON.parse(person.aliases) as string[];
+    } catch {}
+    const names = [...new Set([person.name, ...aliases].map((s) => s.trim()).filter(Boolean))];
+    personIdToNames.set(person.id, names);
+    for (const label of names) {
+      const norm = normalizeToken(label);
+      if (!norm) continue;
+      const set = aliasCandidates.get(norm) ?? new Set<string>();
+      set.add(person.id);
+      aliasCandidates.set(norm, set);
+    }
+  }
+
+  const uniqueAliasToPersonId = new Map<string, string>();
+  const ambiguousAliases = new Set<string>();
+  for (const [norm, ids] of aliasCandidates.entries()) {
+    if (ids.size === 1) {
+      const firstId = [...ids][0];
+      if (firstId) uniqueAliasToPersonId.set(norm, firstId);
+    } else if (ids.size > 1) {
+      ambiguousAliases.add(norm);
+    }
+  }
+
+  return { uniqueAliasToPersonId, ambiguousAliases, personIdToNames };
+}
+
+export function populateProjectMaterialSegmentsOn(
+  targetSqlite: Database.Database,
+  projectId: string,
+  sourceRevisionId: string | null = null,
+): number {
+  ensureMaterialSegmentsTableOn(targetSqlite);
+  targetSqlite.prepare("DELETE FROM material_segments WHERE project_id = ?").run(projectId);
+
+  const materials = targetSqlite
+    .prepare(
+      "SELECT id, project_id, title, content FROM source_materials WHERE project_id = ? ORDER BY sort_order ASC, updated_at ASC",
+    )
+    .all(projectId) as Array<{
+    id: string;
+    project_id: string;
+    title: string;
+    content: string;
+  }>;
+
+  const rawRows = targetSqlite
+    .prepare(
+      "SELECT material_id, content_hash, parse_version, coordinate_map FROM raw_materials WHERE project_id = ?",
+    )
+    .all(projectId) as Array<{
+    material_id: string;
+    content_hash: string;
+    parse_version: number;
+    coordinate_map: string;
+  }>;
+  const rawMap = new Map(rawRows.map((r) => [r.material_id, r]));
+  const { uniqueAliasToPersonId, ambiguousAliases, personIdToNames } =
+    resolveProjectPersonAliasMapOn(targetSqlite, projectId);
+
+  const insertStmt = targetSqlite.prepare(`
+    INSERT OR REPLACE INTO material_segments (
+      id, project_id, material_id, content_hash, parse_version, ordinal,
+      raw_speaker_label, speaker_status, resolved_person_id,
+      occurred_at_text, occurred_at_ms, timezone_text,
+      line_start, line_end, start_offset, end_offset,
+      raw_start_offset, raw_end_offset, paragraph_index, sheet_name, cell_ref,
+      text, normalized_terms, source_revision_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const now = Date.now();
+  let inserted = 0;
+
+  for (const mat of materials) {
+    const raw = rawMap.get(mat.id);
+    const contentHash = raw?.content_hash ?? sha256Hex(mat.content);
+    const parseVersion = raw?.parse_version ?? 1;
+    let coordMap: MaterialCoordinateMap | undefined;
+    if (raw?.coordinate_map) {
+      try {
+        coordMap = JSON.parse(raw.coordinate_map) as MaterialCoordinateMap;
+      } catch {}
+    }
+
+    const drafts = extractMaterialSegments({
+      materialId: mat.id,
+      content: mat.content,
+      coordinateMap: coordMap,
+    });
+
+    for (const draft of drafts) {
+      let resolvedPersonId: string | null = null;
+      let speakerStatus = draft.speakerStatus;
+      if (draft.rawSpeakerLabel) {
+        const baseSpeaker = draft.rawSpeakerLabel.replace(/[（(][^）)]*[)）]/g, "").trim();
+        const normSpeaker = normalizeToken(draft.rawSpeakerLabel);
+        const normBase = normalizeToken(baseSpeaker);
+        if (ambiguousAliases.has(normSpeaker) || ambiguousAliases.has(normBase)) {
+          speakerStatus = "unresolved";
+          resolvedPersonId = null;
+        } else {
+          resolvedPersonId =
+            uniqueAliasToPersonId.get(normSpeaker) ?? uniqueAliasToPersonId.get(normBase) ?? null;
+        }
+      }
+
+      const aliasBoost = resolvedPersonId ? (personIdToNames.get(resolvedPersonId) ?? []) : [];
+      const termsBlob = [
+        mat.title,
+        draft.rawSpeakerLabel ?? "",
+        ...aliasBoost,
+        draft.occurredAtText ?? "",
+        draft.sheetName ?? "",
+        draft.cellRef ?? "",
+        draft.text,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const normalizedTerms = extractShortTermsFromText(termsBlob).join(" ");
+
+      insertStmt.run(
+        draft.id,
+        projectId,
+        mat.id,
+        contentHash,
+        parseVersion,
+        draft.ordinal,
+        draft.rawSpeakerLabel,
+        speakerStatus,
+        resolvedPersonId,
+        draft.occurredAtText,
+        draft.occurredAtMs,
+        draft.timezoneText,
+        draft.lineStart,
+        draft.lineEnd,
+        draft.startOffset,
+        draft.endOffset,
+        draft.rawStartOffset,
+        draft.rawEndOffset,
+        draft.paragraphIndex,
+        draft.sheetName,
+        draft.cellRef,
+        draft.text,
+        normalizedTerms,
+        sourceRevisionId,
+        now,
+      );
+      inserted += 1;
+    }
+  }
+
+  return inserted;
+}
+
+export function syncMaterialSegmentsForProject(
+  projectId: string,
+  sourceRevisionId?: string | null,
+): number {
+  const revId = sourceRevisionId ?? getProjectCurrentRevisionId(projectId);
+  return sqlite.transaction(() => populateProjectMaterialSegmentsOn(sqlite, projectId, revId))();
+}
+
+export interface RawMaterialIntegrityCheck {
+  ok: boolean;
+  contentHash: string;
+  parseVersion: number;
+  coordinateMap?: MaterialCoordinateMap;
+  error?: string;
+}
+
+export function verifyMaterialRawIntegrity(
+  projectId: string,
+  materialId: string,
+  fallbackContent: string,
+): RawMaterialIntegrityCheck {
+  const rawRow = db
+    .select()
+    .from(rawMaterials)
+    .where(and(eq(rawMaterials.projectId, projectId), eq(rawMaterials.materialId, materialId)))
+    .get();
+
+  if (!rawRow) {
+    return {
+      ok: true,
+      contentHash: sha256Hex(fallbackContent),
+      parseVersion: 1,
+    };
+  }
+
+  let coordMap: MaterialCoordinateMap | undefined;
+  try {
+    coordMap = rawRow.coordinateMap as unknown as MaterialCoordinateMap;
+  } catch {}
+
+  if (!rawRow.isHistoricalExtract) {
+    const vaultRoot = path.resolve(getVaultDir());
+    const diskPath = path.resolve(vaultRoot, rawRow.rawPath);
+    try {
+      assertNoSymlinkEscape(vaultRoot, diskPath);
+    } catch (err) {
+      return {
+        ok: false,
+        contentHash: rawRow.contentHash,
+        parseVersion: rawRow.parseVersion,
+        error: err instanceof Error ? err.message : "原件路径越界",
+      };
+    }
+    if (!fs.existsSync(diskPath)) {
+      return {
+        ok: false,
+        contentHash: rawRow.contentHash,
+        parseVersion: rawRow.parseVersion,
+        error: `原件文件缺失：${materialId}`,
+      };
+    }
+    const diskBytes = fs.readFileSync(diskPath);
+    if (rawRow.rawPath.endsWith(".raw.txt")) {
+      const diskHash = sha256Hex(diskBytes);
+      if (diskHash !== rawRow.contentHash) {
+        return {
+          ok: false,
+          contentHash: rawRow.contentHash,
+          parseVersion: rawRow.parseVersion,
+          error: `原件哈希校验失败（文件已篡改或损坏）：${materialId}`,
+        };
+      }
+    }
+    if (sha256Hex(fallbackContent) !== rawRow.contentHash) {
+      return {
+        ok: false,
+        contentHash: rawRow.contentHash,
+        parseVersion: rawRow.parseVersion,
+        error: `解析文本与原件哈希不一致：${materialId}`,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    contentHash: rawRow.contentHash,
+    parseVersion: rawRow.parseVersion,
+    coordinateMap: coordMap,
+  };
+}
+
+function loadFreshSegmentsForScopedMaterials(bound: BoundTurnScope): {
+  segments: MaterialSegmentItem[];
+  snapshotFallbackUsed: boolean;
+  unavailableMaterialIds: string[];
+} {
+  const allProjectMats = db
+    .select()
+    .from(sourceMaterials)
+    .where(eq(sourceMaterials.projectId, bound.projectId))
+    .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
+    .all();
+
+  const allowedMatSet = bound.allowedMaterialIds ? new Set(bound.allowedMaterialIds) : null;
+  const scopedMats = allowedMatSet
+    ? allProjectMats.filter((m) => allowedMatSet.has(m.id))
+    : allProjectMats;
+
+  if (scopedMats.length === 0) {
+    return { segments: [], snapshotFallbackUsed: false, unavailableMaterialIds: [] };
+  }
+
+  const unavailableMaterialIds: string[] = [];
+  const integrityByMat = new Map<string, RawMaterialIntegrityCheck>();
+  for (const mat of scopedMats) {
+    const check = verifyMaterialRawIntegrity(bound.projectId, mat.id, mat.content);
+    if (!check.ok) {
+      unavailableMaterialIds.push(mat.id);
+    } else {
+      integrityByMat.set(mat.id, check);
+    }
+  }
+
+  const validMats = scopedMats.filter((m) => integrityByMat.has(m.id));
+  if (validMats.length === 0) {
+    return { segments: [], snapshotFallbackUsed: false, unavailableMaterialIds };
+  }
+
+  const currentRev = getProjectCurrentRevisionId(bound.projectId);
+  const indexedRows = db
+    .select()
+    .from(materialSegments)
+    .where(
+      and(
+        eq(materialSegments.projectId, bound.projectId),
+        inArray(
+          materialSegments.materialId,
+          validMats.map((m) => m.id),
+        ),
+      ),
+    )
+    .orderBy(asc(materialSegments.materialId), asc(materialSegments.ordinal))
+    .all();
+
+  const rowsByMat = new Map<string, typeof indexedRows>();
+  for (const row of indexedRows) {
+    const list = rowsByMat.get(row.materialId);
+    if (list) list.push(row);
+    else rowsByMat.set(row.materialId, [row]);
+  }
+
+  let needsFallback = false;
+  for (const mat of validMats) {
+    const check = integrityByMat.get(mat.id);
+    const matRows = rowsByMat.get(mat.id) ?? [];
+    if (!check || matRows.length === 0) {
+      needsFallback = true;
+      break;
+    }
+    const first = matRows[0];
+    if (
+      !first ||
+      first.contentHash !== check.contentHash ||
+      first.parseVersion !== check.parseVersion ||
+      (currentRev && first.sourceRevisionId !== currentRev) ||
+      mat.content.slice(first.startOffset, first.endOffset) !== first.text
+    ) {
+      needsFallback = true;
+      break;
+    }
+  }
+
+  const matTitleMap = new Map(validMats.map((m) => [m.id, m.title]));
+  if (needsFallback) {
+    const { uniqueAliasToPersonId, ambiguousAliases } = resolveProjectPersonAliasMapOn(
+      sqlite,
+      bound.projectId,
+    );
+    const fallbackItems: MaterialSegmentItem[] = [];
+    for (const mat of validMats) {
+      const check = integrityByMat.get(mat.id);
+      if (!check) continue;
+      const drafts = extractMaterialSegments({
+        materialId: mat.id,
+        content: mat.content,
+        coordinateMap: check.coordinateMap,
+      });
+      for (const d of drafts) {
+        let resolvedPersonId: string | null = null;
+        let speakerStatus = d.speakerStatus;
+        if (d.rawSpeakerLabel) {
+          const base = d.rawSpeakerLabel.replace(/[（(][^）)]*[)）]/g, "").trim();
+          const ns = normalizeToken(d.rawSpeakerLabel);
+          const nb = normalizeToken(base);
+          if (ambiguousAliases.has(ns) || ambiguousAliases.has(nb)) {
+            speakerStatus = "unresolved";
+          } else {
+            resolvedPersonId =
+              uniqueAliasToPersonId.get(ns) ?? uniqueAliasToPersonId.get(nb) ?? null;
+          }
+        }
+        fallbackItems.push({
+          id: d.id,
+          projectId: bound.projectId,
+          materialId: mat.id,
+          materialTitle: mat.title,
+          contentHash: check.contentHash,
+          parseVersion: check.parseVersion,
+          ordinal: d.ordinal,
+          rawSpeakerLabel: d.rawSpeakerLabel,
+          speakerStatus,
+          resolvedPersonId,
+          occurredAt: d.occurredAtText,
+          lineStart: d.lineStart,
+          lineEnd: d.lineEnd,
+          startOffset: d.startOffset,
+          endOffset: d.endOffset,
+          rawStartOffset: d.rawStartOffset,
+          rawEndOffset: d.rawEndOffset,
+          paragraphIndex: d.paragraphIndex,
+          sheetName: d.sheetName,
+          cellRef: d.cellRef,
+          text: d.text,
+        });
+      }
+    }
+    try {
+      syncMaterialSegmentsForProject(bound.projectId, currentRev);
+    } catch {}
+    return {
+      segments: fallbackItems,
+      snapshotFallbackUsed: true,
+      unavailableMaterialIds,
+    };
+  }
+
+  const matOrder = new Map(validMats.map((m, idx) => [m.id, idx]));
+  const ordered = [...indexedRows].sort(
+    (a, b) =>
+      (matOrder.get(a.materialId) ?? 0) - (matOrder.get(b.materialId) ?? 0) ||
+      a.ordinal - b.ordinal,
+  );
+
+  return {
+    segments: ordered.map((r) => ({
+      id: r.id,
+      projectId: r.projectId,
+      materialId: r.materialId,
+      materialTitle: matTitleMap.get(r.materialId) ?? r.materialId,
+      contentHash: r.contentHash,
+      parseVersion: r.parseVersion,
+      ordinal: r.ordinal,
+      rawSpeakerLabel: r.rawSpeakerLabel,
+      speakerStatus: r.speakerStatus,
+      resolvedPersonId: r.resolvedPersonId,
+      occurredAt: r.occurredAtText,
+      lineStart: r.lineStart,
+      lineEnd: r.lineEnd,
+      startOffset: r.startOffset,
+      endOffset: r.endOffset,
+      rawStartOffset: r.rawStartOffset,
+      rawEndOffset: r.rawEndOffset,
+      paragraphIndex: r.paragraphIndex,
+      sheetName: r.sheetName,
+      cellRef: r.cellRef,
+      text: r.text,
+    })),
+    snapshotFallbackUsed: false,
+    unavailableMaterialIds,
+  };
+}
+
+export interface SearchMaterialMessagesResult {
+  hits: Array<MaterialSegmentItem & { score: number; isPublishedFactBacked: boolean }>;
+  totalCandidates: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+  searchStatus: "complete" | "not_found" | "budget_truncated" | "source_unavailable";
+  snapshotFallbackUsed: boolean;
+  legacyFallbackUsed: boolean;
+  unavailableMaterialIds: string[];
+}
+
+export function searchMaterialMessages(params: {
+  scope: BoundTurnScope;
+  query: string;
+  limit?: number;
+  cursor?: string | null;
+  maxTokenBudgetChars?: number;
+}): SearchMaterialMessagesResult {
+  const { scope } = params;
+  const limit = Math.min(20, Math.max(1, params.limit ?? 8));
+  const budgetChars = Math.max(200, params.maxTokenBudgetChars ?? 4200);
+  const offset = Math.max(0, Number.parseInt(params.cursor ?? "0", 10) || 0);
+
+  if (!getHarnessFeatureFlag("ah02_segments_index")) {
+    const allowedMatSet = scope.allowedMaterialIds ? new Set(scope.allowedMaterialIds) : null;
+    const facts = db
+      .select()
+      .from(structuredFacts)
+      .where(eq(structuredFacts.projectId, scope.projectId))
+      .all()
+      .filter((f) => !f.supersededByFactId);
+    const terms = expandGlossaryAndTokens(params.query).map(normalizeToken).filter(Boolean);
+    const fallbackHits: Array<
+      MaterialSegmentItem & { score: number; isPublishedFactBacked: boolean }
+    > = [];
+    for (const fact of facts) {
+      for (const anc of fact.evidenceJson) {
+        if (allowedMatSet && !allowedMatSet.has(anc.materialId)) continue;
+        const hay = normalizeToken(
+          `${fact.title} ${fact.statement} ${anc.quote} ${anc.speaker ?? ""}`,
+        );
+        if (terms.length > 0 && !terms.some((t) => hay.includes(t))) continue;
+        const mat = db
+          .select()
+          .from(sourceMaterials)
+          .where(
+            and(
+              eq(sourceMaterials.id, anc.materialId),
+              eq(sourceMaterials.projectId, scope.projectId),
+            ),
+          )
+          .get();
+        if (!mat) continue;
+        const integrity = verifyMaterialRawIntegrity(scope.projectId, mat.id, mat.content);
+        if (!integrity.ok) continue;
+        fallbackHits.push({
+          id: `${mat.id}:fact:${fact.id}`,
+          projectId: scope.projectId,
+          materialId: mat.id,
+          materialTitle: mat.title,
+          contentHash: integrity.contentHash,
+          parseVersion: anc.parseVersion ?? integrity.parseVersion,
+          ordinal: 1,
+          rawSpeakerLabel: anc.speaker ?? null,
+          speakerStatus: anc.speaker ? "explicit" : "narration",
+          resolvedPersonId: null,
+          occurredAt: anc.timestamp ?? null,
+          lineStart: anc.lineStart ?? 1,
+          lineEnd: anc.lineStart ?? 1,
+          startOffset: anc.startOffset ?? 0,
+          endOffset: anc.endOffset ?? anc.quote.length,
+          rawStartOffset: anc.rawStartOffset ?? null,
+          rawEndOffset: anc.rawEndOffset ?? null,
+          paragraphIndex: anc.paragraphIndex ?? null,
+          sheetName: anc.sheetName ?? null,
+          cellRef: anc.cellRef ?? null,
+          text: anc.quote,
+          score: 10,
+          isPublishedFactBacked: true,
+        });
+      }
+    }
+    const pageSlice = fallbackHits.slice(offset, offset + limit);
+    const hasMore = offset + pageSlice.length < fallbackHits.length;
+    return {
+      hits: pageSlice,
+      totalCandidates: fallbackHits.length,
+      hasMore,
+      nextCursor: hasMore ? String(offset + pageSlice.length) : null,
+      searchStatus:
+        fallbackHits.length === 0 ? "not_found" : hasMore ? "budget_truncated" : "complete",
+      snapshotFallbackUsed: false,
+      legacyFallbackUsed: true,
+      unavailableMaterialIds: [],
+    };
+  }
+
+  const loaded = loadFreshSegmentsForScopedMaterials(scope);
+  if (loaded.segments.length === 0) {
+    return {
+      hits: [],
+      totalCandidates: 0,
+      hasMore: false,
+      nextCursor: null,
+      searchStatus: loaded.unavailableMaterialIds.length > 0 ? "source_unavailable" : "not_found",
+      snapshotFallbackUsed: loaded.snapshotFallbackUsed,
+      legacyFallbackUsed: false,
+      unavailableMaterialIds: loaded.unavailableMaterialIds,
+    };
+  }
+
+  const rawTokens = expandGlossaryAndTokens(params.query);
+  const { personIdToNames } = resolveProjectPersonAliasMapOn(sqlite, scope.projectId);
+  const expandedTokens = new Set<string>(rawTokens.map(normalizeToken).filter(Boolean));
+
+  for (const [, names] of personIdToNames.entries()) {
+    const normNames = names.map(normalizeToken).filter(Boolean);
+    if (
+      normNames.some((nn) => [...expandedTokens].some((qt) => qt.includes(nn) || nn.includes(qt)))
+    ) {
+      for (const nn of normNames) expandedTokens.add(nn);
+    }
+  }
+
+  const zhBigrams: string[] = [];
+  const zhClean = params.query.replace(/[^\u4e00-\u9fa5]/g, "");
+  for (let i = 0; i < zhClean.length - 1; i++) {
+    const bg = zhClean.slice(i, i + 2);
+    if (!/^(请问|什么|怎么|何时|谁说|是否|有没|没有|哪位|哪个|多少)$/.test(bg)) {
+      zhBigrams.push(bg);
+    }
+  }
+  const numTokens = params.query.match(/\d+(?:\.\d+)?/g) ?? [];
+  for (const num of numTokens) expandedTokens.add(num);
+
+  const publishedFactMatIds = new Set(
+    db
+      .select({ evidenceJson: structuredFacts.evidenceJson })
+      .from(structuredFacts)
+      .where(eq(structuredFacts.projectId, scope.projectId))
+      .all()
+      .flatMap((f) => f.evidenceJson.map((e) => e.materialId)),
+  );
+
+  const scored: Array<MaterialSegmentItem & { score: number; isPublishedFactBacked: boolean }> = [];
+  const tokenList = [...expandedTokens].filter((t) => t.length >= 1);
+
+  for (const seg of loaded.segments) {
+    const aliasNames = seg.resolvedPersonId
+      ? (personIdToNames.get(seg.resolvedPersonId) ?? [])
+      : [];
+    const hayNorm = normalizeToken(
+      `${seg.materialTitle} ${seg.rawSpeakerLabel ?? ""} ${aliasNames.join(" ")} ${seg.occurredAt ?? ""} ${seg.sheetName ?? ""} ${seg.cellRef ?? ""} ${seg.text}`,
+    );
+    let score = 0;
+    if (tokenList.length === 0 && zhBigrams.length === 0) {
+      score = 1;
+    } else {
+      for (const tk of tokenList) {
+        if (tk.length >= 2 && hayNorm.includes(tk)) {
+          score += tk.length >= 3 ? 8 : 5;
+          if (normalizeToken(seg.text).includes(tk)) score += 4;
+        } else if (/^\d+$/.test(tk) && hayNorm.includes(tk)) {
+          score += 6;
+        }
+      }
+      for (const bg of zhBigrams) {
+        if (hayNorm.includes(bg)) {
+          score += 3;
+        }
+      }
+    }
+    if (score <= 0) continue;
+    const isPublishedFactBacked = publishedFactMatIds.has(seg.materialId);
+    if (isPublishedFactBacked) score += 1;
+    scored.push({
+      ...seg,
+      score,
+      isPublishedFactBacked,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.ordinal - b.ordinal);
+  const top40 = scored.slice(0, 40);
+
+  const deduped: typeof top40 = [];
+  const seenKeyToSpeaker = new Map<string, string>();
+  for (const item of top40) {
+    const normBody = normalizeToken(item.text.replace(/^[^：:]{1,20}[：:]/, ""));
+    const speakerKey = item.rawSpeakerLabel ?? item.materialId;
+    const prevSpeaker = seenKeyToSpeaker.get(normBody);
+    if (prevSpeaker && prevSpeaker === speakerKey && normBody.length > 6) {
+      continue;
+    }
+    seenKeyToSpeaker.set(normBody, speakerKey);
+    deduped.push(item);
+  }
+
+  if (deduped.length === 0) {
+    return {
+      hits: [],
+      totalCandidates: 0,
+      hasMore: false,
+      nextCursor: null,
+      searchStatus: loaded.unavailableMaterialIds.length > 0 ? "source_unavailable" : "not_found",
+      snapshotFallbackUsed: loaded.snapshotFallbackUsed,
+      legacyFallbackUsed: false,
+      unavailableMaterialIds: loaded.unavailableMaterialIds,
+    };
+  }
+
+  const paged: typeof deduped = [];
+  let usedChars = 0;
+  let nextIdx = offset;
+  while (nextIdx < deduped.length && paged.length < limit) {
+    const cand = deduped[nextIdx];
+    if (!cand) break;
+    if (paged.length > 0 && usedChars + cand.text.length > budgetChars) {
+      break;
+    }
+    paged.push(cand);
+    usedChars += cand.text.length;
+    nextIdx += 1;
+  }
+
+  const hasMore = nextIdx < deduped.length;
+  return {
+    hits: paged,
+    totalCandidates: deduped.length,
+    hasMore,
+    nextCursor: hasMore ? String(nextIdx) : null,
+    searchStatus: hasMore ? "budget_truncated" : "complete",
+    snapshotFallbackUsed: loaded.snapshotFallbackUsed,
+    legacyFallbackUsed: false,
+    unavailableMaterialIds: loaded.unavailableMaterialIds,
+  };
+}
+
+export function readMaterialSegmentContext(params: {
+  scope: BoundTurnScope;
+  segmentId: string;
+  before?: number;
+  after?: number;
+}):
+  | {
+      ok: true;
+      target: MaterialSegmentItem;
+      beforeSegments: MaterialSegmentItem[];
+      afterSegments: MaterialSegmentItem[];
+      snapshotFallbackUsed: boolean;
+    }
+  | {
+      ok: false;
+      error: string;
+      code: "forbidden" | "not_found" | "source_unavailable" | "disabled";
+    } {
+  if (!getHarnessFeatureFlag("ah02_segments_index")) {
+    return {
+      ok: false,
+      code: "disabled",
+      error: "发言级消息索引已关闭，当前仅提供已核实记录读取",
+    };
+  }
+
+  const before = Math.min(5, Math.max(0, params.before ?? 2));
+  const after = Math.min(5, Math.max(0, params.after ?? 2));
+  const loaded = loadFreshSegmentsForScopedMaterials(params.scope);
+
+  const target = loaded.segments.find((s) => s.id === params.segmentId);
+  if (!target) {
+    const matPrefix = params.segmentId.split(":")[0] ?? "";
+    if (loaded.unavailableMaterialIds.includes(matPrefix)) {
+      return {
+        ok: false,
+        code: "source_unavailable",
+        error: `原件完整性校验失败，源不可用：${matPrefix}`,
+      };
+    }
+    const otherSeg = db
+      .select({ projectId: materialSegments.projectId })
+      .from(materialSegments)
+      .where(eq(materialSegments.id, params.segmentId))
+      .get();
+    if (otherSeg && otherSeg.projectId !== params.scope.projectId) {
+      return { ok: false, code: "forbidden", error: "禁止跨项目读取消息片段上下文" };
+    }
+    return { ok: false, code: "not_found", error: `未找到消息片段：${params.segmentId}` };
+  }
+
+  const sameMaterial = loaded.segments
+    .filter((s) => s.materialId === target.materialId)
+    .sort((a, b) => a.ordinal - b.ordinal);
+  const idx = sameMaterial.findIndex((s) => s.id === target.id);
+  const beforeSegments = sameMaterial.slice(Math.max(0, idx - before), idx);
+  const afterSegments = sameMaterial.slice(idx + 1, idx + 1 + after);
+
+  return {
+    ok: true,
+    target,
+    beforeSegments,
+    afterSegments,
+    snapshotFallbackUsed: loaded.snapshotFallbackUsed,
+  };
+}
+
+export function resolveScopedEvidence(params: {
+  scope: BoundTurnScope;
+  evidenceId?: string;
+  materialId: string;
+  quote: string;
+  segmentId?: string | null;
+  startOffset?: number;
+  endOffset?: number;
+  occurrenceIndex?: number;
+  speaker?: string | null;
+  occurredAt?: string | null;
+  paragraphIndex?: number;
+  sheetName?: string;
+  cellRef?: string;
+}):
+  | { ok: true; evidence: HarnessEvidenceItem }
+  | {
+      ok: false;
+      ambiguous?: boolean;
+      code:
+        | "forbidden"
+        | "not_found"
+        | "source_unavailable"
+        | "verbatim_mismatch"
+        | "ambiguous_duplicate"
+        | "metadata_mismatch";
+      error: string;
+    } {
+  const { scope } = params;
+  if (scope.allowedMaterialIds && !scope.allowedMaterialIds.includes(params.materialId)) {
+    return {
+      ok: false,
+      code: "forbidden",
+      error: `材料不在本轮选定范围内：${params.materialId}`,
+    };
+  }
+
+  const mat = db
+    .select()
+    .from(sourceMaterials)
+    .where(
+      and(
+        eq(sourceMaterials.id, params.materialId),
+        eq(sourceMaterials.projectId, scope.projectId),
+      ),
+    )
+    .get();
+  if (!mat) {
+    return {
+      ok: false,
+      code: "forbidden",
+      error: `材料不存在或无权访问：${params.materialId}`,
+    };
+  }
+
+  const integrity = verifyMaterialRawIntegrity(scope.projectId, mat.id, mat.content);
+  if (!integrity.ok) {
+    return {
+      ok: false,
+      code: "source_unavailable",
+      error: integrity.error ?? `原件不可用：${mat.id}`,
+    };
+  }
+
+  const needle = params.quote.trim();
+  if (!needle) {
+    return { ok: false, code: "verbatim_mismatch", error: "引文不能为空" };
+  }
+
+  if (!getHarnessFeatureFlag("ah02_segments_index")) {
+    const backed = db
+      .select({ evidenceJson: structuredFacts.evidenceJson })
+      .from(structuredFacts)
+      .where(eq(structuredFacts.projectId, scope.projectId))
+      .all()
+      .flatMap((f) => f.evidenceJson)
+      .find(
+        (e) => e.materialId === mat.id && (e.quote.includes(needle) || needle.includes(e.quote)),
+      );
+    if (!backed && params.startOffset === undefined) {
+      return {
+        ok: false,
+        code: "not_found",
+        error: "新消息索引已关闭，且该引文不在原有已核实记录中",
+      };
+    }
+  }
+
+  const loaded = loadFreshSegmentsForScopedMaterials(scope);
+  const matSegs = loaded.segments.filter((s) => s.materialId === mat.id);
+
+  const occurrences: number[] = [];
+  let from = 0;
+  while (from <= mat.content.length - needle.length) {
+    const pos = mat.content.indexOf(needle, from);
+    if (pos === -1) break;
+    occurrences.push(pos);
+    from = pos + 1;
+  }
+
+  if (occurrences.length === 0) {
+    return {
+      ok: false,
+      code: "verbatim_mismatch",
+      error: `原句未逐字出现在材料 ${mat.id} 中：「${needle}」`,
+    };
+  }
+
+  let chosenStart: number | null = null;
+
+  if (params.startOffset !== undefined || params.endOffset !== undefined) {
+    const s = params.startOffset ?? -1;
+    const e = params.endOffset ?? -1;
+    if (!Number.isInteger(s) || !Number.isInteger(e) || s < 0 || e <= s || e > mat.content.length) {
+      return {
+        ok: false,
+        code: "verbatim_mismatch",
+        error: `引文偏移越界：[${s}, ${e})`,
+      };
+    }
+    if (mat.content.slice(s, e) !== needle) {
+      return {
+        ok: false,
+        code: "verbatim_mismatch",
+        error: `引文偏移 [${s}, ${e}) 与文本不匹配`,
+      };
+    }
+    chosenStart = s;
+  } else if (params.segmentId) {
+    const seg = matSegs.find((s) => s.id === params.segmentId);
+    if (!seg) {
+      return {
+        ok: false,
+        code: "metadata_mismatch",
+        error: `片段 ID 不存在或不属于材料 ${mat.id}：${params.segmentId}`,
+      };
+    }
+    const inSeg = occurrences.filter(
+      (pos) => pos >= seg.startOffset && pos + needle.length <= seg.endOffset,
+    );
+    if (inSeg.length === 0) {
+      return {
+        ok: false,
+        code: "verbatim_mismatch",
+        error: `引文未出现在指定片段 ${params.segmentId} 区间内`,
+      };
+    }
+    if (inSeg.length > 1 && params.occurrenceIndex === undefined) {
+      return {
+        ok: false,
+        ambiguous: true,
+        code: "ambiguous_duplicate",
+        error: `同一片段内重复出现 ${inSeg.length} 次，缺少偏移坐标无法唯一定位`,
+      };
+    }
+    chosenStart =
+      params.occurrenceIndex !== undefined
+        ? (inSeg[params.occurrenceIndex] ?? null)
+        : (inSeg[0] ?? null);
+  } else if (params.occurrenceIndex !== undefined) {
+    if (params.occurrenceIndex < 0 || params.occurrenceIndex >= occurrences.length) {
+      return {
+        ok: false,
+        code: "metadata_mismatch",
+        error: `occurrenceIndex=${params.occurrenceIndex} 越界`,
+      };
+    }
+    chosenStart = occurrences[params.occurrenceIndex] ?? null;
+  } else if (occurrences.length === 1) {
+    chosenStart = occurrences[0] ?? null;
+  } else {
+    const coordMap = integrity.coordinateMap;
+    const scoredOccs = occurrences.map((pos) => {
+      let score = 0;
+      const end = pos + needle.length;
+      const coveringSeg = matSegs.find((s) => pos >= s.startOffset && end <= s.endOffset);
+      if (params.speaker?.trim() && coveringSeg?.rawSpeakerLabel) {
+        if (coveringSeg.rawSpeakerLabel.includes(params.speaker.trim())) score += 6;
+      }
+      if (params.occurredAt?.trim() && coveringSeg?.occurredAt) {
+        if (coveringSeg.occurredAt.includes(params.occurredAt.trim())) score += 6;
+      }
+      if (params.paragraphIndex !== undefined && coordMap?.paragraphs) {
+        const p = coordMap.paragraphs.find((pa) => pa.index === params.paragraphIndex);
+        if (p && pos >= p.startOffset && end <= p.endOffset) score += 10;
+      }
+      if (params.sheetName && params.cellRef && coordMap?.cells) {
+        const c = coordMap.cells.find(
+          (ce) => ce.sheetName === params.sheetName && ce.cellRef === params.cellRef,
+        );
+        if (c && pos >= c.startOffset && end <= c.endOffset) score += 12;
+      }
+      return { pos, score };
+    });
+    scoredOccs.sort((a, b) => b.score - a.score);
+    const first = scoredOccs[0];
+    const second = scoredOccs[1];
+    if (!first || first.score === 0 || (second && second.score === first.score)) {
+      return {
+        ok: false,
+        ambiguous: true,
+        code: "ambiguous_duplicate",
+        error: `原句在材料 ${mat.id} 中重复出现 ${occurrences.length} 次且缺少唯一坐标，需待核实`,
+      };
+    }
+    chosenStart = first.pos;
+  }
+
+  if (chosenStart === null) {
+    return { ok: false, code: "verbatim_mismatch", error: "无法唯一定位引文" };
+  }
+
+  const chosenEnd = chosenStart + needle.length;
+  const coveringSeg =
+    matSegs.find((s) => chosenStart >= s.startOffset && chosenEnd <= s.endOffset) ??
+    matSegs.find((s) => s.startOffset < chosenEnd && s.endOffset > chosenStart) ??
+    null;
+
+  if (params.occurredAt?.trim()) {
+    const ts = params.occurredAt.trim();
+    const inSegTime = coveringSeg?.occurredAt?.includes(ts) ?? false;
+    const inSegText = coveringSeg?.text.includes(ts) ?? false;
+    const inMatTime = mat.recordedAt.includes(ts) || mat.content.includes(ts);
+    if (!inSegTime && !inSegText && !inMatTime) {
+      return {
+        ok: false,
+        code: "metadata_mismatch",
+        error: `引文时间「${ts}」未出现在原件中，禁止虚构时间`,
+      };
+    }
+  }
+
+  const { personIdToNames } = resolveProjectPersonAliasMapOn(sqlite, scope.projectId);
+  if (params.speaker?.trim()) {
+    const sp = params.speaker.trim();
+    const rawLabel = coveringSeg?.rawSpeakerLabel ?? null;
+    const resolvedNames = coveringSeg?.resolvedPersonId
+      ? (personIdToNames.get(coveringSeg.resolvedPersonId) ?? [])
+      : [];
+    const speakerMatchesSeg =
+      (rawLabel && (rawLabel === sp || rawLabel.includes(sp) || sp.includes(rawLabel))) ||
+      resolvedNames.some((n) => n === sp || n.includes(sp)) ||
+      mat.sourceAuthor.includes(sp) ||
+      (coveringSeg?.text.includes(sp) ?? false);
+    if (!speakerMatchesSeg) {
+      return {
+        ok: false,
+        code: "metadata_mismatch",
+        error: `说话人「${sp}」与原件片段（${rawLabel ?? "无字面说话人"}）不一致`,
+      };
+    }
+  }
+
+  let matchedSheetName: string | null = coveringSeg?.sheetName ?? null;
+  let matchedCellRef: string | null = coveringSeg?.cellRef ?? null;
+  let matchedParaIdx: number | null = coveringSeg?.paragraphIndex ?? null;
+
+  const coordMap = integrity.coordinateMap;
+  if (coordMap?.format === "table" && coordMap.cells && coordMap.cells.length > 0) {
+    const exactCell = coordMap.cells.find(
+      (c) => chosenStart >= c.startOffset && chosenEnd <= c.endOffset,
+    );
+    if (params.sheetName || params.cellRef) {
+      const rangeParts = params.cellRef ? params.cellRef.split(":") : [];
+      if (rangeParts.length === 2 && rangeParts[0] && rangeParts[1]) {
+        const startCell = coordMap.cells.find(
+          (c) =>
+            (!params.sheetName || c.sheetName === params.sheetName) && c.cellRef === rangeParts[0],
+        );
+        const endCell = coordMap.cells.find(
+          (c) =>
+            (!params.sheetName || c.sheetName === params.sheetName) && c.cellRef === rangeParts[1],
+        );
+        if (
+          !startCell ||
+          !endCell ||
+          startCell.sheetName !== endCell.sheetName ||
+          chosenStart < Math.max(0, startCell.startOffset - 3) ||
+          chosenEnd > endCell.endOffset + 3
+        ) {
+          return {
+            ok: false,
+            code: "metadata_mismatch",
+            error: `表格单元格范围坐标不匹配：${params.sheetName ?? ""}!${params.cellRef ?? ""}`,
+          };
+        }
+        matchedSheetName = exactCell ? exactCell.sheetName : startCell.sheetName;
+        matchedCellRef = exactCell ? exactCell.cellRef : `${startCell.cellRef}:${endCell.cellRef}`;
+      } else {
+        const explicit = coordMap.cells.find(
+          (c) =>
+            (!params.sheetName || c.sheetName === params.sheetName) &&
+            (!params.cellRef || c.cellRef === params.cellRef),
+        );
+        if (!explicit || chosenStart < explicit.startOffset || chosenEnd > explicit.endOffset) {
+          return {
+            ok: false,
+            code: "metadata_mismatch",
+            error: `表格单元格坐标不匹配：${params.sheetName ?? ""}!${params.cellRef ?? ""}`,
+          };
+        }
+        matchedSheetName = explicit.sheetName;
+        matchedCellRef = explicit.cellRef;
+      }
+    } else if (exactCell) {
+      matchedSheetName = exactCell.sheetName;
+      matchedCellRef = exactCell.cellRef;
+    }
+  } else if (coordMap?.paragraphs && coordMap.paragraphs.length > 0) {
+    const exactPara = coordMap.paragraphs.find(
+      (p) => chosenStart >= p.startOffset && chosenEnd <= p.endOffset,
+    );
+    if (params.paragraphIndex !== undefined) {
+      if (!exactPara || exactPara.index !== params.paragraphIndex) {
+        return {
+          ok: false,
+          code: "metadata_mismatch",
+          error: `段落坐标 paragraphIndex=${params.paragraphIndex} 不匹配`,
+        };
+      }
+      matchedParaIdx = exactPara.index;
+    } else if (exactPara) {
+      matchedParaIdx = exactPara.index;
+    }
+  }
+
+  const rawSpan = mapNormalizedSpanToRaw(coordMap, chosenStart, chosenEnd);
+  const lineStart = lineNumberAtOffset(mat.content, chosenStart);
+  const lineEnd = lineNumberAtOffset(mat.content, Math.max(chosenStart, chosenEnd - 1));
+
+  return {
+    ok: true,
+    evidence: {
+      id:
+        params.evidenceId ?? `ev-${sha256Hex(`${mat.id}:${chosenStart}:${chosenEnd}`).slice(0, 8)}`,
+      projectId: scope.projectId,
+      materialId: mat.id,
+      materialTitle: mat.title,
+      segmentId: coveringSeg?.id ?? null,
+      contentHash: integrity.contentHash,
+      parseVersion: integrity.parseVersion,
+      lineStart,
+      lineEnd,
+      startOffset: chosenStart,
+      endOffset: chosenEnd,
+      rawStartOffset: rawSpan.rawStartOffset,
+      rawEndOffset: rawSpan.rawEndOffset,
+      paragraphIndex: matchedParaIdx,
+      sheetName: matchedSheetName,
+      cellRef: matchedCellRef,
+      speaker: coveringSeg?.rawSpeakerLabel ?? params.speaker ?? null,
+      resolvedPersonId: coveringSeg?.resolvedPersonId ?? null,
+      occurredAt: coveringSeg?.occurredAt ?? params.occurredAt ?? null,
+      quote: needle,
+    },
   };
 }

@@ -5,6 +5,7 @@ import type {
   AnchoredEvidenceLocation,
   ArchiveDecisionKind,
   ArchiveExtractionOutput,
+  ArchiveGroupCounts,
   ArchiveImpactPlan,
   ArchiveJobResultSummary,
   ChatNoteChange,
@@ -23,6 +24,7 @@ import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { verifyDraftsAgainstPolicy } from "../agent/cangting-skill.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
+  type ArchivePlanItemRow,
   type MaterialRow,
   type ProjectRow,
   type VaultNoteRow,
@@ -31,6 +33,7 @@ import {
   archiveJobDecisions,
   archiveJobEvents,
   archiveJobs,
+  archivePlanItems,
   chatMessages,
   knowledgeCards,
   peopleProfiles,
@@ -48,9 +51,16 @@ import {
 import { indexProjectDerivedData } from "./derived-index.js";
 import {
   type ConfirmationResolution,
-  buildArchiveImpactPlan,
+  planGroupedArchiveExtraction,
   resolveStrictEvidenceQuote,
 } from "./impact-planner.js";
+import {
+  type RenderedBlockOutcome,
+  canonicalProjectNotePaths,
+  inferFactTargetNotesAndBlocks,
+  persistNoteBlocksInTx,
+  renderMarkdownFromControlledBlocks,
+} from "./note-blocks.js";
 
 export type PublishCrashPoint =
   | "before_rename"
@@ -579,6 +589,15 @@ interface CandidateFileEntry {
   content: string;
   tags: string[];
   wikilinks: string[];
+  blocks?: RenderedBlockOutcome[];
+}
+
+export interface PartialPublishPendingMeta {
+  waitingReason: string;
+  pendingConfirmation: PendingConfirmation;
+  groupCounts: ArchiveGroupCounts;
+  publishedPlanItemIds: string[];
+  pendingPlanItemIds: string[];
 }
 
 export interface PublishCandidatePayload {
@@ -591,10 +610,18 @@ export interface PublishCandidatePayload {
   modelName: string;
   facts: ValidatedFactChange[];
   people: ValidatedPersonChange[];
+  linkUpdates?: Array<{
+    existingFactId: string;
+    anchors: AnchoredEvidenceLocation[];
+    sources: FactSourceRecord[];
+  }>;
   files: CandidateFileEntry[];
   assistantSummary: string;
   decision?: ArchiveDecisionKind;
   impactPlan?: ArchiveImpactPlan;
+  groupCounts?: ArchiveGroupCounts;
+  publishedPlanItemIds?: string[];
+  partialPublishPending?: PartialPublishPendingMeta | null;
   allowManualOverridePaths?: string[];
   confirmationOperator?: string;
   confirmationAction?: string;
@@ -611,13 +638,15 @@ function extractWikilinksLocal(markdown: string): string[] {
   return [...links];
 }
 
-function renderMinimalBackgroundMarkdown(params: {
+function renderBlockedBackgroundMarkdown(params: {
   project: ProjectRow;
+  notePath: string;
   summary: string;
   stage: string;
   facts: ValidatedFactChange[];
   people: ValidatedPersonChange[];
-}): string {
+  allowOverwriteLockedBlockIds?: Set<string>;
+}): { markdown: string; blocks: RenderedBlockOutcome[] } {
   const codeLabel = params.project.code ? `（${params.project.code}）` : "";
   const peopleLinks =
     params.people.length > 0 ? params.people.map((p) => `[[${p.name}]]`).join("、") : "暂无";
@@ -628,34 +657,183 @@ function renderMinimalBackgroundMarkdown(params: {
       return `- **${f.title}**：${f.statement}${meta ? `（${meta}）` : ""}`;
     })
     .join("\n");
+  const capabilityFacts = params.facts.filter(
+    (f) =>
+      f.category === "capability_boundary" ||
+      f.category === "missing_param" ||
+      /能力|边界|风险|阻塞|参数|研发|浑水|能见度|清理|声呐/.test(
+        `${f.subject} ${f.predicate} ${f.title} ${f.statement}`,
+      ),
+  );
+  const capLines = capabilityFacts.map((f) => `- **${f.title}**：${f.statement}`).join("\n");
 
-  return `---
+  const frontmatter = `---
 title: ${params.project.code ? `${params.project.code} ` : ""}项目背景与能力边界
 project_id: ${params.project.id}
 project_code: ${params.project.code}
 stage: ${JSON.stringify(params.stage)}
 tags: ${JSON.stringify(["项目背景", "能力边界", ...(params.project.code ? [params.project.code] : [])])}
----
+---`;
 
-# ${params.project.name}${codeLabel}— 项目背景与能力边界
+  const headerBlock = `# ${params.project.name}${codeLabel}— 项目背景与能力边界
 
-> 业主单位：${params.project.ownerOrg || "待补充"} · 渠道代理：${params.project.channelOrg ?? "待补充"} · 涉及人员：${peopleLinks}
+> 业主单位：${params.project.ownerOrg || "待补充"} · 渠道代理：${params.project.channelOrg ?? "待补充"} · 涉及人员：${peopleLinks}`;
 
-## 最新真相摘要
-${params.summary}
-
-- **当前阶段**：${params.stage || "待确认"}
-
-## 已核实事实要点
-${factLines || "- 暂无已核实事实"}
-`;
+  return renderMarkdownFromControlledBlocks({
+    projectId: params.project.id,
+    notePath: params.notePath,
+    frontmatter,
+    headerBlock,
+    allowOverwriteLockedBlockIds: params.allowOverwriteLockedBlockIds,
+    generatedBlocks: [
+      {
+        blockId: "01:overview",
+        heading: "最新真相摘要",
+        content: `${params.summary}\n\n- **当前阶段**：${params.stage || "待确认"}`,
+      },
+      {
+        blockId: "01:facts",
+        heading: "已核实事实要点",
+        content: factLines || "- 暂无已核实事实",
+      },
+      {
+        blockId: "01:capabilities",
+        heading: "能力边界与风险提示",
+        content: capLines || "- 暂无新增能力边界或缺失参数记录",
+      },
+    ],
+  });
 }
 
-function renderMinimalFactsMarkdown(params: {
+function renderBlockedProgressMarkdown(params: {
   project: ProjectRow;
+  notePath: string;
+  stage: string;
+  facts: ValidatedFactChange[];
+  allowOverwriteLockedBlockIds?: Set<string>;
+}): { markdown: string; blocks: RenderedBlockOutcome[] } {
+  const codeLabel = params.project.code ? `（${params.project.code}）` : "";
+  const budgetFacts = params.facts.filter((f) =>
+    /预算|报价|上限|总价|金额|底价/.test(`${f.subject} ${f.predicate} ${f.title}`),
+  );
+  const requestFacts = params.facts.filter(
+    (f) =>
+      f.category === "confirmed_action" ||
+      /回复|请求|推进|阶段|节点|截止|下周|周[一二三四五六日天]/.test(
+        `${f.subject} ${f.predicate} ${f.title} ${f.statement}`,
+      ),
+  );
+
+  const budgetContent =
+    budgetFacts.length > 0
+      ? budgetFacts.map((f) => `- **${f.title}**：${f.statement}`).join("\n")
+      : `- **当前参考预算**：${params.project.estimatedAmount || "待补充"}`;
+
+  const requestContent =
+    requestFacts.length > 0
+      ? requestFacts.map((f) => `- **${f.title}**：${f.statement}`).join("\n")
+      : "- 暂无已核实请求或推进节点";
+
+  const frontmatter = `---
+title: ${params.project.code ? `${params.project.code} ` : ""}项目进展与快照
+project_id: ${params.project.id}
+project_code: ${params.project.code}
+stage: ${JSON.stringify(params.stage)}
+tags: ${JSON.stringify(["项目进展", "快照", ...(params.project.code ? [params.project.code] : [])])}
+---`;
+
+  const headerBlock = `# ${params.project.name}${codeLabel}— 项目进展与快照`;
+
+  return renderMarkdownFromControlledBlocks({
+    projectId: params.project.id,
+    notePath: params.notePath,
+    frontmatter,
+    headerBlock,
+    allowOverwriteLockedBlockIds: params.allowOverwriteLockedBlockIds,
+    generatedBlocks: [
+      {
+        blockId: "02:stage",
+        heading: "当前状态",
+        content: `- **阶段**：${params.stage || "现场信息核实中"}`,
+      },
+      {
+        blockId: "02:budget",
+        heading: "预算口径",
+        content: budgetContent,
+      },
+      {
+        blockId: "02:requests",
+        heading: "客户请求与推进事项",
+        content: requestContent,
+      },
+    ],
+  });
+}
+
+function renderBlockedPeopleOverviewMarkdown(params: {
+  project: ProjectRow;
+  notePath: string;
+  members: Array<{
+    name: string;
+    org: string;
+    roleType: string;
+    relationLabel: string;
+    redlines: string[];
+  }>;
+  allowOverwriteLockedBlockIds?: Set<string>;
+}): { markdown: string; blocks: RenderedBlockOutcome[] } {
+  const codeLabel = params.project.code ? `（${params.project.code}）` : "";
+  const memberLines =
+    params.members.length > 0
+      ? params.members
+          .map(
+            (m) =>
+              `- [[${m.name}]]（${m.org || "待补充"} · \`${m.roleType}\`）— ${m.relationLabel}`,
+          )
+          .join("\n")
+      : "- 暂无已确认项目关联成员";
+
+  const redlineLines = params.members
+    .flatMap((m) => m.redlines.map((r) => `- [[${m.name}]]：${r}`))
+    .join("\n");
+
+  const frontmatter = `---
+title: ${params.project.code ? `${params.project.code} ` : ""}涉及人员与口径红线
+project_id: ${params.project.id}
+project_code: ${params.project.code}
+tags: ${JSON.stringify(["人物关系", "口径红线", ...(params.project.code ? [params.project.code] : [])])}
+---`;
+
+  const headerBlock = `# ${params.project.name}${codeLabel}— 涉及人员与口径红线`;
+
+  return renderMarkdownFromControlledBlocks({
+    projectId: params.project.id,
+    notePath: params.notePath,
+    frontmatter,
+    headerBlock,
+    allowOverwriteLockedBlockIds: params.allowOverwriteLockedBlockIds,
+    generatedBlocks: [
+      {
+        blockId: "03:members",
+        heading: "项目关联成员",
+        content: memberLines,
+      },
+      {
+        blockId: "03:redlines",
+        heading: "沟通红线摘要",
+        content: redlineLines || "- 遵循默认分口径红线规范",
+      },
+    ],
+  });
+}
+
+function renderBlockedFactsMarkdown(params: {
+  project: ProjectRow;
+  notePath: string;
   facts: ValidatedFactChange[];
   materials: MaterialRow[];
-}): string {
+  allowOverwriteLockedBlockIds?: Set<string>;
+}): { markdown: string; blocks: RenderedBlockOutcome[] } {
   const codeLabel = params.project.code ? `（${params.project.code}）` : "";
   const factBlocks = params.facts
     .map((f) => {
@@ -680,27 +858,42 @@ function renderMinimalFactsMarkdown(params: {
     )
     .join("\n");
 
-  return `---
+  const frontmatter = `---
 title: ${params.project.code ? `${params.project.code} ` : ""}对话历史与事实索引
 project_id: ${params.project.id}
 project_code: ${params.project.code}
 tags: ${JSON.stringify(["对话历史", "事实索引", "溯源", ...(params.project.code ? [params.project.code] : [])])}
----
+---`;
 
-# ${params.project.name}${codeLabel}— 对话历史与事实索引
+  const headerBlock = `# ${params.project.name}${codeLabel}— 对话历史与事实索引`;
 
-## 确定性关键事实（↔ 精确锚定原始对话）
-${factBlocks || "- 暂无事实记录"}
-
-## 已同步原始材料目录
-${materialLines || "- 暂无原始材料"}
-`;
+  return renderMarkdownFromControlledBlocks({
+    projectId: params.project.id,
+    notePath: params.notePath,
+    frontmatter,
+    headerBlock,
+    allowOverwriteLockedBlockIds: params.allowOverwriteLockedBlockIds,
+    generatedBlocks: [
+      {
+        blockId: "04:facts",
+        heading: "确定性关键事实（↔ 精确锚定原始对话）",
+        content: factBlocks || "- 暂无事实记录",
+      },
+      {
+        blockId: "04:materials",
+        heading: "已同步原始材料目录",
+        content: materialLines || "- 暂无原始材料",
+      },
+    ],
+  });
 }
 
-function renderMinimalPersonMarkdown(params: {
+function renderBlockedPersonMarkdown(params: {
+  projectId: string;
   person: ValidatedPersonChange;
   linkedProjects: PersonProjectLink[];
-}): string {
+  allowOverwriteLockedBlockIds?: Set<string>;
+}): { markdown: string; blocks: RenderedBlockOutcome[] } {
   const { person, linkedProjects } = params;
   const quoteLines = person.anchors
     .map(
@@ -709,7 +902,7 @@ function renderMinimalPersonMarkdown(params: {
     )
     .join("\n");
 
-  return `---
+  const frontmatter = `---
 name: ${JSON.stringify(person.name)}
 slug: ${person.slug}
 org: ${JSON.stringify(person.org)}
@@ -718,30 +911,110 @@ unread: true
 redline_alert: ${person.redlines.length > 0}
 projects: ${JSON.stringify(linkedProjects.map((p) => p.projectCode || p.projectId))}
 tags: ${JSON.stringify(["人物档案", person.roleType, ...linkedProjects.map((p) => p.projectCode || p.projectId)])}
----
+---`;
 
-# ${person.name}
+  const headerBlock = `# ${person.name}
 
 - **所属单位**：${person.org || "待补充"}
 - **角色类型**：\`${person.roleType}\`
 - **常用称呼**：${person.aliases.join("、") || person.name}
 - **状态标记**：🔵 有新信息待查阅${person.redlines.length > 0 ? " · 🔴 存在红线告警" : ""}
-- **最新动态摘要**：${person.unreadSummary}
+- **最新动态摘要**：${person.unreadSummary}`;
 
-## 立场判断
-${person.stance || "待补充"}
+  return renderMarkdownFromControlledBlocks({
+    projectId: params.projectId,
+    notePath: person.notePath,
+    frontmatter,
+    headerBlock,
+    allowOverwriteLockedBlockIds: params.allowOverwriteLockedBlockIds,
+    generatedBlocks: [
+      {
+        blockId: "person:stance",
+        heading: "立场判断",
+        content: person.stance || "待补充",
+      },
+      {
+        blockId: "person:concerns",
+        heading: "核心关切",
+        content:
+          person.coreConcerns.length > 0
+            ? person.coreConcerns.map((c) => `- ${c}`).join("\n")
+            : "- 暂无",
+      },
+      {
+        blockId: "person:projects",
+        heading: "关联项目",
+        content: linkedProjects
+          .map(
+            (lp) =>
+              `- [[${lp.projectCode || lp.projectName}]] ${lp.projectName} — ${lp.relationLabel}`,
+          )
+          .join("\n"),
+      },
+      {
+        blockId: "person:quotes",
+        heading: "近期原话出处",
+        content: quoteLines || "- 暂无原话引用",
+      },
+    ],
+  });
+}
 
-## 核心关切
-${person.coreConcerns.length > 0 ? person.coreConcerns.map((c) => `- ${c}`).join("\n") : "- 暂无"}
+function persistTaskPlanItems(
+  taskId: string,
+  incomingItems: ArchivePlanItemRow[],
+): ArchivePlanItemRow[] {
+  const existingRows = db
+    .select()
+    .from(archivePlanItems)
+    .where(eq(archivePlanItems.taskId, taskId))
+    .all();
+  const preservedPublished = existingRows.filter(
+    (r) => r.status === "published" || r.status === "link_only",
+  );
+  const preservedProposalHashes = new Set(preservedPublished.map((r) => r.proposalHash));
 
-## 关联项目
-${linkedProjects
-  .map((lp) => `- [[${lp.projectCode || lp.projectName}]] ${lp.projectName} — ${lp.relationLabel}`)
-  .join("\n")}
+  sqlite.transaction(() => {
+    for (const row of existingRows) {
+      if (row.status !== "published" && row.status !== "link_only") {
+        db.delete(archivePlanItems).where(eq(archivePlanItems.id, row.id)).run();
+      }
+    }
+    for (const item of incomingItems) {
+      if (preservedProposalHashes.has(item.proposalHash) && item.status === "no_op") {
+        continue;
+      }
+      const dup = db
+        .select({ id: archivePlanItems.id })
+        .from(archivePlanItems)
+        .where(eq(archivePlanItems.id, item.id))
+        .get();
+      if (dup) {
+        db.update(archivePlanItems).set(item).where(eq(archivePlanItems.id, item.id)).run();
+      } else {
+        db.insert(archivePlanItems).values(item).run();
+      }
+    }
+  })();
 
-## 近期原话出处
-${quoteLines || "- 暂无原话引用"}
-`;
+  return db
+    .select()
+    .from(archivePlanItems)
+    .where(eq(archivePlanItems.taskId, taskId))
+    .orderBy(asc(archivePlanItems.createdAt))
+    .all();
+}
+
+export function computeTaskGroupCounts(taskId: string): ArchiveGroupCounts {
+  const rows = db.select().from(archivePlanItems).where(eq(archivePlanItems.taskId, taskId)).all();
+  return {
+    publishedCount: rows.filter((r) => r.status === "published" || r.status === "auto_approved")
+      .length,
+    pendingCount: rows.filter((r) => r.status === "pending_confirmation").length,
+    failedCount: rows.filter((r) => r.status === "failed").length,
+    linkOnlyCount: rows.filter((r) => r.status === "link_only").length,
+    noOpCount: rows.filter((r) => r.status === "no_op").length,
+  };
 }
 
 export function validateAndPlanPublishCandidate(params: {
@@ -775,6 +1048,8 @@ export function validateAndPlanPublishCandidate(params: {
         anchors: AnchoredEvidenceLocation[];
       }>;
       assistantSummary: string;
+      pendingConfirmation?: PendingConfirmation | null;
+      waitingReason?: string | null;
     }
   | {
       ok: true;
@@ -827,7 +1102,7 @@ export function validateAndPlanPublishCandidate(params: {
     }
   }
 
-  const impact = buildArchiveImpactPlan({
+  const grouped = planGroupedArchiveExtraction({
     taskId,
     project,
     materials,
@@ -837,22 +1112,56 @@ export function validateAndPlanPublishCandidate(params: {
     confirmation,
   });
 
-  if (impact.pendingConfirmation) {
-    return {
-      ok: false,
-      status: "waiting",
-      errors: [impact.pendingConfirmation.prompt],
-      impactPlan: impact.plan,
-      pendingConfirmation: impact.pendingConfirmation,
-    };
-  }
+  const savedPlanItems = persistTaskPlanItems(taskId, grouped.planItems);
+  const groupCounts = computeTaskGroupCounts(taskId);
+  const pendingRows = savedPlanItems.filter((r) => r.status === "pending_confirmation");
+  const autoRows = savedPlanItems.filter((r) => r.status === "auto_approved");
 
-  if (impact.effectiveFacts.length === 0) {
+  if (
+    grouped.autoFacts.length === 0 &&
+    grouped.autoPeople.length === 0 &&
+    grouped.linkOnlyPairs.length === 0
+  ) {
+    if (pendingRows.length > 0) {
+      return {
+        ok: false,
+        status: "waiting",
+        errors: [grouped.pendingConfirmation?.prompt ?? "存在待确认提案，等待人工裁决"],
+        impactPlan: grouped.impactPlan,
+        pendingConfirmation: grouped.pendingConfirmation,
+      };
+    }
+
+    if (grouped.hardErrors.length > 0) {
+      return {
+        ok: false,
+        status: "rejected",
+        errors: grouped.hardErrors,
+        impactPlan: grouped.impactPlan,
+      };
+    }
+
+    if (
+      !params.forcePublishCandidate &&
+      (groupCounts.noOpCount > 0 ||
+        savedPlanItems.some((r) => r.status === "published" || r.status === "rejected"))
+    ) {
+      return {
+        ok: true,
+        mode: "no-op",
+        impactPlan: grouped.impactPlan,
+        assistantSummary:
+          confirmation?.action === "split"
+            ? "已完成跨项目噪声剥离，独立本项目事实保持已发布版本。"
+            : "本次内容与当前已归档事实及出处完全一致，已记决策日志（no-op），未产生新版本或未读提醒。",
+      };
+    }
+
     return {
       ok: false,
       status: "waiting",
       errors: ["未提取到带逐字证据的确定性事实，已挂起等待确认"],
-      impactPlan: impact.plan,
+      impactPlan: grouped.impactPlan,
     };
   }
 
@@ -906,7 +1215,7 @@ export function validateAndPlanPublishCandidate(params: {
     return list;
   };
 
-  for (const rawFact of impact.effectiveFacts) {
+  for (const rawFact of grouped.autoFacts) {
     const evCheck = extractStrictAnchoredEvidence(rawFact.evidence, materialMap, project.id);
     if (!evCheck.ok) {
       errors.push(...evCheck.errors);
@@ -916,7 +1225,7 @@ export function validateAndPlanPublishCandidate(params: {
     const factId = `fact-${sha256Hex(factKey).slice(0, 10)}`;
     const firstAnchor = evCheck.anchors[0];
     const validFrom = rawFact.validFrom || firstAnchor?.timestamp || null;
-    const supersedesFactId = impact.supersededFactMap.get(factKey) ?? null;
+    const supersedesFactId = grouped.supersededFactMap.get(factKey) ?? null;
     validatedFacts.push({
       id: factId,
       category: rawFact.category,
@@ -940,13 +1249,13 @@ export function validateAndPlanPublishCandidate(params: {
   const validatedPeople: ValidatedPersonChange[] = [];
   const existingPeopleAll = db.select().from(peopleProfiles).all();
 
-  for (const rawPerson of impact.effectivePeople) {
+  for (const rawPerson of grouped.autoPeople) {
     const evCheck = extractStrictAnchoredEvidence(rawPerson.evidence, materialMap, project.id);
     if (!evCheck.ok) {
       errors.push(...evCheck.errors);
       continue;
     }
-    const resChoice = impact.personResolutionMap.get(rawPerson.name);
+    const resChoice = grouped.personResolutionMap.get(rawPerson.name);
     const linkedExisting =
       resChoice?.mode === "link" && resChoice.targetPersonId
         ? existingPeopleAll.find((p) => p.id === resChoice.targetPersonId)
@@ -1022,44 +1331,46 @@ export function validateAndPlanPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
-      impactPlan: impact.plan,
+      impactPlan: grouped.impactPlan,
     };
   }
 
-  if (!params.forcePublishCandidate && impact.plan.overallDecision === "no-op") {
+  const linkUpdates = grouped.linkOnlyPairs.map((pair) => {
+    const evCheck = extractStrictAnchoredEvidence(
+      pair.extractedFact.evidence,
+      materialMap,
+      project.id,
+    );
     return {
-      ok: true,
-      mode: "no-op",
-      impactPlan: impact.plan,
-      assistantSummary:
-        "本次内容与当前已归档事实及出处完全一致，已记决策日志（no-op），未产生新版本或未读提醒。",
+      existingFactId: pair.existingFactId,
+      anchors: evCheck.anchors,
+      sources: buildSources(evCheck.anchors, Boolean(confirmation)),
     };
-  }
+  });
 
-  if (!params.forcePublishCandidate && impact.plan.overallDecision === "link-only") {
-    const linkUpdates = impact.linkOnlyPairs.map((pair) => {
-      const evCheck = extractStrictAnchoredEvidence(
-        pair.extractedFact.evidence,
-        materialMap,
-        project.id,
-      );
-      return {
-        existingFactId: pair.existingFactId,
-        anchors: evCheck.anchors,
-        sources: buildSources(evCheck.anchors, Boolean(confirmation)),
-      };
-    });
-    const personEvidenceUpdates = validatedPeople.map((p) => ({
-      personId: p.id,
-      anchors: p.anchors,
-    }));
+  if (
+    !params.forcePublishCandidate &&
+    validatedFacts.length === 0 &&
+    validatedPeople.length === 0 &&
+    linkUpdates.length > 0
+  ) {
     return {
       ok: true,
       mode: "link-only",
-      impactPlan: impact.plan,
+      impactPlan: grouped.impactPlan,
       linkUpdates,
-      personEvidenceUpdates,
-      assistantSummary: `已为 ${linkUpdates.length} 条已知事实补充新的原句出处（link-only），正文与文件哈希保持不变。`,
+      personEvidenceUpdates: [],
+      assistantSummary:
+        pendingRows.length > 0
+          ? `已为 ${linkUpdates.length} 条已知事实补充新的原句出处（link-only），其余 ${pendingRows.length} 项待确认。`
+          : `已为 ${linkUpdates.length} 条已知事实补充新的原句出处（link-only），正文与文件哈希保持不变。`,
+      pendingConfirmation: pendingRows.length > 0 ? grouped.pendingConfirmation : null,
+      waitingReason:
+        pendingRows.length > 0
+          ? (grouped.firstWaitingReason ??
+            grouped.pendingConfirmation?.kind ??
+            "confirmation_required")
+          : null,
     };
   }
 
@@ -1077,13 +1388,47 @@ export function validateAndPlanPublishCandidate(params: {
   }
   const mergedFacts = [...mergedFactsMap.values()];
 
-  const folder = projectStorageFolder(project);
-  const bgPath = assertSafeVaultRelativePath(`${folder}/01-项目背景与能力边界.md`);
-  const factsPath = assertSafeVaultRelativePath(`${folder}/04-对话历史与事实索引.md`);
+  const canonicalPaths = canonicalProjectNotePaths(project);
+  const bgPath = assertSafeVaultRelativePath(canonicalPaths.bg01);
+  const progressPath = assertSafeVaultRelativePath(canonicalPaths.progress02);
+  const peopleOverviewPath = assertSafeVaultRelativePath(canonicalPaths.people03);
+  const factsPath = assertSafeVaultRelativePath(canonicalPaths.facts04);
 
   const projectSummary =
-    extraction.projectSummary?.trim() || validatedFacts.map((f) => f.statement).join("；");
+    (pendingRows.length === 0 ? extraction.projectSummary?.trim() : "") ||
+    validatedFacts.map((f) => f.statement).join("；") ||
+    existingFactList
+      .map((f) => f.statement)
+      .slice(-3)
+      .join("；");
   const projectStage = extraction.projectStage?.trim() || project.currentStage || "现场信息核实中";
+
+  const existingProgress = db
+    .select({ path: vaultNotes.path })
+    .from(vaultNotes)
+    .where(eq(vaultNotes.path, progressPath))
+    .get();
+  const existingPeopleOverview = db
+    .select({ path: vaultNotes.path })
+    .from(vaultNotes)
+    .where(eq(vaultNotes.path, peopleOverviewPath))
+    .get();
+
+  const approvedTargetPaths = new Set<string>();
+  for (const f of grouped.autoFacts) {
+    const t = inferFactTargetNotesAndBlocks(project, f);
+    for (const np of t.notePaths) approvedTargetPaths.add(np);
+  }
+  if (validatedPeople.length > 0) {
+    approvedTargetPaths.add(peopleOverviewPath);
+  }
+  if (
+    existingProgress &&
+    extraction.projectStage?.trim() &&
+    extraction.projectStage.trim() !== project.currentStage
+  ) {
+    approvedTargetPaths.add(progressPath);
+  }
 
   const candidateFiles: CandidateFileEntry[] = [];
 
@@ -1095,6 +1440,7 @@ export function validateAndPlanPublishCandidate(params: {
     projectId: string | null;
     personId: string | null;
     content: string;
+    blocks?: RenderedBlockOutcome[];
     tags: string[];
   }) => {
     const safeLogical = assertSafeVaultRelativePath(spec.logicalPath);
@@ -1103,7 +1449,11 @@ export function validateAndPlanPublishCandidate(params: {
       return;
     }
     const existingNote = db.select().from(vaultNotes).where(eq(vaultNotes.path, safeLogical)).get();
-    if (existingNote?.manualOverride && !impact.allowManualOverridePaths.has(safeLogical)) {
+    if (
+      existingNote?.manualOverride &&
+      !grouped.allowManualOverridePaths.has(safeLogical) &&
+      (!spec.blocks || !spec.blocks.some((b) => b.isManualLocked))
+    ) {
       errors.push(`目标笔记存在人工保护，禁止静默覆盖：${safeLogical}`);
       return;
     }
@@ -1135,42 +1485,136 @@ export function validateAndPlanPublishCandidate(params: {
         baseHash,
       },
       content: spec.content,
+      blocks: spec.blocks,
       tags: spec.tags,
       wikilinks: extractWikilinksLocal(spec.content),
     });
   };
 
-  pushCandidateFile({
-    logicalPath: bgPath,
-    category: "projects",
-    moduleKey: "background",
-    title: "01-项目背景与能力边界",
-    projectId: project.id,
-    personId: null,
-    content: renderMinimalBackgroundMarkdown({
+  const existingBg = db
+    .select({ path: vaultNotes.path })
+    .from(vaultNotes)
+    .where(eq(vaultNotes.path, bgPath))
+    .get();
+  if (!existingBg || approvedTargetPaths.has(bgPath) || params.forcePublishCandidate) {
+    const renderedBg = renderBlockedBackgroundMarkdown({
       project,
+      notePath: bgPath,
       summary: projectSummary,
       stage: projectStage,
       facts: mergedFacts,
       people: validatedPeople,
-    }),
-    tags: ["项目背景", "能力边界", ...(project.code ? [project.code] : [])],
-  });
+      allowOverwriteLockedBlockIds: grouped.allowOverwriteLockedBlockIds,
+    });
+    pushCandidateFile({
+      logicalPath: bgPath,
+      category: "projects",
+      moduleKey: "background",
+      title: "01-项目背景与能力边界",
+      projectId: project.id,
+      personId: null,
+      content: renderedBg.markdown,
+      blocks: renderedBg.blocks,
+      tags: ["项目背景", "能力边界", ...(project.code ? [project.code] : [])],
+    });
+  }
 
-  pushCandidateFile({
-    logicalPath: factsPath,
-    category: "projects",
-    moduleKey: "facts",
-    title: "04-对话历史与事实索引",
-    projectId: project.id,
-    personId: null,
-    content: renderMinimalFactsMarkdown({
+  if (approvedTargetPaths.has(progressPath)) {
+    const renderedProg = renderBlockedProgressMarkdown({
       project,
+      notePath: progressPath,
+      stage: projectStage,
+      facts: mergedFacts,
+      allowOverwriteLockedBlockIds: grouped.allowOverwriteLockedBlockIds,
+    });
+    pushCandidateFile({
+      logicalPath: progressPath,
+      category: "projects",
+      moduleKey: "progress",
+      title: "02-项目进展与快照",
+      projectId: project.id,
+      personId: null,
+      content: renderedProg.markdown,
+      blocks: renderedProg.blocks,
+      tags: ["项目进展", "快照", ...(project.code ? [project.code] : [])],
+    });
+  }
+
+  if (approvedTargetPaths.has(peopleOverviewPath) && validatedPeople.length > 0) {
+    const existingMems = db
+      .select()
+      .from(personProjectMemberships)
+      .where(eq(personProjectMemberships.projectId, project.id))
+      .all();
+    const memberMap = new Map<
+      string,
+      { name: string; org: string; roleType: string; relationLabel: string; redlines: string[] }
+    >();
+    for (const m of existingMems) {
+      const prof = existingPeopleAll.find((p) => p.id === m.personId);
+      if (prof) {
+        memberMap.set(prof.id, {
+          name: prof.name,
+          org: prof.org,
+          roleType: m.roleType,
+          relationLabel: m.relationLabel,
+          redlines: prof.redlines,
+        });
+      }
+    }
+    for (const vp of validatedPeople) {
+      memberMap.set(vp.id, {
+        name: vp.name,
+        org: vp.org,
+        roleType: vp.roleType,
+        relationLabel: vp.relationLabel,
+        redlines: vp.redlines,
+      });
+    }
+    const hasAnyRedlines =
+      [...memberMap.values()].some((m) => m.redlines.length > 0) ||
+      validatedPeople.some((vp) => vp.mustNotMention.length > 0);
+    if (existingPeopleOverview || memberMap.size >= 2 || hasAnyRedlines) {
+      const renderedPeople = renderBlockedPeopleOverviewMarkdown({
+        project,
+        notePath: peopleOverviewPath,
+        members: [...memberMap.values()],
+        allowOverwriteLockedBlockIds: grouped.allowOverwriteLockedBlockIds,
+      });
+      pushCandidateFile({
+        logicalPath: peopleOverviewPath,
+        category: "projects",
+        moduleKey: "people",
+        title: "03-涉及人员与口径红线",
+        projectId: project.id,
+        personId: null,
+        content: renderedPeople.markdown,
+        blocks: renderedPeople.blocks,
+        tags: ["人物关系", "口径红线", ...(project.code ? [project.code] : [])],
+      });
+    }
+  }
+
+  if (validatedFacts.length > 0 || params.forcePublishCandidate) {
+    const renderedFacts = renderBlockedFactsMarkdown({
+      project,
+      notePath: factsPath,
       facts: mergedFacts,
       materials,
-    }),
-    tags: ["对话历史", "事实索引", "溯源", ...(project.code ? [project.code] : [])],
-  });
+      allowOverwriteLockedBlockIds: grouped.allowOverwriteLockedBlockIds,
+    });
+    pushCandidateFile({
+      logicalPath: factsPath,
+      category: "projects",
+      moduleKey: "facts",
+      title: "04-对话历史与事实索引",
+      projectId: project.id,
+      personId: null,
+      content: renderedFacts.markdown,
+      blocks: renderedFacts.blocks,
+      tags: ["对话历史", "事实索引", "溯源", ...(project.code ? [project.code] : [])],
+    });
+  }
 
   for (const person of validatedPeople) {
     const existingPerson = existingPeopleAll.find((p) => p.id === person.id);
@@ -1184,6 +1628,12 @@ export function validateAndPlanPublishCandidate(params: {
         isCrossProject: false,
       },
     ];
+    const renderedPerson = renderBlockedPersonMarkdown({
+      projectId: project.id,
+      person,
+      linkedProjects,
+      allowOverwriteLockedBlockIds: grouped.allowOverwriteLockedBlockIds,
+    });
     pushCandidateFile({
       logicalPath: person.notePath,
       category: "people",
@@ -1191,7 +1641,8 @@ export function validateAndPlanPublishCandidate(params: {
       title: person.name,
       projectId: project.id,
       personId: person.id,
-      content: renderMinimalPersonMarkdown({ person, linkedProjects }),
+      content: renderedPerson.markdown,
+      blocks: renderedPerson.blocks,
       tags: ["人物档案", person.roleType, ...(project.code ? [project.code] : [])],
     });
   }
@@ -1201,7 +1652,7 @@ export function validateAndPlanPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
-      impactPlan: impact.plan,
+      impactPlan: grouped.impactPlan,
     };
   }
 
@@ -1212,6 +1663,13 @@ export function validateAndPlanPublishCandidate(params: {
     ...validatedPeople.map((p) => p.name),
     ...existingPeopleAll.map((p) => p.name),
   ]);
+  const approvedPersonNames = new Set<string>([
+    ...validatedPeople.map((p) => p.name),
+    ...existingPeopleAll.map((p) => p.name),
+  ]);
+  for (const vf of validatedFacts) {
+    vf.relatedPeople = vf.relatedPeople.filter((rp) => approvedPersonNames.has(rp));
+  }
   for (const cf of candidateFiles) {
     for (const wl of cf.wikilinks) {
       if (!validTargets.has(wl)) {
@@ -1224,7 +1682,7 @@ export function validateAndPlanPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
-      impactPlan: impact.plan,
+      impactPlan: grouped.impactPlan,
     };
   }
 
@@ -1232,23 +1690,40 @@ export function validateAndPlanPublishCandidate(params: {
   const peopleSummaryLine = validatedPeople
     .map((p) => `- 🔵 [[${p.name}]]：${p.unreadSummary}`)
     .join("\n");
+  const pendingSummaryLine =
+    pendingRows.length > 0
+      ? `\n**已挂起待确认项（${pendingRows.length} 项）**\n${pendingRows
+          .map((p) => `- ⏳ **${p.title}**：${p.summary}`)
+          .join("\n")}`
+      : "";
 
   const assistantSummary = [
-    `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」的后台核实与发布：`,
+    pendingRows.length > 0
+      ? `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」独立组自动发布，其余 ${pendingRows.length} 项保留待确认：`
+      : `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」的后台核实与发布：`,
     "",
-    "**新增已核实事实**",
-    factSummaryLine,
+    validatedFacts.length > 0 ? `**新增已核实事实**\n${factSummaryLine}` : "",
     validatedPeople.length > 0 ? `\n**人物动态更新**\n${peopleSummaryLine}` : "",
-    "",
-    "点击下方快捷标签可直达项目背景、事实索引原文定位或人物档案。",
+    pendingSummaryLine,
   ]
     .filter(Boolean)
     .join("\n");
 
+  const partialPublishPending: PartialPublishPendingMeta | null =
+    pendingRows.length > 0 && grouped.pendingConfirmation
+      ? {
+          waitingReason: grouped.firstWaitingReason ?? grouped.pendingConfirmation.kind,
+          pendingConfirmation: grouped.pendingConfirmation,
+          groupCounts,
+          publishedPlanItemIds: autoRows.map((r) => r.id),
+          pendingPlanItemIds: pendingRows.map((r) => r.id),
+        }
+      : null;
+
   return {
     ok: true,
     mode: "publish",
-    impactPlan: impact.plan,
+    impactPlan: grouped.impactPlan,
     candidate: {
       projectId: project.id,
       taskId,
@@ -1259,11 +1734,15 @@ export function validateAndPlanPublishCandidate(params: {
       modelName,
       facts: validatedFacts,
       people: validatedPeople,
+      linkUpdates,
       files: candidateFiles,
       assistantSummary,
-      decision: impact.plan.overallDecision,
-      impactPlan: impact.plan,
-      allowManualOverridePaths: [...impact.allowManualOverridePaths],
+      decision: grouped.impactPlan.overallDecision,
+      impactPlan: grouped.impactPlan,
+      groupCounts,
+      publishedPlanItemIds: autoRows.map((r) => r.id),
+      partialPublishPending,
+      allowManualOverridePaths: [...grouped.allowManualOverridePaths],
       confirmationOperator: confirmation?.operator,
       confirmationAction: confirmation?.action,
       confirmationReason: confirmation?.reason,
@@ -1531,7 +2010,17 @@ export function commitStagedRevision(revisionId: string): {
           error: `文档基线冲突：${fileEntry.logicalPath} 期望 v${fileEntry.baseVersion}，当前为 v${actualVersion}`,
         };
       }
-      if (existingNote?.manualOverride && !allowedOverrideSet.has(fileEntry.logicalPath)) {
+      const candidateFile = candidate.files.find(
+        (cf) => cf.meta.logicalPath === fileEntry.logicalPath,
+      );
+      const hasPreservedGranularLocks = Boolean(
+        candidateFile?.blocks?.some((b) => b.isManualLocked),
+      );
+      if (
+        existingNote?.manualOverride &&
+        !allowedOverrideSet.has(fileEntry.logicalPath) &&
+        !hasPreservedGranularLocks
+      ) {
         db.update(vaultPublishRevisions)
           .set({ status: "conflict" })
           .where(eq(vaultPublishRevisions.id, revisionId))
@@ -1608,6 +2097,22 @@ export function commitStagedRevision(revisionId: string): {
           .where(eq(structuredFacts.id, fact.supersedesFactId))
           .run();
       }
+    }
+
+    for (const lu of candidate.linkUpdates ?? []) {
+      const existingLinkedFact = db
+        .select()
+        .from(structuredFacts)
+        .where(eq(structuredFacts.id, lu.existingFactId))
+        .get();
+      if (!existingLinkedFact) continue;
+      db.update(structuredFacts)
+        .set({
+          evidenceJson: mergeAnchors(existingLinkedFact.evidenceJson, lu.anchors),
+          sourcesJson: mergeFactSources(existingLinkedFact.sourcesJson ?? [], lu.sources),
+        })
+        .where(eq(structuredFacts.id, existingLinkedFact.id))
+        .run();
     }
 
     const affectedPeople: ChatPersonAlertChange[] = [];
@@ -1769,6 +2274,9 @@ export function commitStagedRevision(revisionId: string): {
             frozen: false,
             tags: fileEntry.tags,
             wikilinks: fileEntry.wikilinks,
+            manualOverride: allowedOverrideSet.has(fileEntry.meta.logicalPath)
+              ? false
+              : existingNote.manualOverride,
             version: fileEntry.meta.nextVersion,
             updatedAt: now,
           })
@@ -1778,6 +2286,16 @@ export function commitStagedRevision(revisionId: string): {
           notePath: fileEntry.meta.logicalPath,
           action: "updated",
           summary: `更新 ${fileEntry.meta.title} (${revisionId})`,
+        });
+      }
+
+      if (fileEntry.blocks && fileEntry.blocks.length > 0) {
+        persistNoteBlocksInTx({
+          projectId: candidate.projectId,
+          notePath: fileEntry.meta.logicalPath,
+          revisionId,
+          blocks: fileEntry.blocks,
+          now,
         });
       }
 
@@ -1914,6 +2432,42 @@ export function commitStagedRevision(revisionId: string): {
       })
       .run();
 
+    if ((candidate.publishedPlanItemIds ?? []).length > 0) {
+      db.update(archivePlanItems)
+        .set({
+          status: "published",
+          publishedRevisionId: revisionId,
+          updatedAt: now,
+        })
+        .where(inArray(archivePlanItems.id, candidate.publishedPlanItemIds ?? []))
+        .run();
+    }
+    db.update(archivePlanItems)
+      .set({
+        publishedRevisionId: revisionId,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(archivePlanItems.taskId, candidate.taskId),
+          eq(archivePlanItems.status, "link_only"),
+        ),
+      )
+      .run();
+
+    const partial = candidate.partialPublishPending ?? null;
+    if (partial && partial.pendingPlanItemIds.length > 0) {
+      db.update(archivePlanItems)
+        .set({
+          baseRevisionId: revisionId,
+          updatedAt: now,
+        })
+        .where(inArray(archivePlanItems.id, partial.pendingPlanItemIds))
+        .run();
+    }
+
+    const groupCounts = computeTaskGroupCounts(candidate.taskId);
+
     const jobRow = db.select().from(archiveJobs).where(eq(archiveJobs.id, candidate.taskId)).get();
     let assistantMessageId = jobRow?.assistantMessageId ?? null;
     if (!assistantMessageId) {
@@ -1935,16 +2489,25 @@ export function commitStagedRevision(revisionId: string): {
         .run();
     }
 
+    const prevSummary = jobRow?.resultSummary ?? null;
+    const mergedFactIds = [
+      ...new Set([...(prevSummary?.factIds ?? []), ...candidate.facts.map((f) => f.id)]),
+    ];
+    const mergedPersonIds = [
+      ...new Set([...(prevSummary?.personIds ?? []), ...candidate.people.map((p) => p.id)]),
+    ];
+
     const resultSummary: ArchiveJobResultSummary = {
       materialId: candidate.materialId,
       revisionId,
-      factIds: candidate.facts.map((f) => f.id),
-      personIds: candidate.people.map((p) => p.id),
+      factIds: mergedFactIds,
+      personIds: mergedPersonIds,
       updatedNotes,
       affectedPeople,
       assistantMessageId,
       summaryText: candidate.assistantSummary,
       decision: candidate.decision ?? "update",
+      groupCounts,
     };
 
     if (candidate.impactPlan) {
@@ -1953,47 +2516,106 @@ export function commitStagedRevision(revisionId: string): {
         projectId: candidate.projectId,
         baseRevisionId: candidate.parentRevisionId,
         decision: candidate.impactPlan.overallDecision,
-        reason: `发布版本 ${revisionId}`,
+        reason: partial
+          ? `分组自动发布 ${revisionId}，保留 ${partial.pendingPlanItemIds.length} 项待确认`
+          : `发布版本 ${revisionId}`,
         targets: candidate.impactPlan.targets as unknown as Array<Record<string, unknown>>,
         operator: candidate.confirmationOperator ?? null,
         userAction: candidate.confirmationAction ?? null,
       });
     }
 
-    const succeededPayload = {
-      taskId: candidate.taskId,
-      status: "succeeded",
-      materialId: candidate.materialId,
-      revisionId,
-      decision: resultSummary.decision,
-      factIds: resultSummary.factIds,
-      personIds: resultSummary.personIds,
-      updatedNotes,
-      affectedPeople,
-      assistantMessageId,
-    };
-    appendJobEventTx(candidate.taskId, "succeeded", succeededPayload, now);
+    if (partial) {
+      appendJobEventTx(
+        candidate.taskId,
+        "vault_updated",
+        {
+          taskId: candidate.taskId,
+          status: "waiting",
+          materialId: candidate.materialId,
+          revisionId,
+          factIds: resultSummary.factIds,
+          personIds: resultSummary.personIds,
+          updatedNotes,
+          affectedPeople,
+          groupCounts,
+          assistantMessageId,
+        },
+        now,
+      );
+      appendJobEventTx(
+        candidate.taskId,
+        "waiting",
+        {
+          taskId: candidate.taskId,
+          status: "waiting",
+          materialId: candidate.materialId,
+          revisionId,
+          waitingReason: partial.waitingReason,
+          groupCounts,
+          message: `独立项已自动发布（${revisionId}），其余 ${partial.pendingPlanItemIds.length} 项待确认`,
+        },
+        now,
+      );
 
-    db.update(archiveJobs)
-      .set({
+      db.update(archiveJobs)
+        .set({
+          status: "waiting",
+          stageDetail: `独立项已自动发布（${revisionId}），其余 ${partial.pendingPlanItemIds.length} 项待确认`,
+          checkpointStage: "validating",
+          baseRevisionId: revisionId,
+          publishedRevisionId: revisionId,
+          waitingReason: partial.waitingReason,
+          pendingConfirmationJson: partial.pendingConfirmation,
+          impactPlanJson: candidate.impactPlan ?? null,
+          assistantMessageId,
+          resultSummary,
+          errorMessage: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          nextRunAt: null,
+          updatedAt: now,
+          completedAt: null,
+        })
+        .where(eq(archiveJobs.id, candidate.taskId))
+        .run();
+    } else {
+      const succeededPayload = {
+        taskId: candidate.taskId,
         status: "succeeded",
-        stageDetail: `已发布版本 ${revisionId}`,
-        checkpointStage: "succeeded",
-        waitingReason: null,
-        pendingConfirmationJson: null,
-        impactPlanJson: candidate.impactPlan ?? null,
-        publishedRevisionId: revisionId,
+        materialId: candidate.materialId,
+        revisionId,
+        decision: resultSummary.decision,
+        factIds: resultSummary.factIds,
+        personIds: resultSummary.personIds,
+        updatedNotes,
+        affectedPeople,
+        groupCounts,
         assistantMessageId,
-        resultSummary,
-        errorMessage: null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        nextRunAt: null,
-        updatedAt: now,
-        completedAt: now,
-      })
-      .where(eq(archiveJobs.id, candidate.taskId))
-      .run();
+      };
+      appendJobEventTx(candidate.taskId, "succeeded", succeededPayload, now);
+
+      db.update(archiveJobs)
+        .set({
+          status: "succeeded",
+          stageDetail: `已发布版本 ${revisionId}`,
+          checkpointStage: "succeeded",
+          waitingReason: null,
+          pendingConfirmationJson: null,
+          impactPlanJson: candidate.impactPlan ?? null,
+          publishedRevisionId: revisionId,
+          assistantMessageId,
+          resultSummary,
+          errorMessage: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          nextRunAt: null,
+          updatedAt: now,
+          completedAt: now,
+        })
+        .where(eq(archiveJobs.id, candidate.taskId))
+        .run();
+    }
 
     db.update(vaultPublishRevisions)
       .set({
@@ -2043,6 +2665,8 @@ export function applyLinkOnlyDecision(params: {
   }>;
   assistantSummary: string;
   operator?: string | null;
+  pendingConfirmation?: PendingConfirmation | null;
+  waitingReason?: string | null;
 }): ArchiveJobResultSummary {
   const now = Date.now();
   const summary = sqlite.transaction(() => {
@@ -2081,6 +2705,18 @@ export function applyLinkOnlyDecision(params: {
         .run();
       linkedPersonIds.push(pu.personId);
     }
+    const currentRevId = getProjectCurrentRevisionId(params.projectId);
+    db.update(archivePlanItems)
+      .set({
+        publishedRevisionId: currentRevId,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(archivePlanItems.taskId, params.taskId), eq(archivePlanItems.status, "link_only")),
+      )
+      .run();
+    const groupCounts = computeTaskGroupCounts(params.taskId);
+
     recordArchiveDecision({
       taskId: params.taskId,
       projectId: params.projectId,
@@ -2090,7 +2726,6 @@ export function applyLinkOnlyDecision(params: {
       targets: params.impactPlan.targets as unknown as Array<Record<string, unknown>>,
       operator: params.operator ?? null,
     });
-    const currentRevId = getProjectCurrentRevisionId(params.projectId);
     const jobRow = db.select().from(archiveJobs).where(eq(archiveJobs.id, params.taskId)).get();
     let assistantMessageId = jobRow?.assistantMessageId ?? null;
     if (!assistantMessageId) {
@@ -2122,41 +2757,93 @@ export function applyLinkOnlyDecision(params: {
       assistantMessageId,
       summaryText: params.assistantSummary,
       decision: "link-only",
+      groupCounts,
     };
-    appendJobEventTx(
-      params.taskId,
-      "succeeded",
-      {
-        taskId: params.taskId,
-        status: "succeeded",
-        decision: "link-only",
-        materialId: params.materialId,
-        revisionId: currentRevId,
-        factIds: linkedFactIds,
-        personIds: linkedPersonIds,
-        assistantMessageId,
-      },
-      now,
-    );
-    db.update(archiveJobs)
-      .set({
-        status: "succeeded",
-        stageDetail: "已补链出处，正文未变更（link-only）",
-        checkpointStage: "succeeded",
-        waitingReason: null,
-        pendingConfirmationJson: null,
-        impactPlanJson: params.impactPlan,
-        assistantMessageId,
-        resultSummary,
-        errorMessage: null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        nextRunAt: null,
-        updatedAt: now,
-        completedAt: now,
-      })
-      .where(eq(archiveJobs.id, params.taskId))
-      .run();
+
+    const hasRemainingPending = Boolean(params.pendingConfirmation) || groupCounts.pendingCount > 0;
+    if (hasRemainingPending) {
+      const effectiveWaitingReason =
+        params.waitingReason ??
+        params.pendingConfirmation?.kind ??
+        jobRow?.waitingReason ??
+        "confirmation_required";
+      const effectivePending =
+        params.pendingConfirmation ?? jobRow?.pendingConfirmationJson ?? null;
+      appendJobEventTx(
+        params.taskId,
+        "waiting",
+        {
+          taskId: params.taskId,
+          status: "waiting",
+          decision: "link-only",
+          materialId: params.materialId,
+          revisionId: currentRevId,
+          waitingReason: effectiveWaitingReason,
+          factIds: linkedFactIds,
+          personIds: linkedPersonIds,
+          groupCounts,
+          assistantMessageId,
+          message: params.assistantSummary,
+        },
+        now,
+      );
+      db.update(archiveJobs)
+        .set({
+          status: "waiting",
+          stageDetail: params.assistantSummary,
+          checkpointStage: "validating",
+          baseRevisionId: currentRevId,
+          waitingReason: effectiveWaitingReason,
+          pendingConfirmationJson: effectivePending,
+          impactPlanJson: params.impactPlan,
+          assistantMessageId,
+          resultSummary,
+          errorMessage: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          nextRunAt: null,
+          updatedAt: now,
+          completedAt: null,
+        })
+        .where(eq(archiveJobs.id, params.taskId))
+        .run();
+    } else {
+      appendJobEventTx(
+        params.taskId,
+        "succeeded",
+        {
+          taskId: params.taskId,
+          status: "succeeded",
+          decision: "link-only",
+          materialId: params.materialId,
+          revisionId: currentRevId,
+          factIds: linkedFactIds,
+          personIds: linkedPersonIds,
+          groupCounts,
+          assistantMessageId,
+        },
+        now,
+      );
+      db.update(archiveJobs)
+        .set({
+          status: "succeeded",
+          stageDetail: "已补链出处，正文未变更（link-only）",
+          checkpointStage: "succeeded",
+          waitingReason: null,
+          pendingConfirmationJson: null,
+          impactPlanJson: params.impactPlan,
+          assistantMessageId,
+          resultSummary,
+          errorMessage: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          nextRunAt: null,
+          updatedAt: now,
+          completedAt: now,
+        })
+        .where(eq(archiveJobs.id, params.taskId))
+        .run();
+    }
     return resultSummary;
   })();
   try {
@@ -2186,6 +2873,8 @@ export function applyNoOpDecision(params: {
     });
     const currentRevId = getProjectCurrentRevisionId(params.projectId);
     const jobRow = db.select().from(archiveJobs).where(eq(archiveJobs.id, params.taskId)).get();
+    const prevSummary = jobRow?.resultSummary ?? null;
+    const groupCounts = computeTaskGroupCounts(params.taskId);
     let assistantMessageId = jobRow?.assistantMessageId ?? null;
     if (!assistantMessageId) {
       assistantMessageId = `msg-a-${crypto.randomUUID().slice(0, 8)}`;
@@ -2206,16 +2895,18 @@ export function applyNoOpDecision(params: {
         })
         .run();
     }
+    const preservedRevId = jobRow?.publishedRevisionId ?? currentRevId ?? "no-op";
     const resultSummary: ArchiveJobResultSummary = {
       materialId: params.materialId,
-      revisionId: currentRevId ?? "no-op",
-      factIds: [],
-      personIds: [],
-      updatedNotes: [],
-      affectedPeople: [],
+      revisionId: preservedRevId,
+      factIds: prevSummary?.factIds ?? [],
+      personIds: prevSummary?.personIds ?? [],
+      updatedNotes: prevSummary?.updatedNotes ?? [],
+      affectedPeople: prevSummary?.affectedPeople ?? [],
       assistantMessageId,
       summaryText: params.assistantSummary,
-      decision: "no-op",
+      decision: prevSummary?.decision === "update" ? "update" : "no-op",
+      groupCounts,
     };
     appendJobEventTx(
       params.taskId,
@@ -2223,11 +2914,12 @@ export function applyNoOpDecision(params: {
       {
         taskId: params.taskId,
         status: "succeeded",
-        decision: "no-op",
+        decision: resultSummary.decision,
         materialId: params.materialId,
-        revisionId: currentRevId,
-        factIds: [],
-        personIds: [],
+        revisionId: jobRow?.publishedRevisionId ?? currentRevId,
+        factIds: resultSummary.factIds,
+        personIds: resultSummary.personIds,
+        groupCounts,
         assistantMessageId,
       },
       now,
@@ -2235,7 +2927,9 @@ export function applyNoOpDecision(params: {
     db.update(archiveJobs)
       .set({
         status: "succeeded",
-        stageDetail: "内容与现状完全一致，跳过发布（no-op）",
+        stageDetail: jobRow?.publishedRevisionId
+          ? `已完成确认收尾（保留版本 ${jobRow.publishedRevisionId}）`
+          : "内容与现状完全一致，跳过发布（no-op）",
         checkpointStage: "succeeded",
         waitingReason: null,
         pendingConfirmationJson: null,
@@ -2280,6 +2974,25 @@ export function notifyCommittedRevision(revisionId: string): void {
         payload: succeededEv.payload,
         createdAt: succeededEv.createdAt,
       });
+    } else {
+      const latestWaitingEv = db
+        .select()
+        .from(archiveJobEvents)
+        .where(
+          and(eq(archiveJobEvents.taskId, rev.taskId), eq(archiveJobEvents.eventType, "waiting")),
+        )
+        .orderBy(desc(archiveJobEvents.seq))
+        .limit(1)
+        .get();
+      if (latestWaitingEv) {
+        emitPublishedEvent({
+          taskId: latestWaitingEv.taskId,
+          seq: latestWaitingEv.seq,
+          eventType: latestWaitingEv.eventType,
+          payload: latestWaitingEv.payload,
+          createdAt: latestWaitingEv.createdAt,
+        });
+      }
     }
   }
 

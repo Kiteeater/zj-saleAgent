@@ -3,6 +3,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import type {
   MaterialCoordinateMap,
+  MaterialSegmentSpeakerStatus,
   NormToRawSegment,
   ParagraphCoordinateEntry,
   ParsedFileResult,
@@ -31,7 +32,7 @@ const CROSS_PROJECT_KEYWORDS = [
 ];
 
 const NON_PERSON_HEADINGS =
-  /^(时间|项目|阶段|业主|代理|备注|地址|标题|来源|问题|说明|结论|注意|总结|日期|单位|工作表|附件|编号|预算|金额)$/;
+  /^(时间|项目|阶段|业主|代理|备注|地址|标题|来源|问题|说明|结论|注意|总结|日期|单位|工作表|附件|编号|预算|金额|业主单位|项目编号|项目名称|记录人|背景|诉求|现状|风险|任务|请求)$/;
 
 export interface ZipBudgetOptions {
   maxUncompressedBytes?: number;
@@ -794,4 +795,334 @@ export function parseRawTextImport(params: {
     content: normalized.content,
     coordinateMap: normalized.coordinateMap,
   };
+}
+
+export interface ExtractedMaterialSegmentDraft {
+  id: string;
+  ordinal: number;
+  rawSpeakerLabel: string | null;
+  speakerStatus: MaterialSegmentSpeakerStatus;
+  occurredAtText: string | null;
+  occurredAtMs: number | null;
+  timezoneText: string | null;
+  lineStart: number;
+  lineEnd: number;
+  startOffset: number;
+  endOffset: number;
+  rawStartOffset: number | null;
+  rawEndOffset: number | null;
+  paragraphIndex: number | null;
+  sheetName: string | null;
+  cellRef: string | null;
+  text: string;
+}
+
+function parseExplicitTimestampMs(rawTime: string | null): {
+  ms: number | null;
+  tz: string | null;
+} {
+  if (!rawTime) return { ms: null, tz: null };
+  const tzMatch = rawTime.match(/([+-]\d{2}:?\d{2}|Z)$/i);
+  const tz = tzMatch?.[1] ?? null;
+  const isoMatch = rawTime.match(
+    /^(20\d{2})[./-](\d{1,2})[./-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/,
+  );
+  if (!isoMatch) {
+    return { ms: null, tz };
+  }
+  const [, y, mo, d, h, mi, s] = isoMatch;
+  const isoStr = `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}T${String(h).padStart(2, "0")}:${String(mi).padStart(2, "0")}:${String(s ?? "00").padStart(2, "0")}${tz ? (tz.includes(":") || tz === "Z" ? tz : `${tz.slice(0, 3)}:${tz.slice(3)}`) : "+08:00"}`;
+  const parsed = Date.parse(isoStr);
+  return { ms: Number.isFinite(parsed) ? parsed : null, tz: tz ?? "+08:00" };
+}
+
+function classifyLiteralSpeaker(rawSpeaker: string | null): MaterialSegmentSpeakerStatus {
+  if (!rawSpeaker) return "narration";
+  if (/^发言人[A-Za-z0-9]+$/i.test(rawSpeaker) || /^说话人[A-Za-z0-9]+$/i.test(rawSpeaker)) {
+    return "anonymous_code";
+  }
+  return "explicit";
+}
+
+function parseDialogueLineHeader(line: string): {
+  speaker: string;
+  occurredAt: string | null;
+} | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("|")) return null;
+
+  const tsFirst = trimmed.match(
+    /^\[?((?:20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s+|\d{1,2}\s*月\s*\d{1,2}\s*日\s+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[+-]\d{2}:?\d{2})?)\]?\s+(发言人[A-Za-z0-9]+|说话人[A-Za-z0-9]+|[\u4e00-\u9fa5A-Za-z0-9_.-]{1,14}(?:[（(][\u4e00-\u9fa5A-Za-z0-9_.-]{1,12}[)）])?)\s*(?:说)?[：:]\s*\S*/u,
+  );
+  if (tsFirst?.[2]) {
+    const cleanSpeaker = tsFirst[2].trim();
+    const baseName = cleanSpeaker.replace(/[（(][^）)]*[)）]/g, "").trim();
+    if (!NON_PERSON_HEADINGS.test(baseName)) {
+      return { speaker: cleanSpeaker, occurredAt: tsFirst[1]?.trim() || null };
+    }
+  }
+
+  const speakerFirstWithTime = trimmed.match(
+    /^(发言人[A-Za-z0-9]+|说话人[A-Za-z0-9]+|[\u4e00-\u9fa5A-Za-z0-9_.-]{1,14}(?:[（(][\u4e00-\u9fa5A-Za-z0-9_.-]{1,12}[)）])?)\s+[（(\[]?((?:20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s+|\d{1,2}\s*月\s*\d{1,2}\s*日\s+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[+-]\d{2}:?\d{2})?)[)）\]]?\s*(?:说)?[：:]\s*\S*/u,
+  );
+  if (speakerFirstWithTime?.[1]) {
+    const cleanSpeaker = speakerFirstWithTime[1].trim();
+    const baseName = cleanSpeaker.replace(/[（(][^）)]*[)）]/g, "").trim();
+    if (!NON_PERSON_HEADINGS.test(baseName)) {
+      return {
+        speaker: cleanSpeaker,
+        occurredAt: speakerFirstWithTime[2]?.trim() || null,
+      };
+    }
+  }
+
+  const plainSpeaker = trimmed.match(
+    /^(发言人[A-Za-z0-9]+|说话人[A-Za-z0-9]+|[\u4e00-\u9fa5A-Za-z0-9_.-]{2,12}(?:[（(][\u4e00-\u9fa5A-Za-z0-9_.-]{1,10}[)）])?)\s*[：:]\s*\S+/u,
+  );
+  if (plainSpeaker?.[1]) {
+    const cleanSpeaker = plainSpeaker[1].trim();
+    const baseName = cleanSpeaker.replace(/[（(][^）)]*[)）]/g, "").trim();
+    if (!NON_PERSON_HEADINGS.test(baseName) && !/^https?$/i.test(baseName)) {
+      return { speaker: cleanSpeaker, occurredAt: null };
+    }
+  }
+
+  return null;
+}
+
+function parseStandaloneTimestampDivider(line: string): string | null {
+  const trimmed = line.trim().replace(/^[-—=\s]+|[-—=\s]+$/g, "");
+  if (!trimmed) return null;
+  if (
+    /^(?:20\d{2}[./-]\d{1,2}[./-]\d{1,2}\s+|\d{1,2}\s*月\s*\d{1,2}\s*日\s+)?(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*[+-]\d{2}:?\d{2})?$/.test(
+      trimmed,
+    )
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+export function extractMaterialSegments(params: {
+  materialId: string;
+  content: string;
+  coordinateMap?: MaterialCoordinateMap;
+}): ExtractedMaterialSegmentDraft[] {
+  const { materialId, content, coordinateMap } = params;
+  if (!content) return [];
+  const lineOffsets = coordinateMap?.lineOffsets?.length
+    ? coordinateMap.lineOffsets
+    : computeLineOffsets(content);
+
+  const findParaIdx = (startOffset: number, endOffset: number): number | null => {
+    const paras = coordinateMap?.paragraphs;
+    if (!paras || paras.length === 0) return null;
+    const hit =
+      paras.find((p) => startOffset >= p.startOffset && endOffset <= p.endOffset) ??
+      paras.find((p) => p.startOffset < endOffset && p.endOffset > startOffset);
+    return hit ? hit.index : null;
+  };
+
+  const drafts: ExtractedMaterialSegmentDraft[] = [];
+
+  if (coordinateMap?.format === "table" && coordinateMap.cells && coordinateMap.cells.length > 0) {
+    const rowBuckets = new Map<string, TableCellCoordinateEntry[]>();
+    for (const cell of coordinateMap.cells) {
+      const key = `${cell.sheetName}\0${cell.row}`;
+      const list = rowBuckets.get(key);
+      if (list) list.push(cell);
+      else rowBuckets.set(key, [cell]);
+    }
+    let ordinal = 1;
+    for (const cells of rowBuckets.values()) {
+      const first = cells[0];
+      const last = cells[cells.length - 1];
+      if (!first || !last) continue;
+      const lineIdx = Math.max(0, first.lineStart - 1);
+      const lineStartOffset = lineOffsets[lineIdx] ?? first.startOffset;
+      const nextLineOffset =
+        lineIdx + 1 < lineOffsets.length
+          ? (lineOffsets[lineIdx + 1] ?? content.length) - 1
+          : content.length;
+      let s = Math.min(lineStartOffset, first.startOffset);
+      let e = Math.max(nextLineOffset, last.endOffset);
+      while (s < e && /\s/.test(content[s] ?? "")) s += 1;
+      while (e > s && /\s/.test(content[e - 1] ?? "")) e -= 1;
+      if (e <= s) continue;
+      const rawSpan = mapNormalizedSpanToRaw(coordinateMap, s, e);
+      const cellRef = cells.length === 1 ? first.cellRef : `${first.cellRef}:${last.cellRef}`;
+      drafts.push({
+        id: `${materialId}:${ordinal}`,
+        ordinal,
+        rawSpeakerLabel: null,
+        speakerStatus: "narration",
+        occurredAtText: null,
+        occurredAtMs: null,
+        timezoneText: null,
+        lineStart: lineNumberFromOffsets(lineOffsets, s),
+        lineEnd: lineNumberFromOffsets(lineOffsets, Math.max(s, e - 1)),
+        startOffset: s,
+        endOffset: e,
+        rawStartOffset: rawSpan.rawStartOffset,
+        rawEndOffset: rawSpan.rawEndOffset,
+        paragraphIndex: null,
+        sheetName: first.sheetName,
+        cellRef,
+        text: content.slice(s, e),
+      });
+      ordinal += 1;
+    }
+    if (drafts.length > 0) {
+      return drafts;
+    }
+  }
+
+  interface LineSlice {
+    lineNo: number;
+    start: number;
+    end: number;
+    text: string;
+  }
+  const lines: LineSlice[] = [];
+  for (let idx = 0; idx < lineOffsets.length; idx++) {
+    const start = lineOffsets[idx] ?? 0;
+    const rawEnd =
+      idx + 1 < lineOffsets.length ? (lineOffsets[idx + 1] ?? content.length) - 1 : content.length;
+    const end = Math.max(start, rawEnd);
+    lines.push({
+      lineNo: idx + 1,
+      start,
+      end,
+      text: content.slice(start, end),
+    });
+  }
+
+  let ordinal = 1;
+  let pendingDivider: { timeText: string; start: number; lineNo: number } | null = null;
+  let current: {
+    start: number;
+    end: number;
+    lineStart: number;
+    lineEnd: number;
+    speaker: string | null;
+    occurredAt: string | null;
+    isDialogue: boolean;
+  } | null = null;
+
+  const flushCurrent = () => {
+    if (!current) return;
+    let s = current.start;
+    let e = current.end;
+    while (s < e && /\s/.test(content[s] ?? "")) s += 1;
+    while (e > s && /\s/.test(content[e - 1] ?? "")) e -= 1;
+    if (e > s) {
+      const rawSpan = mapNormalizedSpanToRaw(coordinateMap, s, e);
+      const tsParsed = parseExplicitTimestampMs(current.occurredAt);
+      drafts.push({
+        id: `${materialId}:${ordinal}`,
+        ordinal,
+        rawSpeakerLabel: current.speaker,
+        speakerStatus: classifyLiteralSpeaker(current.speaker),
+        occurredAtText: current.occurredAt,
+        occurredAtMs: tsParsed.ms,
+        timezoneText: tsParsed.tz,
+        lineStart: lineNumberFromOffsets(lineOffsets, s),
+        lineEnd: lineNumberFromOffsets(lineOffsets, Math.max(s, e - 1)),
+        startOffset: s,
+        endOffset: e,
+        rawStartOffset: rawSpan.rawStartOffset,
+        rawEndOffset: rawSpan.rawEndOffset,
+        paragraphIndex: findParaIdx(s, e),
+        sheetName: null,
+        cellRef: null,
+        text: content.slice(s, e),
+      });
+      ordinal += 1;
+    }
+    current = null;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (!ln) continue;
+    const trimmed = ln.text.trim();
+
+    if (!trimmed) {
+      if (current && !current.isDialogue) {
+        flushCurrent();
+      } else if (current?.isDialogue) {
+        const nextNonEmpty = lines.slice(i + 1).find((cand) => cand.text.trim().length > 0);
+        if (
+          !nextNonEmpty ||
+          parseDialogueLineHeader(nextNonEmpty.text) !== null ||
+          parseStandaloneTimestampDivider(nextNonEmpty.text) !== null ||
+          nextNonEmpty.text.trim().startsWith("#")
+        ) {
+          flushCurrent();
+        }
+      }
+      continue;
+    }
+
+    const dividerTime = parseStandaloneTimestampDivider(ln.text);
+    if (dividerTime) {
+      flushCurrent();
+      pendingDivider = { timeText: dividerTime, start: ln.start, lineNo: ln.lineNo };
+      continue;
+    }
+
+    const header = parseDialogueLineHeader(ln.text);
+    if (header) {
+      flushCurrent();
+      current = {
+        start: pendingDivider ? pendingDivider.start : ln.start,
+        end: ln.end,
+        lineStart: pendingDivider ? pendingDivider.lineNo : ln.lineNo,
+        lineEnd: ln.lineNo,
+        speaker: header.speaker,
+        occurredAt: header.occurredAt ?? pendingDivider?.timeText ?? null,
+        isDialogue: true,
+      };
+      pendingDivider = null;
+      continue;
+    }
+
+    if (trimmed.startsWith("#")) {
+      flushCurrent();
+      pendingDivider = null;
+      current = {
+        start: ln.start,
+        end: ln.end,
+        lineStart: ln.lineNo,
+        lineEnd: ln.lineNo,
+        speaker: null,
+        occurredAt: null,
+        isDialogue: false,
+      };
+      flushCurrent();
+      continue;
+    }
+
+    if (current) {
+      current.end = ln.end;
+      current.lineEnd = ln.lineNo;
+    } else {
+      const inlineSpeaker = trimmed.match(
+        /([\u4e00-\u9fa5]{1,3}(?:工|主任|师傅|总|经理))\s+((?:[01]?\d|2[0-3]):[0-5]\d)\s*说[：:]/u,
+      );
+      current = {
+        start: pendingDivider ? pendingDivider.start : ln.start,
+        end: ln.end,
+        lineStart: pendingDivider ? pendingDivider.lineNo : ln.lineNo,
+        lineEnd: ln.lineNo,
+        speaker: inlineSpeaker?.[1] ?? null,
+        occurredAt: inlineSpeaker?.[2] ?? pendingDivider?.timeText ?? null,
+        isDialogue: Boolean(inlineSpeaker),
+      };
+      pendingDivider = null;
+    }
+  }
+
+  flushCurrent();
+  return drafts;
 }
