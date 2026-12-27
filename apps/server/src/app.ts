@@ -51,6 +51,7 @@ import {
   subscribeArchiveJobEvents,
 } from "./vault/archive-jobs.js";
 import { prepareContact } from "./vault/contact-prep.js";
+import { decisionRoutes } from "./vault/decision-chain.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import {
@@ -842,6 +843,7 @@ const apiRoutes = new Hono()
     const hits = searchVault({ query: q, projectId, category });
     return c.json({ query: q, hits });
   })
+  .route("/projects", decisionRoutes)
   .get("/projects/:projectId/vault-overview", (c) => {
     const projectId = c.req.param("projectId");
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();

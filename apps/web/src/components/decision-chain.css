@@ -1,0 +1,75 @@
+.decision-chain {
+  margin-block: 12px 20px;
+  border-block: 1px solid var(--border-control);
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.decision-chain summary {
+  cursor: pointer;
+  padding: 7px 0;
+}
+.decision-chain > summary {
+  font-weight: 600;
+  font-size: 15px;
+}
+.decision-chain svg {
+  vertical-align: middle;
+}
+.decision-chain small,
+.decision-chain p {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+.decision-chain section {
+  border-top: 1px solid var(--border-subtle);
+  padding: 6px 0;
+}
+.decision-chain .dc-kind {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.decision-chain .dc-kind button {
+  margin-left: auto;
+}
+.decision-chain details {
+  margin-left: 21px;
+}
+.decision-chain details summary span {
+  color: var(--accent-solid);
+  font-size: 12px;
+  margin-left: 6px;
+}
+.decision-chain details summary [data-alert="true"],
+.decision-chain [role="alert"] {
+  color: var(--crimson-600);
+}
+.decision-chain blockquote {
+  padding: 6px 10px;
+  border-left: 2px solid var(--border-input);
+  margin: 4px 0;
+}
+.decision-chain .anchor-jump-btn {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+}
+.decision-chain form {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  background: var(--bg-subtle);
+  grid-template-columns: minmax(0, 1fr);
+}
+.decision-chain select,
+.decision-chain input {
+  display: block;
+  width: 100%;
+  padding: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-input);
+  border-radius: 6px;
+}

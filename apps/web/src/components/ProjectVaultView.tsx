@@ -35,6 +35,7 @@ import {
   getProjectNotePaths,
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
+import { DecisionChainView } from "./DecisionChainView";
 import { CapabilityBoundaryPanel, SalesTechKnowledgePanel } from "./ProjectReferencePanels";
 import { WikilinkText } from "./WikilinkText";
 
@@ -1539,6 +1540,12 @@ export function ProjectVaultView() {
             <span className="section-count num-tabular">{stakeholders.length} 位干系人</span>
           </div>
 
+          {currentProjectId && vaultOverview?.project.id === currentProjectId && (
+            <DecisionChainView
+              key={`${currentProjectId}:${vaultOverview.currentRevisionId}`}
+              projectId={currentProjectId}
+            />
+          )}
           {stakeholders.length === 0 ? (
             <p className="muted-copy">暂未识别到具体参与人员。</p>
           ) : (
