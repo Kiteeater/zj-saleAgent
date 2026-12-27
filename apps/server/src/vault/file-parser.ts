@@ -1,22 +1,24 @@
 import { createRequire } from "node:module";
 import path from "node:path";
-import type { ParsedFileResult, SourceMaterialType } from "@cangting/shared";
+import zlib from "node:zlib";
+import type {
+  MaterialCoordinateMap,
+  NormToRawSegment,
+  ParagraphCoordinateEntry,
+  ParsedFileResult,
+  SourceMaterialType,
+  TableCellCoordinateEntry,
+} from "@cangting/shared";
 
 const require = createRequire(import.meta.url);
 const mammoth = require("mammoth") as typeof import("mammoth");
 const XLSX = require("xlsx") as typeof import("xlsx");
 
 export const SUPPORTED_FILE_EXTENSIONS = [".docx", ".xlsx", ".xls", ".csv", ".txt", ".md"] as const;
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-
-const KNOWN_PERSON_ALIASES: Array<{ canonical: string; patterns: RegExp[] }> = [
-  { canonical: "邱主任", patterns: [/邱主任/, /老邱/, /我邱/] },
-  { canonical: "吕师傅", patterns: [/吕师傅/, /老吕/] },
-  { canonical: "贺旭", patterns: [/贺旭/, /贺工/, /贺总/, /老贺/] },
-  { canonical: "林可", patterns: [/林可/, /小林/, /林工/] },
-  { canonical: "小方", patterns: [/小方/] },
-  { canonical: "许工", patterns: [/许工/] },
-];
+export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
+const DEFAULT_MAX_ZIP_ENTRIES = 500;
+const DEFAULT_MAX_ZIP_RATIO = 120;
 
 const CROSS_PROJECT_KEYWORDS = [
   { term: "望桐", hint: "望桐桥（北洄河跨河桥梁巡查 CT-26110）" },
@@ -28,6 +30,194 @@ const CROSS_PROJECT_KEYWORDS = [
   { term: "南渡", hint: "南渡相关项目" },
 ];
 
+const NON_PERSON_HEADINGS =
+  /^(时间|项目|阶段|业主|代理|备注|地址|标题|来源|问题|说明|结论|注意|总结|日期|单位|工作表|附件|编号|预算|金额)$/;
+
+export interface ZipBudgetOptions {
+  maxUncompressedBytes?: number;
+  maxEntries?: number;
+  maxRatio?: number;
+}
+
+export interface ZipInspectionResult {
+  entryCount: number;
+  declaredUncompressedBytes: number;
+  actualUncompressedBytes: number;
+  entryNames: string[];
+}
+
+function getZipBudgetLimits(options?: ZipBudgetOptions): {
+  maxUncompressedBytes: number;
+  maxEntries: number;
+  maxRatio: number;
+} {
+  const envBytes = Number(process.env.VAULT_MAX_UNCOMPRESSED_BYTES ?? "");
+  const envEntries = Number(process.env.VAULT_MAX_ZIP_ENTRIES ?? "");
+  return {
+    maxUncompressedBytes:
+      options?.maxUncompressedBytes ??
+      (Number.isFinite(envBytes) && envBytes > 0 ? envBytes : DEFAULT_MAX_UNCOMPRESSED_BYTES),
+    maxEntries:
+      options?.maxEntries ??
+      (Number.isFinite(envEntries) && envEntries > 0 ? envEntries : DEFAULT_MAX_ZIP_ENTRIES),
+    maxRatio: options?.maxRatio ?? DEFAULT_MAX_ZIP_RATIO,
+  };
+}
+
+function findEocdOffset(buffer: Buffer): number {
+  const minOffset = Math.max(0, buffer.length - 65557);
+  for (let i = buffer.length - 22; i >= minOffset; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function inspectZipDecompressionBudget(
+  buffer: Buffer,
+  options?: ZipBudgetOptions,
+): ZipInspectionResult {
+  const limits = getZipBudgetLimits(options);
+  if (buffer.length < 22 || buffer.readUInt32LE(0) !== 0x04034b50) {
+    throw new Error("压缩文档格式损坏：缺少有效的 ZIP 文件头。");
+  }
+  const eocdOffset = findEocdOffset(buffer);
+  if (eocdOffset === -1) {
+    throw new Error("压缩文档格式损坏：未找到 EOCD 目录尾标记。");
+  }
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const cdSize = buffer.readUInt32LE(eocdOffset + 12);
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+
+  if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new Error("暂不支持 ZIP64 超大压缩包，请拆分后重新导入。");
+  }
+  if (totalEntries > limits.maxEntries) {
+    throw new Error(`压缩文档条目数超限（${totalEntries} > ${limits.maxEntries}），已拒绝解析。`);
+  }
+  if (cdOffset + cdSize > buffer.length) {
+    throw new Error("压缩文档格式损坏：中央目录长度越界。");
+  }
+
+  let cursor = cdOffset;
+  let declaredTotal = 0;
+  let actualTotal = 0;
+  const entryNames: string[] = [];
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cursor + 46 > buffer.length || buffer.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error("压缩文档格式损坏：中央目录条目无效。");
+    }
+    const method = buffer.readUInt16LE(cursor + 10);
+    const compressedSize = buffer.readUInt32LE(cursor + 20);
+    const uncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const nameLen = buffer.readUInt16LE(cursor + 28);
+    const extraLen = buffer.readUInt16LE(cursor + 30);
+    const commentLen = buffer.readUInt16LE(cursor + 32);
+    const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+
+    if (
+      compressedSize === 0xffffffff ||
+      uncompressedSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      throw new Error("暂不支持含 ZIP64 条目的压缩文档，已拒绝解析。");
+    }
+    if (cursor + 46 + nameLen + extraLen + commentLen > buffer.length) {
+      throw new Error("压缩文档格式损坏：目录项元数据截断。");
+    }
+    const entryName = buffer.toString("utf8", cursor + 46, cursor + 46 + nameLen);
+    if (
+      entryName.includes("\0") ||
+      entryName.startsWith("/") ||
+      entryName.startsWith("\\") ||
+      entryName.split(/[\\/]/).includes("..")
+    ) {
+      throw new Error(`压缩文档包含非法路径条目：${entryName}`);
+    }
+
+    declaredTotal += uncompressedSize;
+    if (declaredTotal > limits.maxUncompressedBytes) {
+      throw new Error(
+        `压缩文档超出解压体积预算（声明 ${declaredTotal} 字节 > ${limits.maxUncompressedBytes} 字节）。`,
+      );
+    }
+
+    if (
+      localHeaderOffset + 30 > buffer.length ||
+      buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50
+    ) {
+      throw new Error("压缩文档格式损坏：本地文件头越界或无效。");
+    }
+    const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buffer.length) {
+      throw new Error("压缩文档格式损坏：压缩数据区截断。");
+    }
+
+    const remainingBudget = limits.maxUncompressedBytes - actualTotal;
+    if (method === 0) {
+      if (compressedSize > remainingBudget) {
+        throw new Error(`压缩文档超出解压体积预算（上限 ${limits.maxUncompressedBytes} 字节）。`);
+      }
+      actualTotal += compressedSize;
+    } else if (method === 8) {
+      let inflated: Buffer;
+      try {
+        inflated = zlib.inflateRawSync(buffer.subarray(dataStart, dataEnd), {
+          maxOutputLength: Math.max(1, remainingBudget),
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes("maxOutputLength") || msg.includes("ERR_BUFFER_TOO_LARGE")) {
+          throw new Error(`压缩文档实际解压超出预算（上限 ${limits.maxUncompressedBytes} 字节）。`);
+        }
+        throw new Error(`压缩文档条目「${entryName}」解压失败：${msg}`);
+      }
+      if (
+        compressedSize > 0 &&
+        inflated.byteLength > Math.max(16384, compressedSize * limits.maxRatio)
+      ) {
+        throw new Error(`压缩文档条目「${entryName}」压缩比异常过高，已拒绝解析。`);
+      }
+      actualTotal += inflated.byteLength;
+      if (actualTotal > limits.maxUncompressedBytes) {
+        throw new Error(`压缩文档实际解压超出预算（上限 ${limits.maxUncompressedBytes} 字节）。`);
+      }
+    } else {
+      throw new Error(`不支持的压缩方法 (${method})：${entryName}`);
+    }
+
+    entryNames.push(entryName);
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+
+  return {
+    entryCount: totalEntries,
+    declaredUncompressedBytes: declaredTotal,
+    actualUncompressedBytes: actualTotal,
+    entryNames,
+  };
+}
+
+function assertValidOle2OrBiff(buffer: Buffer, fileName: string): void {
+  if (buffer.length < 8) {
+    throw new Error(`表格文件「${fileName}」内容损坏或过短。`);
+  }
+  const ole2Magic = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  const isOle2 = buffer.subarray(0, 8).equals(ole2Magic);
+  const biffSig = buffer.readUInt16LE(0);
+  const isBiff =
+    biffSig === 0x0809 || biffSig === 0x0009 || biffSig === 0x0209 || biffSig === 0x0409;
+  if (!isOle2 && !isBiff) {
+    throw new Error(`表格文件「${fileName}」不是有效的 .xls 二进制格式。`);
+  }
+}
+
 function formatNowShort(): string {
   return new Date().toLocaleString("zh-CN", {
     month: "2-digit",
@@ -38,13 +228,178 @@ function formatNowShort(): string {
   });
 }
 
-function normalizeNewlines(text: string): string {
-  return text
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+function computeLineOffsets(text: string): number[] {
+  const lineOffsets: number[] = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n") {
+      lineOffsets.push(i + 1);
+    }
+  }
+  return lineOffsets;
+}
+
+function lineNumberFromOffsets(lineOffsets: number[], offset: number): number {
+  let lo = 0;
+  let hi = lineOffsets.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const val = lineOffsets[mid] ?? 0;
+    if (val <= offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return Math.max(1, lo);
+}
+
+function compactSegments(rawPairs: Array<{ normIdx: number; rawIdx: number }>): NormToRawSegment[] {
+  const segments: NormToRawSegment[] = [];
+  for (const pair of rawPairs) {
+    const prev = segments[segments.length - 1];
+    if (
+      prev &&
+      prev.normStart + prev.length === pair.normIdx &&
+      prev.rawStart + prev.length === pair.rawIdx
+    ) {
+      prev.length += 1;
+    } else {
+      segments.push({ normStart: pair.normIdx, rawStart: pair.rawIdx, length: 1 });
+    }
+  }
+  return segments;
+}
+
+export function mapNormalizedSpanToRaw(
+  coordinateMap: MaterialCoordinateMap | undefined,
+  normStart: number,
+  normEnd: number,
+): { rawStartOffset: number | null; rawEndOffset: number | null } {
+  const segments = coordinateMap?.normToRawSegments;
+  if (!segments || segments.length === 0 || normEnd <= normStart) {
+    return { rawStartOffset: null, rawEndOffset: null };
+  }
+  let rawStart: number | null = null;
+  let rawEnd: number | null = null;
+  const lastIdx = normEnd - 1;
+  for (const seg of segments) {
+    const segEnd = seg.normStart + seg.length;
+    if (rawStart === null && normStart >= seg.normStart && normStart < segEnd) {
+      rawStart = seg.rawStart + (normStart - seg.normStart);
+    }
+    if (rawEnd === null && lastIdx >= seg.normStart && lastIdx < segEnd) {
+      rawEnd = seg.rawStart + (lastIdx - seg.normStart) + 1;
+    }
+    if (rawStart !== null && rawEnd !== null) break;
+  }
+  return { rawStartOffset: rawStart, rawEndOffset: rawEnd };
+}
+
+export function normalizeTextWithCoordinateMap(
+  rawText: string,
+  format: "text" | "docx" = "text",
+): { content: string; coordinateMap: MaterialCoordinateMap } {
+  const pairs: Array<{ normIdx: number; rawIdx: number }> = [];
+  let normChars = "";
+  let i = rawText.startsWith("\uFEFF") ? 1 : 0;
+  let consecutiveNewlines = 0;
+
+  while (i < rawText.length) {
+    const ch = rawText[i] ?? "";
+    if (ch === "\r") {
+      const hasLf = rawText[i + 1] === "\n";
+      const rawPos = hasLf ? i + 1 : i;
+      if (consecutiveNewlines < 2) {
+        pairs.push({ normIdx: normChars.length, rawIdx: rawPos });
+        normChars += "\n";
+      }
+      consecutiveNewlines += 1;
+      i += hasLf ? 2 : 1;
+      continue;
+    }
+    if (ch === "\n") {
+      if (consecutiveNewlines < 2) {
+        pairs.push({ normIdx: normChars.length, rawIdx: i });
+        normChars += "\n";
+      }
+      consecutiveNewlines += 1;
+      i += 1;
+      continue;
+    }
+    consecutiveNewlines = 0;
+    pairs.push({ normIdx: normChars.length, rawIdx: i });
+    normChars += ch;
+    i += 1;
+  }
+
+  let leadTrim = 0;
+  while (leadTrim < normChars.length && /\s/.test(normChars[leadTrim] ?? "")) {
+    leadTrim += 1;
+  }
+  let trailTrim = normChars.length;
+  while (trailTrim > leadTrim && /\s/.test(normChars[trailTrim - 1] ?? "")) {
+    trailTrim -= 1;
+  }
+
+  const content = normChars.slice(leadTrim, trailTrim);
+  const trimmedPairs = pairs
+    .slice(leadTrim, trailTrim)
+    .map((p) => ({ normIdx: p.normIdx - leadTrim, rawIdx: p.rawIdx }));
+  const segments = compactSegments(trimmedPairs);
+  const lineOffsets = computeLineOffsets(content);
+
+  const paragraphs: ParagraphCoordinateEntry[] = [];
+  let paraStart = 0;
+  let paraIndex = 1;
+  const pushPara = (start: number, end: number) => {
+    let s = start;
+    let e = end;
+    while (s < e && /\s/.test(content[s] ?? "")) s += 1;
+    while (e > s && /\s/.test(content[e - 1] ?? "")) e -= 1;
+    if (e <= s) return;
+    const rawSpan = mapNormalizedSpanToRaw(
+      {
+        format,
+        parseVersion: 1,
+        lineCount: lineOffsets.length,
+        charLength: content.length,
+        lineOffsets,
+        normToRawSegments: segments,
+      },
+      s,
+      e,
+    );
+    paragraphs.push({
+      index: paraIndex++,
+      startOffset: s,
+      endOffset: e,
+      lineStart: lineNumberFromOffsets(lineOffsets, s),
+      rawStartOffset: rawSpan.rawStartOffset ?? s,
+      rawEndOffset: rawSpan.rawEndOffset ?? e,
+    });
+  };
+
+  for (let idx = 0; idx < content.length; idx++) {
+    if (content[idx] === "\n" && content[idx + 1] === "\n") {
+      pushPara(paraStart, idx);
+      idx += 1;
+      paraStart = idx + 1;
+    }
+  }
+  pushPara(paraStart, content.length);
+
+  return {
+    content,
+    coordinateMap: {
+      format,
+      parseVersion: 1,
+      lineCount: lineOffsets.length,
+      charLength: content.length,
+      lineOffsets,
+      normToRawSegments: segments,
+      paragraphs,
+    },
+  };
 }
 
 function escapeMarkdownCell(value: unknown): string {
@@ -54,8 +409,22 @@ function escapeMarkdownCell(value: unknown): string {
     .trim();
 }
 
-function workbookToMarkdown(workbook: import("xlsx").WorkBook): string {
-  const sections: string[] = [];
+export function workbookToMarkdownWithCoordinates(workbook: import("xlsx").WorkBook): {
+  content: string;
+  coordinateMap: MaterialCoordinateMap;
+} {
+  const parts: string[] = [];
+  const cells: TableCellCoordinateEntry[] = [];
+  let cursor = 0;
+  let lineCursor = 1;
+
+  const appendText = (text: string) => {
+    parts.push(text);
+    cursor += text.length;
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] === "\n") lineCursor += 1;
+    }
+  };
 
   for (const sheetName of workbook.SheetNames) {
     const sheet = workbook.Sheets[sheetName];
@@ -64,18 +433,17 @@ function workbookToMarkdown(workbook: import("xlsx").WorkBook): string {
       header: 1,
       defval: "",
     });
-
-    const nonEmptyRows = rawRows.filter((row) =>
-      row.some((cell) => String(cell ?? "").trim().length > 0),
-    );
-    if (nonEmptyRows.length === 0) continue;
+    const indexedRows = rawRows
+      .map((row, rawRowIdx) => ({ row, rawRowIdx }))
+      .filter((entry) => entry.row.some((cell) => String(cell ?? "").trim().length > 0));
+    if (indexedRows.length === 0) continue;
 
     let maxCols = 0;
-    for (const row of nonEmptyRows) {
+    for (const entry of indexedRows) {
       let lastNonEmpty = -1;
-      for (let i = row.length - 1; i >= 0; i--) {
-        if (String(row[i] ?? "").trim().length > 0) {
-          lastNonEmpty = i;
+      for (let c = entry.row.length - 1; c >= 0; c--) {
+        if (String(entry.row[c] ?? "").trim().length > 0) {
+          lastNonEmpty = c;
           break;
         }
       }
@@ -85,29 +453,65 @@ function workbookToMarkdown(workbook: import("xlsx").WorkBook): string {
     }
     if (maxCols === 0) continue;
 
-    const normalizedRows = nonEmptyRows.map((row) => {
-      const cells: string[] = [];
-      for (let i = 0; i < maxCols; i++) {
-        cells.push(escapeMarkdownCell(row[i] ?? ""));
+    if (parts.length > 0) {
+      appendText("\n\n");
+    }
+    appendText(`### 工作表：${sheetName}\n\n`);
+
+    const renderRow = (rowEntry: { row: unknown[]; rawRowIdx: number }) => {
+      const rowLine = lineCursor;
+      appendText("| ");
+      for (let colIdx = 0; colIdx < maxCols; colIdx++) {
+        if (colIdx > 0) {
+          appendText(" | ");
+        }
+        const rawVal = escapeMarkdownCell(rowEntry.row[colIdx] ?? "");
+        const cellStart = cursor;
+        appendText(rawVal);
+        const cellEnd = cursor;
+        if (rawVal.length > 0) {
+          cells.push({
+            sheetName,
+            cellRef: XLSX.utils.encode_cell({ r: rowEntry.rawRowIdx, c: colIdx }),
+            row: rowEntry.rawRowIdx,
+            col: colIdx,
+            startOffset: cellStart,
+            endOffset: cellEnd,
+            lineStart: rowLine,
+            value: rawVal,
+          });
+        }
       }
-      return cells;
-    });
+      appendText(" |\n");
+    };
 
-    const header = normalizedRows[0] ?? [];
-    const divider = header.map(() => "---");
-    const body = normalizedRows.slice(1);
-
-    const lines = [
-      `### 工作表：${sheetName}`,
-      "",
-      `| ${header.join(" | ")} |`,
-      `| ${divider.join(" | ")} |`,
-      ...body.map((row) => `| ${row.join(" | ")} |`),
-    ];
-    sections.push(lines.join("\n"));
+    const headerRow = indexedRows[0];
+    if (headerRow) {
+      renderRow(headerRow);
+    }
+    appendText(`| ${Array.from({ length: maxCols }, () => "---").join(" | ")} |\n`);
+    for (const bodyRow of indexedRows.slice(1)) {
+      renderRow(bodyRow);
+    }
   }
 
-  return sections.join("\n\n").trim();
+  let content = parts.join("");
+  if (content.endsWith("\n")) {
+    content = content.slice(0, -1);
+  }
+  const lineOffsets = computeLineOffsets(content);
+
+  return {
+    content,
+    coordinateMap: {
+      format: "table",
+      parseVersion: 1,
+      lineCount: lineOffsets.length,
+      charLength: content.length,
+      lineOffsets,
+      cells,
+    },
+  };
 }
 
 function inferMaterialType(ext: string, content: string): SourceMaterialType {
@@ -139,33 +543,44 @@ function inferMaterialType(ext: string, content: string): SourceMaterialType {
   return "field_note";
 }
 
-function detectPeople(content: string): string[] {
+function detectPeopleGeneric(
+  content: string,
+  knownAliases?: Array<{ canonical: string; aliases: string[] }>,
+): string[] {
   const found = new Set<string>();
-  for (const entry of KNOWN_PERSON_ALIASES) {
-    if (entry.patterns.some((re) => re.test(content))) {
-      found.add(entry.canonical);
+
+  if (knownAliases && knownAliases.length > 0) {
+    for (const entry of knownAliases) {
+      if (
+        entry.canonical &&
+        (content.includes(entry.canonical) ||
+          entry.aliases.some((a) => a.length >= 2 && content.includes(a)))
+      ) {
+        found.add(entry.canonical);
+      }
     }
   }
 
   const chatSpeakerRegex =
-    /^\s*(?:\d{1,2}:\d{2}\s+|\d{1,2}月\d{1,2}日\s*)?([\u4e00-\u9fa5]{2,5})[：:]\s*\S+/gm;
+    /^\s*(?:\d{1,2}:\d{2}\s+|\d{1,2}月\d{1,2}日\s*)?(?:发言人[A-Z0-9]|[\u4e00-\u9fa5]{2,5})[：:]\s*\S+/gm;
   for (const match of content.matchAll(chatSpeakerRegex)) {
-    const rawSpeaker = match[1]?.trim();
-    if (!rawSpeaker) continue;
-    if (
-      /^(时间|项目|阶段|业主|代理|备注|地址|标题|来源|问题|说明|结论|注意|总结|日期|单位)$/.test(
-        rawSpeaker,
-      )
-    ) {
-      continue;
-    }
-    const matchedCanonical = KNOWN_PERSON_ALIASES.find((p) =>
-      p.patterns.some((re) => re.test(rawSpeaker)),
-    );
-    found.add(matchedCanonical ? matchedCanonical.canonical : rawSpeaker);
+    const speakerMatch = match[0].match(/(发言人[A-Z0-9]|[\u4e00-\u9fa5]{2,5})[：:]/);
+    const rawSpeaker = speakerMatch?.[1]?.trim();
+    if (!rawSpeaker || NON_PERSON_HEADINGS.test(rawSpeaker)) continue;
+    found.add(rawSpeaker);
   }
 
-  return [...found];
+  const titledPersonRegex = /([\u4e00-\u9fa5]{1,2}(?:工|主任|师傅|总|经理|队长|值班长))/g;
+  for (const match of content.matchAll(titledPersonRegex)) {
+    const candidate = match[1]?.trim();
+    if (!candidate || candidate.length < 2) continue;
+    if (/^(施工|人工|返工|完工|加工|分工|工程|员工|停工|开工|总工|汇总)$/.test(candidate)) {
+      continue;
+    }
+    found.add(candidate);
+  }
+
+  return [...found].slice(0, 20);
 }
 
 function detectCrossProjectHints(content: string): string[] {
@@ -188,6 +603,10 @@ function inferRecordedAt(content: string): string {
   if (zhDateMatch?.[0]) {
     return zhDateMatch[0].replace(/\s+/g, " ").trim();
   }
+  const timeOnlyMatch = head.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
+  if (timeOnlyMatch?.[0]) {
+    return timeOnlyMatch[0];
+  }
   return formatNowShort();
 }
 
@@ -203,34 +622,32 @@ const TYPE_LABEL_MAP: Record<SourceMaterialType, string> = {
 export function inferMaterialMetadata(params: {
   fileName?: string;
   content: string;
-}): Omit<ParsedFileResult, "content" | "charCount"> {
+  knownAliases?: Array<{ canonical: string; aliases: string[] }>;
+}): Omit<ParsedFileResult, "content" | "charCount" | "coordinateMap"> {
   const fileName = params.fileName?.trim() || "直接粘贴文本.txt";
   const ext = path.extname(fileName).toLowerCase() || ".txt";
   const stem = path.basename(fileName, ext).trim();
   const inferredType = inferMaterialType(ext, params.content);
-  const detectedPeople = detectPeople(params.content);
+  const detectedPeople = detectPeopleGeneric(params.content, params.knownAliases);
   const crossProjectHints = detectCrossProjectHints(params.content);
   const inferredRecordedAt = inferRecordedAt(params.content);
 
-  const externalPeople = detectedPeople.filter((p) => p !== "林可");
-  const primaryPeople = externalPeople.length > 0 ? externalPeople : detectedPeople;
-
   let inferredAuthor: string;
-  if (primaryPeople.length === 1 && inferredType === "wechat_chat") {
-    inferredAuthor = `微信 · ${primaryPeople[0]}`;
-  } else if (primaryPeople.length > 0) {
-    inferredAuthor = primaryPeople.slice(0, 3).join(" / ");
+  if (detectedPeople.length === 1 && inferredType === "wechat_chat") {
+    inferredAuthor = `微信 · ${detectedPeople[0]}`;
+  } else if (detectedPeople.length > 0) {
+    inferredAuthor = detectedPeople.slice(0, 3).join(" / ");
   } else if (params.fileName && stem) {
     inferredAuthor = stem.slice(0, 40);
   } else {
-    inferredAuthor = "林可随手导入";
+    inferredAuthor = "现场导入";
   }
 
   let inferredTitle: string;
   if (params.fileName && stem && fileName !== "直接粘贴文本.txt") {
     inferredTitle = stem.slice(0, 60);
-  } else if (primaryPeople.length > 0) {
-    inferredTitle = `${TYPE_LABEL_MAP[inferredType]}｜${primaryPeople.slice(0, 2).join("、")}`;
+  } else if (detectedPeople.length > 0) {
+    inferredTitle = `${TYPE_LABEL_MAP[inferredType]}｜${detectedPeople.slice(0, 2).join("、")}`;
   } else {
     const firstLine =
       params.content
@@ -255,6 +672,8 @@ export function inferMaterialMetadata(params: {
 export async function parseUploadedFileBuffer(params: {
   fileName: string;
   buffer: Buffer;
+  knownAliases?: Array<{ canonical: string; aliases: string[] }>;
+  zipBudget?: ZipBudgetOptions;
 }): Promise<ParsedFileResult> {
   if (params.buffer.byteLength > MAX_UPLOAD_BYTES) {
     throw new Error(`文件「${params.fileName}」超过 10MB 大小限制，请拆分后再导入。`);
@@ -268,27 +687,68 @@ export async function parseUploadedFileBuffer(params: {
   }
 
   let extracted = "";
+  let coordinateMap: MaterialCoordinateMap;
+
   if (ext === ".docx") {
+    const zipInfo = inspectZipDecompressionBudget(params.buffer, params.zipBudget);
+    if (!zipInfo.entryNames.includes("word/document.xml")) {
+      throw new Error(`Word 文档「${params.fileName}」结构异常：缺少 word/document.xml。`);
+    }
     const res = await mammoth.extractRawText({ buffer: params.buffer });
-    extracted = normalizeNewlines(res.value);
+    const normalized = normalizeTextWithCoordinateMap(res.value, "docx");
+    extracted = normalized.content;
+    coordinateMap = normalized.coordinateMap;
     if (!extracted) {
       throw new Error(`Word 文档「${params.fileName}」未提取到可用正文文本。`);
     }
-  } else if (ext === ".xlsx" || ext === ".xls") {
-    const wb = XLSX.read(params.buffer, { type: "buffer" });
-    extracted = workbookToMarkdown(wb);
+  } else if (ext === ".xlsx") {
+    const zipInfo = inspectZipDecompressionBudget(params.buffer, params.zipBudget);
+    if (!zipInfo.entryNames.some((n) => n.startsWith("xl/"))) {
+      throw new Error(`表格文件「${params.fileName}」结构异常：缺少 xl/ 工作簿数据。`);
+    }
+    let wb: import("xlsx").WorkBook;
+    try {
+      wb = XLSX.read(params.buffer, { type: "buffer" });
+    } catch (err) {
+      throw new Error(
+        `表格文件「${params.fileName}」解析失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    const normalized = workbookToMarkdownWithCoordinates(wb);
+    extracted = normalized.content;
+    coordinateMap = normalized.coordinateMap;
+    if (!extracted) {
+      throw new Error(`表格文件「${params.fileName}」不包含有效数据行。`);
+    }
+  } else if (ext === ".xls") {
+    assertValidOle2OrBiff(params.buffer, params.fileName);
+    let wb: import("xlsx").WorkBook;
+    try {
+      wb = XLSX.read(params.buffer, { type: "buffer" });
+    } catch (err) {
+      throw new Error(
+        `表格文件「${params.fileName}」解析失败：${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    const normalized = workbookToMarkdownWithCoordinates(wb);
+    extracted = normalized.content;
+    coordinateMap = normalized.coordinateMap;
     if (!extracted) {
       throw new Error(`表格文件「${params.fileName}」不包含有效数据行。`);
     }
   } else if (ext === ".csv") {
     const csvString = params.buffer.toString("utf8").replace(/^\uFEFF/, "");
     const wb = XLSX.read(csvString, { type: "string" });
-    extracted = workbookToMarkdown(wb);
+    const normalized = workbookToMarkdownWithCoordinates(wb);
+    extracted = normalized.content;
+    coordinateMap = normalized.coordinateMap;
     if (!extracted) {
       throw new Error(`CSV 文件「${params.fileName}」不包含有效数据行。`);
     }
   } else {
-    extracted = normalizeNewlines(params.buffer.toString("utf8"));
+    const normalized = normalizeTextWithCoordinateMap(params.buffer.toString("utf8"), "text");
+    extracted = normalized.content;
+    coordinateMap = normalized.coordinateMap;
     if (!extracted) {
       throw new Error(`文本文件「${params.fileName}」内容为空。`);
     }
@@ -297,12 +757,14 @@ export async function parseUploadedFileBuffer(params: {
   const meta = inferMaterialMetadata({
     fileName: params.fileName,
     content: extracted,
+    knownAliases: params.knownAliases,
   });
 
   return {
     ...meta,
     charCount: extracted.length,
     content: extracted,
+    coordinateMap,
   };
 }
 
@@ -311,22 +773,25 @@ export function parseRawTextImport(params: {
   fileName?: string;
   title?: string;
   sourceAuthor?: string;
+  knownAliases?: Array<{ canonical: string; aliases: string[] }>;
 }): ParsedFileResult {
-  const normalized = normalizeNewlines(params.rawText);
-  if (!normalized) {
+  const normalized = normalizeTextWithCoordinateMap(params.rawText, "text");
+  if (!normalized.content) {
     throw new Error("导入内容不能为空。");
   }
 
   const meta = inferMaterialMetadata({
     fileName: params.fileName,
-    content: normalized,
+    content: normalized.content,
+    knownAliases: params.knownAliases,
   });
 
   return {
     ...meta,
     inferredTitle: params.title?.trim() || meta.inferredTitle,
     inferredAuthor: params.sourceAuthor?.trim() || meta.inferredAuthor,
-    charCount: normalized.length,
-    content: normalized,
+    charCount: normalized.content.length,
+    content: normalized.content,
+    coordinateMap: normalized.coordinateMap,
   };
 }

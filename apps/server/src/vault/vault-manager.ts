@@ -39,9 +39,11 @@ import {
   sourceMaterials,
   structuredFacts,
   vaultNotes,
+  vaultPathAliases,
   vaultRevisions,
 } from "../db/schema.js";
 import { persistVaultCards } from "../db/seed.js";
+import { indexProjectDerivedData, queryScopedVaultIndex } from "./derived-index.js";
 import { inferMaterialMetadata } from "./file-parser.js";
 import {
   assertNoSymlinkEscape,
@@ -1459,6 +1461,9 @@ export function syncObsidianVaultFromRun(params: {
     }
   }
 
+  try {
+    indexProjectDerivedData(project.id);
+  } catch {}
   return { updatedNotes, affectedPeople };
 }
 
@@ -1586,6 +1591,16 @@ export function getVaultNote(relPathOrId: string): VaultNoteDetail | null {
   } else {
     const normalized = normalizeVaultPath(relPathOrId);
     row = db.select().from(vaultNotes).where(eq(vaultNotes.path, normalized)).get();
+    if (!row) {
+      const alias = db
+        .select()
+        .from(vaultPathAliases)
+        .where(eq(vaultPathAliases.aliasPath, normalized))
+        .get();
+      if (alias) {
+        row = db.select().from(vaultNotes).where(eq(vaultNotes.path, alias.canonicalPath)).get();
+      }
+    }
   }
   if (!row) return null;
   const content = readVerifiedPublishedNoteContent(row);
@@ -1733,6 +1748,9 @@ export function getPersonDetail(personIdOrSlug: string): {
     lineStart: number | null;
     startOffset: number | null;
     endOffset: number | null;
+    paragraphIndex: number | null;
+    sheetName: string | null;
+    cellRef: string | null;
   }>;
 } | null {
   const person = findPersonRow(personIdOrSlug);
@@ -1741,13 +1759,14 @@ export function getPersonDetail(personIdOrSlug: string): {
   const primaryProjectId = person.linkedProjects.find((p) => !p.isCrossProject)?.projectId;
   const vault = primaryProjectId ? getLatestCompletedVault(primaryProjectId) : null;
   const relatedDrafts = vault ? getDraftsForPerson(vault, person) : [];
-  const recentRevisions = db
+  const recentRevisions: VaultRevisionItem[] = db
     .select()
     .from(vaultRevisions)
     .where(eq(vaultRevisions.notePath, person.notePath))
     .orderBy(desc(vaultRevisions.createdAt))
     .limit(10)
-    .all();
+    .all()
+    .map((r) => ({ ...r, excerptOnly: Boolean(r.excerptOnly) }));
 
   const memberships = db
     .select()
@@ -1766,6 +1785,9 @@ export function getPersonDetail(personIdOrSlug: string): {
     lineStart: number | null;
     startOffset: number | null;
     endOffset: number | null;
+    paragraphIndex: number | null;
+    sheetName: string | null;
+    cellRef: string | null;
   }> = [];
   const seenMentionKey = new Set<string>();
   for (const mem of memberships) {
@@ -1783,6 +1805,9 @@ export function getPersonDetail(personIdOrSlug: string): {
         lineStart: ev.lineStart,
         startOffset: ev.startOffset,
         endOffset: ev.endOffset,
+        paragraphIndex: ev.paragraphIndex ?? null,
+        sheetName: ev.sheetName ?? null,
+        cellRef: ev.cellRef ?? null,
       });
     }
   }
@@ -1813,6 +1838,9 @@ export function getPersonDetail(personIdOrSlug: string): {
         lineStart: ev.lineStart,
         startOffset: ev.startOffset,
         endOffset: ev.endOffset,
+        paragraphIndex: ev.paragraphIndex ?? null,
+        sheetName: ev.sheetName ?? null,
+        cellRef: ev.cellRef ?? null,
       });
     }
   }
@@ -1940,146 +1968,7 @@ export function searchVault(params: {
   category?: "all" | "notes" | "materials" | "people";
   limit?: number;
 }): VaultSearchHit[] {
-  const terms = expandSearchTerms(params.query);
-  if (terms.length === 0) return [];
-  const lowerTerms = terms.map((t) => t.toLowerCase());
-  const category = params.category ?? "all";
-  const limit = params.limit ?? 15;
-  const hits: VaultSearchHit[] = [];
-
-  if (category === "all" || category === "notes") {
-    const linkedPersonIds = params.projectId
-      ? new Set(
-          db
-            .select()
-            .from(peopleProfiles)
-            .all()
-            .filter((p) =>
-              p.linkedProjects.some(
-                (lp) => lp.projectId === params.projectId || lp.projectCode === params.projectId,
-              ),
-            )
-            .map((p) => p.id),
-        )
-      : null;
-
-    const notes = db
-      .select()
-      .from(vaultNotes)
-      .all()
-      .filter((n) => !isReservedInternalVaultPath(n.path) && !n.frozen);
-    for (const note of notes) {
-      if (params.projectId) {
-        if (note.category === "projects" && note.projectId !== params.projectId) continue;
-        if (note.category === "people" && (!note.personId || !linkedPersonIds?.has(note.personId)))
-          continue;
-        if (note.category === "rules" && note.projectId !== null) continue;
-      }
-      let noteContent = note.content;
-      try {
-        noteContent = readVerifiedPublishedNoteContent(note);
-      } catch {
-        continue;
-      }
-      const titleLower = note.title.toLowerCase();
-      const contentLower = noteContent.toLowerCase();
-      let score = 0;
-      let firstLineIdx = -1;
-      for (const term of lowerTerms) {
-        if (titleLower.includes(term)) score += 6;
-        const pos = contentLower.indexOf(term);
-        if (pos !== -1) {
-          score += 3;
-          const lineIdx = lineNumberAtOffset(noteContent, pos) - 1;
-          if (firstLineIdx === -1 || lineIdx < firstLineIdx) firstLineIdx = lineIdx;
-        }
-      }
-      if (score > 0) {
-        hits.push({
-          kind: "note",
-          id: `note:${note.path}`,
-          pathOrMaterialId: note.path,
-          projectId: note.projectId,
-          title: note.title,
-          lineStart: Math.max(1, (firstLineIdx >= 0 ? firstLineIdx : 0) + 1),
-          snippet: buildSnippet(noteContent, firstLineIdx >= 0 ? firstLineIdx : 0),
-          score,
-        });
-      }
-    }
-  }
-
-  if (category === "all" || category === "materials") {
-    const materials = params.projectId
-      ? db
-          .select()
-          .from(sourceMaterials)
-          .where(eq(sourceMaterials.projectId, params.projectId))
-          .all()
-      : db.select().from(sourceMaterials).all();
-    for (const mat of materials) {
-      const titleLower = mat.title.toLowerCase();
-      const contentLower = mat.content.toLowerCase();
-      let score = 0;
-      let firstLineIdx = -1;
-      for (const term of lowerTerms) {
-        if (titleLower.includes(term)) score += 5;
-        const pos = contentLower.indexOf(term);
-        if (pos !== -1) {
-          score += 3;
-          const lineIdx = lineNumberAtOffset(mat.content, pos) - 1;
-          if (firstLineIdx === -1 || lineIdx < firstLineIdx) firstLineIdx = lineIdx;
-        }
-      }
-      if (score > 0) {
-        hits.push({
-          kind: "material",
-          id: `material:${mat.id}`,
-          pathOrMaterialId: mat.id,
-          projectId: mat.projectId,
-          title: mat.title,
-          lineStart: Math.max(1, (firstLineIdx >= 0 ? firstLineIdx : 0) + 1),
-          snippet: buildSnippet(mat.content, firstLineIdx >= 0 ? firstLineIdx : 0),
-          score,
-        });
-      }
-    }
-  }
-
-  if (category === "all" || category === "people") {
-    const allPeople = db.select().from(peopleProfiles).all();
-    const people = params.projectId
-      ? allPeople.filter((p) =>
-          p.linkedProjects.some(
-            (lp) => lp.projectId === params.projectId || lp.projectCode === params.projectId,
-          ),
-        )
-      : allPeople;
-    for (const person of people) {
-      const blob = `${person.name} ${person.aliases.join(" ")} ${person.org} ${person.stance} ${person.coreConcerns.join(" ")} ${person.redlines.join(" ")}`;
-      const blobLower = blob.toLowerCase();
-      let score = 0;
-      for (const term of lowerTerms) {
-        if (person.name.toLowerCase().includes(term)) score += 8;
-        if (blobLower.includes(term)) score += 4;
-      }
-      if (score > 0) {
-        hits.push({
-          kind: "person",
-          id: `person:${person.id}`,
-          pathOrMaterialId: person.notePath,
-          projectId: person.linkedProjects[0]?.projectId ?? null,
-          title: `${person.name}（${person.org}）`,
-          lineStart: 1,
-          snippet: `${person.stance}｜关注点：${person.coreConcerns.slice(0, 2).join("；")}`,
-          score,
-        });
-      }
-    }
-  }
-
-  hits.sort((a, b) => b.score - a.score);
-  return hits.slice(0, limit);
+  return queryScopedVaultIndex(params).hits;
 }
 
 function checkRawOwnerDraftSectionPolicy(
@@ -2476,9 +2365,16 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
     contentHash: sha256Hex(nextContent),
     beforeExcerpt: (params.oldText ?? baseNote.content).slice(0, 260),
     afterExcerpt: (params.newText ?? nextContent).slice(0, 260),
+    excerptOnly: true,
     createdAt: now,
   };
   db.insert(vaultRevisions).values(revision).run();
+
+  if (baseNote.projectId) {
+    try {
+      indexProjectDerivedData(baseNote.projectId);
+    } catch {}
+  }
 
   if (params.source === "agent_patch") {
     const targets = new Set<string>(wikilinks);

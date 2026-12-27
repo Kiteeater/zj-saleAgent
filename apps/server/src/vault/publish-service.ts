@@ -3,13 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   AnchoredEvidenceLocation,
+  ArchiveDecisionKind,
   ArchiveExtractionOutput,
+  ArchiveImpactPlan,
   ArchiveJobResultSummary,
   ChatNoteChange,
   ChatPersonAlertChange,
   DeterministicFactItem,
   EvidenceQuote,
+  FactSourceRecord,
   KnowledgeVault,
+  PendingConfirmation,
   PersonProjectLink,
   PublishManifestFile,
   VaultFolderCategory,
@@ -24,6 +28,7 @@ import {
   type VaultNoteRow,
   type VaultPublishRevisionRow,
   agentRuns,
+  archiveJobDecisions,
   archiveJobEvents,
   archiveJobs,
   chatMessages,
@@ -32,6 +37,7 @@ import {
   personProjectMemberships,
   projectPublishPointers,
   projects,
+  rawMaterialSources,
   rawMaterials,
   sourceMaterials,
   structuredFacts,
@@ -39,6 +45,12 @@ import {
   vaultPublishRevisions,
   vaultRevisions,
 } from "../db/schema.js";
+import { indexProjectDerivedData } from "./derived-index.js";
+import {
+  type ConfirmationResolution,
+  buildArchiveImpactPlan,
+  resolveStrictEvidenceQuote,
+} from "./impact-planner.js";
 
 export type PublishCrashPoint =
   | "before_rename"
@@ -297,6 +309,143 @@ export function persistRawTextToDisk(params: {
   };
 }
 
+export function persistRawBinaryToDisk(params: {
+  project: ProjectRow;
+  materialId: string;
+  buffer: Buffer;
+  ext: string;
+}): {
+  rawPath: string;
+  fullPath: string;
+  contentHash: string;
+  byteSize: number;
+} {
+  const safeExt = params.ext.replace(/[^a-zA-Z0-9.]/g, "").toLowerCase() || ".bin";
+  const contentHash = sha256Hex(params.buffer);
+  const folder = projectStorageFolder(params.project);
+  const safeMatId = params.materialId.replace(/[^a-zA-Z0-9_-]/g, "");
+  const rawPath = `${folder}/raw/${safeMatId}${safeExt}`;
+  const vaultRoot = path.resolve(getVaultDir());
+  const fullPath = path.resolve(vaultRoot, rawPath);
+  assertNoSymlinkEscape(vaultRoot, fullPath);
+  writeFileDurableSync(fullPath, params.buffer, 0o444);
+  return {
+    rawPath,
+    fullPath,
+    contentHash,
+    byteSize: params.buffer.byteLength,
+  };
+}
+
+export function recordRawMaterialSource(params: {
+  materialId: string;
+  projectId: string;
+  contentHash: string;
+  sourceType: "paste" | "upload" | "legacy_import" | "supplement";
+  sourceKind?: "evidence" | "supplement" | "legacy";
+  fileName: string;
+  sourceAuthor?: string;
+  mimeType: string;
+  byteSize: number;
+  taskId?: string | null;
+}): void {
+  const now = Date.now();
+  const id = `rms-${sha256Hex(`${params.projectId}:${params.materialId}:${params.contentHash}:${params.sourceType}:${params.fileName}:${params.taskId ?? ""}`).slice(0, 14)}`;
+  const existing = db
+    .select({ id: rawMaterialSources.id })
+    .from(rawMaterialSources)
+    .where(eq(rawMaterialSources.id, id))
+    .get();
+  if (existing) return;
+  db.insert(rawMaterialSources)
+    .values({
+      id,
+      materialId: params.materialId,
+      projectId: params.projectId,
+      taskId: params.taskId ?? null,
+      sourceType: params.sourceType,
+      sourceKind: params.sourceKind ?? "evidence",
+      fileName: params.fileName,
+      sourceAuthor: params.sourceAuthor ?? "未知来源",
+      mimeType: params.mimeType,
+      byteSize: params.byteSize,
+      contentHash: params.contentHash,
+      createdAt: now,
+    })
+    .run();
+}
+
+export function isMaterialReferencedByPublishedRevision(
+  projectId: string,
+  materialId: string,
+): boolean {
+  const facts = db
+    .select({ evidenceJson: structuredFacts.evidenceJson })
+    .from(structuredFacts)
+    .where(eq(structuredFacts.projectId, projectId))
+    .all();
+  for (const f of facts) {
+    if (f.evidenceJson.some((a) => a.materialId === materialId)) return true;
+  }
+  const memberships = db
+    .select({ evidenceJson: personProjectMemberships.evidenceJson })
+    .from(personProjectMemberships)
+    .where(eq(personProjectMemberships.projectId, projectId))
+    .all();
+  for (const m of memberships) {
+    if (m.evidenceJson.some((a) => a.materialId === materialId)) return true;
+  }
+  return false;
+}
+
+export function removeUnpublishedMaterialIfOrphan(
+  projectId: string,
+  materialId: string,
+  excludeTaskId?: string,
+): boolean {
+  if (isMaterialReferencedByPublishedRevision(projectId, materialId)) {
+    return false;
+  }
+  const otherJobs = db
+    .select({ id: archiveJobs.id, materialId: archiveJobs.materialId, status: archiveJobs.status })
+    .from(archiveJobs)
+    .where(eq(archiveJobs.projectId, projectId))
+    .all()
+    .filter(
+      (j) =>
+        j.id !== excludeTaskId &&
+        j.materialId === materialId &&
+        j.status !== "cancelled" &&
+        j.status !== "failed",
+    );
+  if (otherJobs.length > 0) {
+    return false;
+  }
+  const rawRow = db
+    .select()
+    .from(rawMaterials)
+    .where(and(eq(rawMaterials.materialId, materialId), eq(rawMaterials.projectId, projectId)))
+    .get();
+  db.delete(rawMaterialSources)
+    .where(
+      and(
+        eq(rawMaterialSources.materialId, materialId),
+        eq(rawMaterialSources.projectId, projectId),
+      ),
+    )
+    .run();
+  db.delete(rawMaterials)
+    .where(and(eq(rawMaterials.materialId, materialId), eq(rawMaterials.projectId, projectId)))
+    .run();
+  db.delete(sourceMaterials)
+    .where(and(eq(sourceMaterials.id, materialId), eq(sourceMaterials.projectId, projectId)))
+    .run();
+  if (rawRow) {
+    removeRawFileBestEffort(path.resolve(getVaultDir(), rawRow.rawPath));
+  }
+  return true;
+}
+
 export function removeRawFileBestEffort(fullPath: string): void {
   try {
     if (fs.existsSync(fullPath)) {
@@ -378,40 +527,12 @@ function extractStrictAnchoredEvidence(
   const errors: string[] = [];
 
   for (const ev of quotes) {
-    const mat = materialMap.get(ev.materialId);
-    if (!mat) {
-      errors.push(`引用材料不存在或跨项目越权：${ev.materialId}`);
+    const resolved = resolveStrictEvidenceQuote(ev, materialMap, projectId);
+    if (!resolved.ok) {
+      errors.push(resolved.error);
       continue;
     }
-    if (mat.projectId !== projectId) {
-      errors.push(`禁止跨项目引用材料：${ev.materialId}`);
-      continue;
-    }
-    const needle = ev.quote.trim();
-    if (!needle) {
-      errors.push(`引用原句不能为空：${ev.materialId}`);
-      continue;
-    }
-    const idx = mat.content.indexOf(needle);
-    if (idx === -1) {
-      errors.push(`原句逐字匹配失败：「${needle}」未出现在 ${ev.materialId}`);
-      continue;
-    }
-    if (ev.timestamp?.trim() && !mat.content.includes(ev.timestamp.trim())) {
-      errors.push(`时间戳「${ev.timestamp}」未出现在原件 ${ev.materialId}`);
-      continue;
-    }
-    anchors.push({
-      materialId: mat.id,
-      materialTitle: ev.materialTitle || mat.title,
-      quote: needle,
-      speaker: ev.speaker,
-      timestamp: ev.timestamp,
-      matched: true,
-      startOffset: idx,
-      endOffset: idx + needle.length,
-      lineStart: lineNumberAtOffset(mat.content, idx),
-    });
+    anchors.push(resolved.anchor);
   }
 
   return { ok: errors.length === 0 && anchors.length > 0, anchors, errors };
@@ -446,6 +567,11 @@ interface ValidatedFactChange {
   severity: ArchiveExtractionOutput["facts"][number]["severity"];
   relatedPeople: string[];
   anchors: AnchoredEvidenceLocation[];
+  sources: FactSourceRecord[];
+  validFrom: string | null;
+  validUntil: string | null;
+  supersedesFactId: string | null;
+  supersededByFactId: string | null;
 }
 
 interface CandidateFileEntry {
@@ -467,6 +593,12 @@ export interface PublishCandidatePayload {
   people: ValidatedPersonChange[];
   files: CandidateFileEntry[];
   assistantSummary: string;
+  decision?: ArchiveDecisionKind;
+  impactPlan?: ArchiveImpactPlan;
+  allowManualOverridePaths?: string[];
+  confirmationOperator?: string;
+  confirmationAction?: string;
+  confirmationReason?: string;
 }
 
 function extractWikilinksLocal(markdown: string): string[] {
@@ -612,33 +744,55 @@ ${quoteLines || "- 暂无原话引用"}
 `;
 }
 
-export function validateAndBuildPublishCandidate(params: {
+export function validateAndPlanPublishCandidate(params: {
   project: ProjectRow;
   taskId: string;
   materialId: string;
+  materialIds?: string[];
   modelName: string;
   extraction: ArchiveExtractionOutput;
   baseRevisionId: string | null;
+  confirmation?: ConfirmationResolution;
+  forcePublishCandidate?: boolean;
 }):
-  | { ok: true; candidate: PublishCandidatePayload }
-  | { ok: false; status: "waiting" | "conflict" | "rejected"; errors: string[] } {
-  const { project, taskId, materialId, modelName, extraction, baseRevisionId } = params;
-
-  if (extraction.confidence === "low") {
-    return {
-      ok: false,
-      status: "waiting",
-      errors: [extraction.reason || "提取置信度偏低，已挂起等待确认"],
-    };
-  }
-
-  if (extraction.facts.length === 0) {
-    return {
-      ok: false,
-      status: "waiting",
-      errors: ["未提取到带逐字证据的确定性事实，已挂起等待确认"],
-    };
-  }
+  | {
+      ok: true;
+      mode: "publish";
+      candidate: PublishCandidatePayload;
+      impactPlan: ArchiveImpactPlan;
+    }
+  | {
+      ok: true;
+      mode: "link-only";
+      impactPlan: ArchiveImpactPlan;
+      linkUpdates: Array<{
+        existingFactId: string;
+        anchors: AnchoredEvidenceLocation[];
+        sources: FactSourceRecord[];
+      }>;
+      personEvidenceUpdates: Array<{
+        personId: string;
+        anchors: AnchoredEvidenceLocation[];
+      }>;
+      assistantSummary: string;
+    }
+  | {
+      ok: true;
+      mode: "no-op";
+      impactPlan: ArchiveImpactPlan;
+      assistantSummary: string;
+    }
+  | {
+      ok: false;
+      status: "waiting" | "conflict" | "rejected";
+      errors: string[];
+      impactPlan?: ArchiveImpactPlan;
+      pendingConfirmation?: PendingConfirmation | null;
+    } {
+  const { project, taskId, materialId, modelName, extraction, baseRevisionId, confirmation } =
+    params;
+  const targetMaterialIds =
+    params.materialIds && params.materialIds.length > 0 ? params.materialIds : [materialId];
 
   const materials = db
     .select()
@@ -648,31 +802,62 @@ export function validateAndBuildPublishCandidate(params: {
     .all();
   const materialMap = new Map(materials.map((m) => [m.id, m]));
 
-  if (!materialMap.has(materialId)) {
-    return {
-      ok: false,
-      status: "rejected",
-      errors: [`原件不存在或不属于当前项目：${materialId}`],
-    };
-  }
-
-  const rawRow = db
-    .select()
-    .from(rawMaterials)
-    .where(and(eq(rawMaterials.materialId, materialId), eq(rawMaterials.projectId, project.id)))
-    .get();
-  if (rawRow) {
-    const rawDiskPath = path.resolve(getVaultDir(), rawRow.rawPath);
-    if (!fs.existsSync(rawDiskPath)) {
+  for (const mid of targetMaterialIds) {
+    if (!materialMap.has(mid)) {
       return {
         ok: false,
         status: "rejected",
-        errors: [`原件物理文件缺失，阻断发布：${rawRow.rawPath}`],
+        errors: [`原件不存在或不属于当前项目：${mid}`],
       };
+    }
+    const rawRow = db
+      .select()
+      .from(rawMaterials)
+      .where(and(eq(rawMaterials.materialId, mid), eq(rawMaterials.projectId, project.id)))
+      .get();
+    if (rawRow && !rawRow.isHistoricalExtract) {
+      const rawDiskPath = path.resolve(getVaultDir(), rawRow.rawPath);
+      if (!fs.existsSync(rawDiskPath)) {
+        return {
+          ok: false,
+          status: "rejected",
+          errors: [`原件物理文件缺失，阻断发布：${rawRow.rawPath}`],
+        };
+      }
     }
   }
 
+  const impact = buildArchiveImpactPlan({
+    taskId,
+    project,
+    materials,
+    targetMaterialIds,
+    extraction,
+    baseRevisionId,
+    confirmation,
+  });
+
+  if (impact.pendingConfirmation) {
+    return {
+      ok: false,
+      status: "waiting",
+      errors: [impact.pendingConfirmation.prompt],
+      impactPlan: impact.plan,
+      pendingConfirmation: impact.pendingConfirmation,
+    };
+  }
+
+  if (impact.effectiveFacts.length === 0) {
+    return {
+      ok: false,
+      status: "waiting",
+      errors: ["未提取到带逐字证据的确定性事实，已挂起等待确认"],
+      impactPlan: impact.plan,
+    };
+  }
+
   const errors: string[] = [];
+  const now = Date.now();
   const validatedFacts: ValidatedFactChange[] = [];
 
   const existingFacts = db
@@ -692,9 +877,36 @@ export function validateAndBuildPublishCandidate(params: {
     severity: f.severity,
     relatedPeople: f.relatedPeople,
     anchors: f.evidenceJson,
+    sources: f.sourcesJson ?? [],
+    validFrom: f.validFrom ?? null,
+    validUntil: f.validUntil ?? null,
+    supersedesFactId: f.supersedesFactId ?? null,
+    supersededByFactId: f.supersededByFactId ?? null,
   }));
 
-  for (const rawFact of extraction.facts) {
+  const buildSources = (
+    anchors: AnchoredEvidenceLocation[],
+    includeConfirm: boolean,
+  ): FactSourceRecord[] => {
+    const list: FactSourceRecord[] = anchors.map((a) => ({
+      kind: "material",
+      sourceId: a.materialId,
+      label: a.materialTitle,
+      recordedAt: now,
+    }));
+    if (includeConfirm && confirmation) {
+      list.push({
+        kind: "user_confirmation",
+        sourceId: taskId,
+        label: confirmation.reason || `用户确认裁决（${confirmation.action}）`,
+        recordedAt: now,
+        operator: confirmation.operator || "local-user",
+      });
+    }
+    return list;
+  };
+
+  for (const rawFact of impact.effectiveFacts) {
     const evCheck = extractStrictAnchoredEvidence(rawFact.evidence, materialMap, project.id);
     if (!evCheck.ok) {
       errors.push(...evCheck.errors);
@@ -702,6 +914,9 @@ export function validateAndBuildPublishCandidate(params: {
     }
     const factKey = `${project.id}:${rawFact.subject}:${rawFact.predicate}:${rawFact.value}`;
     const factId = `fact-${sha256Hex(factKey).slice(0, 10)}`;
+    const firstAnchor = evCheck.anchors[0];
+    const validFrom = rawFact.validFrom || firstAnchor?.timestamp || null;
+    const supersedesFactId = impact.supersededFactMap.get(factKey) ?? null;
     validatedFacts.push({
       id: factId,
       category: rawFact.category,
@@ -714,28 +929,39 @@ export function validateAndBuildPublishCandidate(params: {
       severity: rawFact.severity,
       relatedPeople: rawFact.relatedPeople,
       anchors: evCheck.anchors,
+      sources: buildSources(evCheck.anchors, Boolean(confirmation)),
+      validFrom,
+      validUntil: null,
+      supersedesFactId,
+      supersededByFactId: null,
     });
   }
 
   const validatedPeople: ValidatedPersonChange[] = [];
   const existingPeopleAll = db.select().from(peopleProfiles).all();
 
-  for (const rawPerson of extraction.people) {
+  for (const rawPerson of impact.effectivePeople) {
     const evCheck = extractStrictAnchoredEvidence(rawPerson.evidence, materialMap, project.id);
     if (!evCheck.ok) {
       errors.push(...evCheck.errors);
       continue;
     }
-    const existingForProject = existingPeopleAll.find(
-      (p) =>
-        p.linkedProjects.some((lp) => lp.projectId === project.id) &&
-        (p.name === rawPerson.name || p.aliases.includes(rawPerson.name)),
-    );
+    const resChoice = impact.personResolutionMap.get(rawPerson.name);
+    const linkedExisting =
+      resChoice?.mode === "link" && resChoice.targetPersonId
+        ? existingPeopleAll.find((p) => p.id === resChoice.targetPersonId)
+        : resChoice?.mode === "create"
+          ? undefined
+          : existingPeopleAll.find(
+              (p) =>
+                p.linkedProjects.some((lp) => lp.projectId === project.id) &&
+                (p.name === rawPerson.name || p.aliases.includes(rawPerson.name)),
+            );
     const baseSlug =
-      existingForProject?.slug ??
+      linkedExisting?.slug ??
       `${resolveSlugForPerson(rawPerson.name)}-${sha256Hex(`${project.id}:${rawPerson.name}`).slice(0, 6)}`;
-    const personId = existingForProject?.id ?? `person-${baseSlug}`;
-    const notePath = existingForProject?.notePath ?? `people/${baseSlug}.md`;
+    const personId = linkedExisting?.id ?? `person-${baseSlug}`;
+    const notePath = linkedExisting?.notePath ?? `people/${baseSlug}.md`;
     const firstQuote = evCheck.anchors[0];
     const unreadSummary = firstQuote
       ? `${firstQuote.timestamp ? `${firstQuote.timestamp} ` : ""}「${firstQuote.quote.slice(0, 60)}」`
@@ -796,12 +1022,59 @@ export function validateAndBuildPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
+      impactPlan: impact.plan,
     };
   }
 
+  if (!params.forcePublishCandidate && impact.plan.overallDecision === "no-op") {
+    return {
+      ok: true,
+      mode: "no-op",
+      impactPlan: impact.plan,
+      assistantSummary:
+        "本次内容与当前已归档事实及出处完全一致，已记决策日志（no-op），未产生新版本或未读提醒。",
+    };
+  }
+
+  if (!params.forcePublishCandidate && impact.plan.overallDecision === "link-only") {
+    const linkUpdates = impact.linkOnlyPairs.map((pair) => {
+      const evCheck = extractStrictAnchoredEvidence(
+        pair.extractedFact.evidence,
+        materialMap,
+        project.id,
+      );
+      return {
+        existingFactId: pair.existingFactId,
+        anchors: evCheck.anchors,
+        sources: buildSources(evCheck.anchors, Boolean(confirmation)),
+      };
+    });
+    const personEvidenceUpdates = validatedPeople.map((p) => ({
+      personId: p.id,
+      anchors: p.anchors,
+    }));
+    return {
+      ok: true,
+      mode: "link-only",
+      impactPlan: impact.plan,
+      linkUpdates,
+      personEvidenceUpdates,
+      assistantSummary: `已为 ${linkUpdates.length} 条已知事实补充新的原句出处（link-only），正文与文件哈希保持不变。`,
+    };
+  }
+
+  const supersededIds = new Set(
+    validatedFacts.map((f) => f.supersedesFactId).filter((id): id is string => Boolean(id)),
+  );
   const mergedFactsMap = new Map<string, ValidatedFactChange>();
-  for (const f of existingFactList) mergedFactsMap.set(f.id, f);
-  for (const f of validatedFacts) mergedFactsMap.set(f.id, f);
+  for (const f of existingFactList) {
+    if (supersededIds.has(f.id)) continue;
+    if (f.supersededByFactId) continue;
+    mergedFactsMap.set(f.id, f);
+  }
+  for (const f of validatedFacts) {
+    mergedFactsMap.set(f.id, f);
+  }
   const mergedFacts = [...mergedFactsMap.values()];
 
   const folder = projectStorageFolder(project);
@@ -830,12 +1103,15 @@ export function validateAndBuildPublishCandidate(params: {
       return;
     }
     const existingNote = db.select().from(vaultNotes).where(eq(vaultNotes.path, safeLogical)).get();
-    if (existingNote?.manualOverride) {
+    if (existingNote?.manualOverride && !impact.allowManualOverridePaths.has(safeLogical)) {
       errors.push(`目标笔记存在人工保护，禁止静默覆盖：${safeLogical}`);
       return;
     }
     const contentBuf = Buffer.from(spec.content, "utf8");
     const contentHash = sha256Hex(contentBuf);
+    if (!params.forcePublishCandidate && existingNote && existingNote.contentHash === contentHash) {
+      return;
+    }
     const noteId =
       existingNote?.noteId ??
       stableNoteIdForPath(safeLogical, spec.category, spec.projectId, spec.personId);
@@ -925,6 +1201,7 @@ export function validateAndBuildPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
+      impactPlan: impact.plan,
     };
   }
 
@@ -947,6 +1224,7 @@ export function validateAndBuildPublishCandidate(params: {
       ok: false,
       status: "rejected",
       errors,
+      impactPlan: impact.plan,
     };
   }
 
@@ -969,6 +1247,8 @@ export function validateAndBuildPublishCandidate(params: {
 
   return {
     ok: true,
+    mode: "publish",
+    impactPlan: impact.plan,
     candidate: {
       projectId: project.id,
       taskId,
@@ -981,7 +1261,57 @@ export function validateAndBuildPublishCandidate(params: {
       people: validatedPeople,
       files: candidateFiles,
       assistantSummary,
+      decision: impact.plan.overallDecision,
+      impactPlan: impact.plan,
+      allowManualOverridePaths: [...impact.allowManualOverridePaths],
+      confirmationOperator: confirmation?.operator,
+      confirmationAction: confirmation?.action,
+      confirmationReason: confirmation?.reason,
     },
+  };
+}
+
+export function validateAndBuildPublishCandidate(params: {
+  project: ProjectRow;
+  taskId: string;
+  materialId: string;
+  materialIds?: string[];
+  modelName: string;
+  extraction: ArchiveExtractionOutput;
+  baseRevisionId: string | null;
+  confirmation?: ConfirmationResolution;
+}):
+  | {
+      ok: true;
+      candidate: PublishCandidatePayload;
+      impactPlan: ArchiveImpactPlan;
+    }
+  | {
+      ok: false;
+      status: "waiting" | "conflict" | "rejected";
+      errors: string[];
+      impactPlan?: ArchiveImpactPlan;
+      pendingConfirmation?: PendingConfirmation | null;
+    } {
+  const planned = validateAndPlanPublishCandidate({
+    ...params,
+    forcePublishCandidate: true,
+  });
+  if (!planned.ok) {
+    return planned;
+  }
+  if (planned.mode === "publish") {
+    return {
+      ok: true,
+      candidate: planned.candidate,
+      impactPlan: planned.impactPlan,
+    };
+  }
+  return {
+    ok: false,
+    status: "waiting",
+    errors: [planned.assistantSummary],
+    impactPlan: planned.impactPlan,
   };
 }
 
@@ -1058,6 +1388,69 @@ function appendJobEventTx(
   return { seq: nextSeq, inserted: true };
 }
 
+export function recordArchiveDecision(params: {
+  taskId: string;
+  projectId: string;
+  baseRevisionId?: string | null;
+  decision: ArchiveDecisionKind;
+  reason: string;
+  targets?: Array<Record<string, unknown>>;
+  operator?: string | null;
+  userAction?: string | null;
+}): void {
+  const targets = params.targets ?? [];
+  const id = `dec-${sha256Hex(`${params.taskId}:${params.decision}:${params.reason}:${JSON.stringify(targets)}`).slice(0, 14)}`;
+  const existing = db
+    .select({ id: archiveJobDecisions.id })
+    .from(archiveJobDecisions)
+    .where(eq(archiveJobDecisions.id, id))
+    .get();
+  if (existing) return;
+  db.insert(archiveJobDecisions)
+    .values({
+      id,
+      taskId: params.taskId,
+      projectId: params.projectId,
+      baseRevisionId: params.baseRevisionId ?? null,
+      decision: params.decision,
+      reason: params.reason,
+      targetsJson: targets,
+      operator: params.operator ?? null,
+      userAction: params.userAction ?? null,
+      createdAt: Date.now(),
+    })
+    .run();
+}
+
+function mergeAnchors(
+  existing: AnchoredEvidenceLocation[],
+  incoming: AnchoredEvidenceLocation[],
+): AnchoredEvidenceLocation[] {
+  const out = [...existing];
+  for (const inc of incoming) {
+    const dup = out.some(
+      (e) =>
+        e.materialId === inc.materialId &&
+        e.quote.trim() === inc.quote.trim() &&
+        (e.startOffset ?? -1) === (inc.startOffset ?? -1),
+    );
+    if (!dup) out.push(inc);
+  }
+  return out;
+}
+
+function mergeFactSources(
+  existing: FactSourceRecord[],
+  incoming: FactSourceRecord[],
+): FactSourceRecord[] {
+  const out = [...existing];
+  for (const inc of incoming) {
+    const dup = out.some((s) => s.kind === inc.kind && s.sourceId === inc.sourceId);
+    if (!dup) out.push(inc);
+  }
+  return out;
+}
+
 export function commitStagedRevision(revisionId: string): {
   ok: boolean;
   conflict?: boolean;
@@ -1114,6 +1507,7 @@ export function commitStagedRevision(revisionId: string): {
       };
     }
 
+    const allowedOverrideSet = new Set(candidate.allowManualOverridePaths ?? []);
     for (const fileEntry of rev.manifestJson) {
       const existingNote = db
         .select()
@@ -1137,7 +1531,7 @@ export function commitStagedRevision(revisionId: string): {
           error: `文档基线冲突：${fileEntry.logicalPath} 期望 v${fileEntry.baseVersion}，当前为 v${actualVersion}`,
         };
       }
-      if (existingNote?.manualOverride) {
+      if (existingNote?.manualOverride && !allowedOverrideSet.has(fileEntry.logicalPath)) {
         db.update(vaultPublishRevisions)
           .set({ status: "conflict" })
           .where(eq(vaultPublishRevisions.id, revisionId))
@@ -1162,6 +1556,7 @@ export function commitStagedRevision(revisionId: string): {
         .from(structuredFacts)
         .where(eq(structuredFacts.id, fact.id))
         .get();
+      const nextSources = fact.sources ?? [];
       if (!existingFact) {
         db.insert(structuredFacts)
           .values({
@@ -1178,6 +1573,11 @@ export function commitStagedRevision(revisionId: string): {
             severity: fact.severity,
             relatedPeople: fact.relatedPeople,
             evidenceJson: fact.anchors,
+            sourcesJson: nextSources,
+            validFrom: fact.validFrom ?? null,
+            validUntil: fact.validUntil ?? null,
+            supersedesFactId: fact.supersedesFactId ?? null,
+            supersededByFactId: fact.supersededByFactId ?? null,
             createdAt: now,
           })
           .run();
@@ -1189,10 +1589,23 @@ export function commitStagedRevision(revisionId: string): {
             title: fact.title,
             statement: fact.statement,
             severity: fact.severity,
-            relatedPeople: fact.relatedPeople,
-            evidenceJson: fact.anchors,
+            relatedPeople: [...new Set([...existingFact.relatedPeople, ...fact.relatedPeople])],
+            evidenceJson: mergeAnchors(existingFact.evidenceJson, fact.anchors),
+            sourcesJson: mergeFactSources(existingFact.sourcesJson ?? [], nextSources),
+            validFrom: fact.validFrom ?? existingFact.validFrom ?? null,
+            validUntil: fact.validUntil ?? existingFact.validUntil ?? null,
+            supersedesFactId: fact.supersedesFactId ?? existingFact.supersedesFactId ?? null,
           })
           .where(eq(structuredFacts.id, fact.id))
+          .run();
+      }
+      if (fact.supersedesFactId && fact.supersedesFactId !== fact.id) {
+        db.update(structuredFacts)
+          .set({
+            supersededByFactId: fact.id,
+            validUntil: fact.validFrom ?? String(now),
+          })
+          .where(eq(structuredFacts.id, fact.supersedesFactId))
           .run();
       }
     }
@@ -1531,13 +1944,28 @@ export function commitStagedRevision(revisionId: string): {
       affectedPeople,
       assistantMessageId,
       summaryText: candidate.assistantSummary,
+      decision: candidate.decision ?? "update",
     };
+
+    if (candidate.impactPlan) {
+      recordArchiveDecision({
+        taskId: candidate.taskId,
+        projectId: candidate.projectId,
+        baseRevisionId: candidate.parentRevisionId,
+        decision: candidate.impactPlan.overallDecision,
+        reason: `发布版本 ${revisionId}`,
+        targets: candidate.impactPlan.targets as unknown as Array<Record<string, unknown>>,
+        operator: candidate.confirmationOperator ?? null,
+        userAction: candidate.confirmationAction ?? null,
+      });
+    }
 
     const succeededPayload = {
       taskId: candidate.taskId,
       status: "succeeded",
       materialId: candidate.materialId,
       revisionId,
+      decision: resultSummary.decision,
       factIds: resultSummary.factIds,
       personIds: resultSummary.personIds,
       updatedNotes,
@@ -1550,12 +1978,17 @@ export function commitStagedRevision(revisionId: string): {
       .set({
         status: "succeeded",
         stageDetail: `已发布版本 ${revisionId}`,
+        checkpointStage: "succeeded",
+        waitingReason: null,
+        pendingConfirmationJson: null,
+        impactPlanJson: candidate.impactPlan ?? null,
         publishedRevisionId: revisionId,
         assistantMessageId,
         resultSummary,
         errorMessage: null,
         leaseOwner: null,
         leaseExpiresAt: null,
+        nextRunAt: null,
         updatedAt: now,
         completedAt: now,
       })
@@ -1583,11 +2016,243 @@ export function commitStagedRevision(revisionId: string): {
     };
   }
 
+  try {
+    indexProjectDerivedData(candidate.projectId, revisionId);
+  } catch {}
+
   return {
     ok: true,
     revisionId,
     summary: txResult.summary,
   };
+}
+
+export function applyLinkOnlyDecision(params: {
+  taskId: string;
+  projectId: string;
+  materialId: string;
+  impactPlan: ArchiveImpactPlan;
+  linkUpdates: Array<{
+    existingFactId: string;
+    anchors: AnchoredEvidenceLocation[];
+    sources: FactSourceRecord[];
+  }>;
+  personEvidenceUpdates: Array<{
+    personId: string;
+    anchors: AnchoredEvidenceLocation[];
+  }>;
+  assistantSummary: string;
+  operator?: string | null;
+}): ArchiveJobResultSummary {
+  const now = Date.now();
+  const summary = sqlite.transaction(() => {
+    const linkedFactIds: string[] = [];
+    for (const lu of params.linkUpdates) {
+      const existing = db
+        .select()
+        .from(structuredFacts)
+        .where(eq(structuredFacts.id, lu.existingFactId))
+        .get();
+      if (!existing) continue;
+      db.update(structuredFacts)
+        .set({
+          evidenceJson: mergeAnchors(existing.evidenceJson, lu.anchors),
+          sourcesJson: mergeFactSources(existing.sourcesJson ?? [], lu.sources),
+        })
+        .where(eq(structuredFacts.id, existing.id))
+        .run();
+      linkedFactIds.push(existing.id);
+    }
+    const linkedPersonIds: string[] = [];
+    for (const pu of params.personEvidenceUpdates) {
+      const membershipId = `mem-${pu.personId}-${params.projectId}`;
+      const mem = db
+        .select()
+        .from(personProjectMemberships)
+        .where(eq(personProjectMemberships.id, membershipId))
+        .get();
+      if (!mem) continue;
+      db.update(personProjectMemberships)
+        .set({
+          evidenceJson: mergeAnchors(mem.evidenceJson, pu.anchors),
+          updatedAt: now,
+        })
+        .where(eq(personProjectMemberships.id, membershipId))
+        .run();
+      linkedPersonIds.push(pu.personId);
+    }
+    recordArchiveDecision({
+      taskId: params.taskId,
+      projectId: params.projectId,
+      baseRevisionId: params.impactPlan.baseRevisionId,
+      decision: "link-only",
+      reason: params.assistantSummary,
+      targets: params.impactPlan.targets as unknown as Array<Record<string, unknown>>,
+      operator: params.operator ?? null,
+    });
+    const currentRevId = getProjectCurrentRevisionId(params.projectId);
+    const jobRow = db.select().from(archiveJobs).where(eq(archiveJobs.id, params.taskId)).get();
+    let assistantMessageId = jobRow?.assistantMessageId ?? null;
+    if (!assistantMessageId) {
+      assistantMessageId = `msg-a-${crypto.randomUUID().slice(0, 8)}`;
+      db.insert(chatMessages)
+        .values({
+          id: assistantMessageId,
+          projectId: params.projectId,
+          role: "assistant",
+          mode: "ingest",
+          content: params.assistantSummary,
+          attachments: [],
+          traceEvents: [],
+          updatedNotes: [],
+          affectedPeople: [],
+          citationsJson: [],
+          runId: params.taskId,
+          createdAt: now,
+        })
+        .run();
+    }
+    const resultSummary: ArchiveJobResultSummary = {
+      materialId: params.materialId,
+      revisionId: currentRevId ?? "link-only",
+      factIds: linkedFactIds,
+      personIds: linkedPersonIds,
+      updatedNotes: [],
+      affectedPeople: [],
+      assistantMessageId,
+      summaryText: params.assistantSummary,
+      decision: "link-only",
+    };
+    appendJobEventTx(
+      params.taskId,
+      "succeeded",
+      {
+        taskId: params.taskId,
+        status: "succeeded",
+        decision: "link-only",
+        materialId: params.materialId,
+        revisionId: currentRevId,
+        factIds: linkedFactIds,
+        personIds: linkedPersonIds,
+        assistantMessageId,
+      },
+      now,
+    );
+    db.update(archiveJobs)
+      .set({
+        status: "succeeded",
+        stageDetail: "已补链出处，正文未变更（link-only）",
+        checkpointStage: "succeeded",
+        waitingReason: null,
+        pendingConfirmationJson: null,
+        impactPlanJson: params.impactPlan,
+        assistantMessageId,
+        resultSummary,
+        errorMessage: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        nextRunAt: null,
+        updatedAt: now,
+        completedAt: now,
+      })
+      .where(eq(archiveJobs.id, params.taskId))
+      .run();
+    return resultSummary;
+  })();
+  try {
+    indexProjectDerivedData(params.projectId, getProjectCurrentRevisionId(params.projectId));
+  } catch {}
+  return summary;
+}
+
+export function applyNoOpDecision(params: {
+  taskId: string;
+  projectId: string;
+  materialId: string;
+  impactPlan: ArchiveImpactPlan;
+  assistantSummary: string;
+  operator?: string | null;
+}): ArchiveJobResultSummary {
+  const now = Date.now();
+  return sqlite.transaction(() => {
+    recordArchiveDecision({
+      taskId: params.taskId,
+      projectId: params.projectId,
+      baseRevisionId: params.impactPlan.baseRevisionId,
+      decision: "no-op",
+      reason: params.assistantSummary,
+      targets: params.impactPlan.targets as unknown as Array<Record<string, unknown>>,
+      operator: params.operator ?? null,
+    });
+    const currentRevId = getProjectCurrentRevisionId(params.projectId);
+    const jobRow = db.select().from(archiveJobs).where(eq(archiveJobs.id, params.taskId)).get();
+    let assistantMessageId = jobRow?.assistantMessageId ?? null;
+    if (!assistantMessageId) {
+      assistantMessageId = `msg-a-${crypto.randomUUID().slice(0, 8)}`;
+      db.insert(chatMessages)
+        .values({
+          id: assistantMessageId,
+          projectId: params.projectId,
+          role: "assistant",
+          mode: "ingest",
+          content: params.assistantSummary,
+          attachments: [],
+          traceEvents: [],
+          updatedNotes: [],
+          affectedPeople: [],
+          citationsJson: [],
+          runId: params.taskId,
+          createdAt: now,
+        })
+        .run();
+    }
+    const resultSummary: ArchiveJobResultSummary = {
+      materialId: params.materialId,
+      revisionId: currentRevId ?? "no-op",
+      factIds: [],
+      personIds: [],
+      updatedNotes: [],
+      affectedPeople: [],
+      assistantMessageId,
+      summaryText: params.assistantSummary,
+      decision: "no-op",
+    };
+    appendJobEventTx(
+      params.taskId,
+      "succeeded",
+      {
+        taskId: params.taskId,
+        status: "succeeded",
+        decision: "no-op",
+        materialId: params.materialId,
+        revisionId: currentRevId,
+        factIds: [],
+        personIds: [],
+        assistantMessageId,
+      },
+      now,
+    );
+    db.update(archiveJobs)
+      .set({
+        status: "succeeded",
+        stageDetail: "内容与现状完全一致，跳过发布（no-op）",
+        checkpointStage: "succeeded",
+        waitingReason: null,
+        pendingConfirmationJson: null,
+        impactPlanJson: params.impactPlan,
+        assistantMessageId,
+        resultSummary,
+        errorMessage: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        nextRunAt: null,
+        updatedAt: now,
+        completedAt: now,
+      })
+      .where(eq(archiveJobs.id, params.taskId))
+      .run();
+    return resultSummary;
+  })();
 }
 
 export function notifyCommittedRevision(revisionId: string): void {
@@ -1987,5 +2652,10 @@ export function listStructuredFactsForProject(projectId: string): DeterministicF
     severity: r.severity,
     relatedPeople: r.relatedPeople,
     anchors: r.evidenceJson,
+    sources: r.sourcesJson ?? [],
+    validFrom: r.validFrom ?? null,
+    validUntil: r.validUntil ?? null,
+    supersedesFactId: r.supersedesFactId ?? null,
+    supersededByFactId: r.supersededByFactId ?? null,
   }));
 }
