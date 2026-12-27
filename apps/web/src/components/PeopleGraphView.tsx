@@ -1,50 +1,64 @@
-import type { PersonRoleType } from "@cangting/shared";
+import type {
+  PeopleGraphEdge,
+  PeopleGraphProjectNode,
+  PersonProfile,
+  PersonRoleType,
+} from "@cangting/shared";
 import {
-  AlertTriangle,
+  ArrowLeft,
+  ArrowUpRight,
   CheckCheck,
+  Eye,
+  EyeOff,
   FolderKanban,
   LayoutGrid,
+  Maximize2,
   Minus,
   Network,
   Plus,
   RotateCcw,
   Search,
   ShieldAlert,
+  UserCheck,
 } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 
-interface NodePos {
-  x: number;
-  y: number;
-}
-
-const DEFAULT_POSITIONS: Record<string, NodePos> = {
-  "proj:scene-c-yanhu": { x: 20, y: 52 },
-  "proj:cross-ct-26110": { x: 82, y: 50 },
-  "person-qiu-zhuren": { x: 24, y: 18 },
-  "person-lv-shifu": { x: 22, y: 82 },
-  "person-lin-ke": { x: 56, y: 20 },
-  "person-he-xu": { x: 56, y: 80 },
-};
+const CANVAS_W = 1140;
+const CANVAS_H = 660;
+const CARD_W = 228;
+const CARD_H = 82;
+const HUB_W = 216;
+const HUB_H = 92;
 
 const ROLE_LABELS: Record<PersonRoleType, string> = {
   owner_decision: "业主决策",
-  owner_ops: "一线运行",
+  owner_ops: "一线实操",
   channel_partner: "渠道代理",
   internal: "内部协同",
-  sales: "沧汀销售",
+  sales: "我方销售",
 };
 
-function getInitialPos(id: string, fallbackIdx: number): NodePos {
-  const preset = DEFAULT_POSITIONS[id];
-  if (preset) return preset;
-  const angle = (fallbackIdx * 1.1 + 0.6) % (Math.PI * 2);
-  return {
-    x: Math.min(88, Math.max(14, Math.round(50 + Math.cos(angle) * 34))),
-    y: Math.min(84, Math.max(16, Math.round(50 + Math.sin(angle) * 32))),
-  };
-}
+const ROLE_PRIORITY: Record<PersonRoleType, number> = {
+  owner_decision: 0,
+  channel_partner: 1,
+  owner_ops: 2,
+  internal: 3,
+  sales: 4,
+};
+
+const CLUSTER_PALETTES = [
+  { key: "owner", label: "主攻项目" },
+  { key: "channel", label: "协同项目" },
+  { key: "research", label: "科研直签" },
+] as const;
 
 function getInitials(name: string): string {
   const cleaned = name.replace(/[（(][^）)]*[）)]/g, "").trim();
@@ -60,6 +74,444 @@ function roleBadgeClass(roleType: PersonRoleType): string {
   return "badge-internal";
 }
 
+function roleTone(roleType: PersonRoleType): "owner" | "channel" | "internal" {
+  if (roleType === "owner_decision" || roleType === "owner_ops") return "owner";
+  if (roleType === "channel_partner") return "channel";
+  return "internal";
+}
+
+function visualLength(text: string): number {
+  let len = 0;
+  for (const ch of text) {
+    len += /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 1 : 0.56;
+  }
+  return len;
+}
+
+function truncateText(text: string, maxVisualUnits: number): string {
+  const clean = text.trim();
+  if (visualLength(clean) <= maxVisualUnits) return clean;
+  let acc = 0;
+  let out = "";
+  for (const ch of clean) {
+    const w = /[\u3000-\u9fff\uff00-\uffef]/.test(ch) ? 1 : 0.56;
+    if (acc + w > maxVisualUnits - 0.8) break;
+    out += ch;
+    acc += w;
+  }
+  return `${out}…`;
+}
+
+function shortProjectName(name: string): string {
+  if (name.includes("砚湖")) return "砚湖水库大坝检查";
+  if (name.includes("望桐")) return "北洄河望桐桥巡查";
+  if (name.includes("湾屿")) return "湾屿理工双机科研";
+  return truncateText(name, 14);
+}
+
+interface BoxPosition {
+  x: number; // center x
+  y: number; // center y
+  w: number;
+  h: number;
+}
+
+interface TerritoryHalo {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  title: string;
+  subtitle: string;
+  tone: "owner" | "channel" | "alert" | "neutral" | "cluster-0" | "cluster-1" | "cluster-2";
+  clickableProjectId?: string;
+}
+
+interface ComputedLayout {
+  mode: "galaxy" | "clustered";
+  halos: TerritoryHalo[];
+  positions: Record<string, BoxPosition>;
+  bridgePersonIds: Set<string>;
+}
+
+/**
+ * Compute deterministic, collision-free layouts for BOTH graph modes:
+ * - "galaxy" (Style C): All-projects constellation with project clusters & central bridge nodes
+ * - "clustered" (Style A): Qichacha/B2B single-project faction territories with authority hierarchy
+ */
+function computeDualModeLayout(params: {
+  isSingleProject: boolean;
+  activeProjectId: string;
+  people: PersonProfile[];
+  projectNodes: PeopleGraphProjectNode[];
+}): ComputedLayout {
+  const { isSingleProject, activeProjectId, people, projectNodes } = params;
+  const positions: Record<string, BoxPosition> = {};
+  const halos: TerritoryHalo[] = [];
+  const bridgePersonIds = new Set<string>();
+
+  if (isSingleProject) {
+    // =========================================================================
+    // Style A: Qichacha / B2B Clustered Constellation (Single Project)
+    // =========================================================================
+    const activeProjNode =
+      projectNodes.find((pn) => pn.projectId === activeProjectId && !pn.isCrossProject) ??
+      projectNodes.find((pn) => !pn.isCrossProject) ??
+      projectNodes[0];
+    const crossProjNodes = projectNodes.filter(
+      (pn) =>
+        pn.id !== activeProjNode?.id && (pn.isCrossProject || pn.projectId !== activeProjectId),
+    );
+
+    const ownerDecisions = people.filter((p) => p.roleType === "owner_decision");
+    const ownerOps = people.filter((p) => p.roleType === "owner_ops");
+    const channelOrInternal = people.filter(
+      (p) => p.roleType === "channel_partner" || p.roleType === "internal",
+    );
+    const salesPeople = people.filter((p) => p.roleType === "sales");
+
+    const hasRightColumn = channelOrInternal.length > 0 || crossProjNodes.length > 0;
+    const ownerZoneX = hasRightColumn ? 36 : 108;
+    const ownerZoneW = hasRightColumn ? 316 : 380;
+    const hubCenterX = hasRightColumn ? 565 : 770;
+    const hubCenterY = salesPeople.length > 0 ? 350 : 325;
+
+    // 1. Left Territory: Owner Faction (Stacked by authority: Decision top -> Ops bottom)
+    if (ownerDecisions.length > 0 || ownerOps.length > 0) {
+      halos.push({
+        id: "halo-owner",
+        x: ownerZoneX,
+        y: 66,
+        w: ownerZoneW,
+        h: 530,
+        title: "业主方阵营",
+        subtitle: "决策层 → 一线实操",
+        tone: "owner",
+      });
+
+      const ownerCx = ownerZoneX + ownerZoneW / 2;
+      ownerDecisions.forEach((p, idx) => {
+        const y =
+          ownerDecisions.length === 1
+            ? 200
+            : 162 + idx * Math.min(106, 200 / Math.max(1, ownerDecisions.length - 1));
+        positions[p.id] = { x: ownerCx, y, w: CARD_W, h: CARD_H };
+      });
+      ownerOps.forEach((p, idx) => {
+        const y =
+          ownerOps.length === 1
+            ? 455
+            : 405 + idx * Math.min(106, 170 / Math.max(1, ownerOps.length - 1));
+        positions[p.id] = { x: ownerCx, y, w: CARD_W, h: CARD_H };
+      });
+    }
+
+    // 2. Center: Active Project Hub (+ optional sales rep cleanly above hub)
+    if (activeProjNode) {
+      positions[activeProjNode.id] = {
+        x: hubCenterX,
+        y: hubCenterY,
+        w: HUB_W,
+        h: HUB_H,
+      };
+    }
+
+    salesPeople.forEach((p, idx) => {
+      positions[p.id] = {
+        x: hubCenterX + (idx - (salesPeople.length - 1) / 2) * 230,
+        y: 122,
+        w: CARD_W,
+        h: CARD_H,
+      };
+    });
+
+    // 3. Right-Top Territory: Channel / Internal Partner Faction
+    if (channelOrInternal.length > 0) {
+      const rightX = 778;
+      const rightW = 324;
+      const rightH = crossProjNodes.length > 0 ? 275 : 530;
+      const rightCx = rightX + rightW / 2;
+      const hasChannel = channelOrInternal.some((p) => p.roleType === "channel_partner");
+      halos.push({
+        id: "halo-channel",
+        x: rightX,
+        y: 66,
+        w: rightW,
+        h: rightH,
+        title: hasChannel ? "渠道代理阵营" : "内部协同阵营",
+        subtitle: hasChannel ? "双层口径严格隔离" : "评估与排期支持",
+        tone: "channel",
+      });
+
+      channelOrInternal.forEach((p, idx) => {
+        const startY = crossProjNodes.length > 0 ? 210 : 240;
+        const step = crossProjNodes.length > 0 ? 96 : 115;
+        const offset = (idx - (channelOrInternal.length - 1) / 2) * step;
+        positions[p.id] = { x: rightCx, y: startY + offset, w: CARD_W, h: CARD_H };
+      });
+    }
+
+    // 4. Right-Bottom Territory: Cross-Project Isolation Zone
+    if (crossProjNodes.length > 0) {
+      const isoX = 778;
+      const isoW = 324;
+      const isoY = channelOrInternal.length > 0 ? 378 : 66;
+      const isoH = channelOrInternal.length > 0 ? 218 : 300;
+      halos.push({
+        id: "halo-cross-isolation",
+        x: isoX,
+        y: isoY,
+        w: isoW,
+        h: isoH,
+        title: "跨项目串台隔离区",
+        subtitle: "禁止混入当前项目对外草稿",
+        tone: "alert",
+      });
+
+      crossProjNodes.forEach((pn, idx) => {
+        positions[pn.id] = {
+          x: isoX + isoW / 2,
+          y: isoY + 128 + idx * 102,
+          w: HUB_W + 18,
+          h: 82,
+        };
+      });
+    }
+
+    return { mode: "clustered", halos, positions, bridgePersonIds };
+  }
+
+  // ===========================================================================
+  // Style C: Multi-Project Galaxy Graph (All Projects)
+  // ===========================================================================
+  const uniqueProjects = projectNodes.filter(
+    (pn, idx, arr) => arr.findIndex((x) => x.projectId === pn.projectId) === idx,
+  );
+
+  // Order known projects consistently: CT-26114 left, CT-26110 right, CT-26108 bottom
+  const orderScore = (code: string) => {
+    if (code === "CT-26114") return 0;
+    if (code === "CT-26110") return 1;
+    if (code === "CT-26108") return 2;
+    return 10;
+  };
+  const orderedProjects = [...uniqueProjects].sort(
+    (a, b) => orderScore(a.code) - orderScore(b.code) || a.code.localeCompare(b.code),
+  );
+
+  // Identify bridge people (linked to >= 2 distinct visible projects)
+  const visibleProjIds = new Set(orderedProjects.map((p) => p.projectId));
+  for (const person of people) {
+    const linkedDistinct = new Set(
+      person.linkedProjects
+        .filter((lp) => visibleProjIds.has(lp.projectId))
+        .map((lp) => lp.projectId),
+    );
+    if (linkedDistinct.size >= 2) {
+      bridgePersonIds.add(person.id);
+    }
+  }
+
+  const projectPeopleMap = new Map<string, PersonProfile[]>();
+  for (const pn of orderedProjects) {
+    projectPeopleMap.set(pn.projectId, []);
+  }
+  const unassignedPeople: PersonProfile[] = [];
+  for (const person of people) {
+    if (bridgePersonIds.has(person.id)) continue;
+    const primaryLink =
+      person.linkedProjects.find(
+        (lp) => !lp.isCrossProject && projectPeopleMap.has(lp.projectId),
+      ) ?? person.linkedProjects.find((lp) => projectPeopleMap.has(lp.projectId));
+    if (primaryLink) {
+      projectPeopleMap.get(primaryLink.projectId)?.push(person);
+    } else {
+      unassignedPeople.push(person);
+    }
+  }
+
+  // Special balanced 3-cluster galaxy geometry (Left, Right, Bottom) with bridge hub center-top
+  if (orderedProjects.length === 3) {
+    const clusterSpecs = [
+      { x: 24, y: 40, w: 350, h: 368, tone: "cluster-0" as const, layout: "vertical" as const },
+      { x: 766, y: 40, w: 350, h: 368, tone: "cluster-1" as const, layout: "vertical" as const },
+      { x: 195, y: 432, w: 750, h: 204, tone: "cluster-2" as const, layout: "horizontal" as const },
+    ];
+
+    orderedProjects.forEach((pn, idx) => {
+      const spec = clusterSpecs[idx];
+      if (!spec) return;
+      const members = (projectPeopleMap.get(pn.projectId) ?? []).sort(
+        (a, b) => (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9),
+      );
+
+      halos.push({
+        id: `galaxy-halo-${pn.projectId}`,
+        x: spec.x,
+        y: spec.y,
+        w: spec.w,
+        h: spec.h,
+        title: `${pn.code} · ${shortProjectName(pn.name)}`,
+        subtitle: "点击进入单项目阵营视图",
+        tone: spec.tone,
+        clickableProjectId: pn.projectId,
+      });
+
+      if (spec.layout === "vertical") {
+        // Put project hub pill at top inside halo, members stacked with clean air for hierarchy pill
+        const cx = spec.x + spec.w / 2;
+        positions[pn.id] = { x: cx, y: spec.y + 74, w: 218, h: 46 };
+        members.forEach((m, mIdx) => {
+          const y = members.length === 1 ? spec.y + 225 : spec.y + 174 + mIdx * 124;
+          positions[m.id] = { x: cx, y, w: CARD_W, h: CARD_H };
+        });
+      } else {
+        // Bottom wide cluster: hub at top-center, members widely spaced so hierarchy pill sits cleanly between them
+        const cx = spec.x + spec.w / 2;
+        positions[pn.id] = { x: cx, y: spec.y + 66, w: 224, h: 46 };
+        const count = Math.max(1, members.length);
+        const span = Math.min(420, (count - 1) * 410);
+        members.forEach((m, mIdx) => {
+          const mx = count === 1 ? cx : cx - span / 2 + (mIdx * span) / (count - 1);
+          positions[m.id] = { x: mx, y: spec.y + 148, w: CARD_W, h: CARD_H };
+        });
+      }
+    });
+
+    // Place bridge people cleanly in the central corridor between top clusters
+    const bridges = people
+      .filter((p) => bridgePersonIds.has(p.id))
+      .sort((a, b) => (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9));
+    bridges.forEach((bp, idx) => {
+      const y = bridges.length === 1 ? 215 : 155 + idx * 124;
+      positions[bp.id] = { x: CANVAS_W / 2, y, w: CARD_W + 14, h: CARD_H + 6 };
+    });
+  } else {
+    // General N-project balanced grid fallback (handles 1, 2, 4+ projects seamlessly)
+    const count = Math.max(1, orderedProjects.length);
+    const cols = count === 1 ? 1 : 2;
+    const rows = Math.ceil(count / cols);
+    const cellW = Math.floor((CANVAS_W - 72 - (cols - 1) * 40) / cols);
+    const cellH = Math.floor((CANVAS_H - 92 - (rows - 1) * 28) / rows);
+
+    orderedProjects.forEach((pn, idx) => {
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = 36 + col * (cellW + 40);
+      const y = 48 + row * (cellH + 28);
+      const members = (projectPeopleMap.get(pn.projectId) ?? []).sort(
+        (a, b) => (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9),
+      );
+      const tone = CLUSTER_PALETTES[idx % CLUSTER_PALETTES.length];
+      halos.push({
+        id: `galaxy-halo-${pn.projectId}`,
+        x,
+        y,
+        w: cellW,
+        h: cellH,
+        title: `${pn.code} · ${shortProjectName(pn.name)}`,
+        subtitle: "点击进入单项目阵营视图",
+        tone: `cluster-${idx % 3}` as TerritoryHalo["tone"],
+        clickableProjectId: pn.projectId,
+      });
+      void tone;
+
+      const cx = x + cellW / 2;
+      positions[pn.id] = { x: cx, y: y + 72, w: 208, h: 50 };
+      members.forEach((m, mIdx) => {
+        const subCols = Math.min(2, Math.max(1, members.length));
+        const sc = mIdx % subCols;
+        const sr = Math.floor(mIdx / subCols);
+        const mx = subCols === 1 ? cx : cx + (sc === 0 ? -118 : 118);
+        const my = y + 165 + sr * 98;
+        positions[m.id] = { x: mx, y: my, w: CARD_W, h: CARD_H };
+      });
+    });
+
+    const bridges = people.filter((p) => bridgePersonIds.has(p.id));
+    bridges.forEach((bp, idx) => {
+      positions[bp.id] = {
+        x: CANVAS_W / 2,
+        y: 260 + idx * 105,
+        w: CARD_W + 14,
+        h: CARD_H + 6,
+      };
+    });
+  }
+
+  // Fallback for any unassigned nodes
+  unassignedPeople.forEach((p, idx) => {
+    positions[p.id] = {
+      x: 160 + (idx % 4) * 240,
+      y: 320 + Math.floor(idx / 4) * 110,
+      w: CARD_W,
+      h: CARD_H,
+    };
+  });
+
+  return { mode: "galaxy", halos, positions, bridgePersonIds };
+}
+
+/**
+ * Compute edge attachment point on rectangle perimeter so arrows never disappear behind cards.
+ */
+function rectBorderPoint(from: BoxPosition, to: BoxPosition, pad = 6): { x: number; y: number } {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+    return { x: from.x, y: from.y };
+  }
+  const hw = from.w / 2 + pad;
+  const hh = from.h / 2 + pad;
+  const tx = Math.abs(dx) > 0.001 ? hw / Math.abs(dx) : Number.POSITIVE_INFINITY;
+  const ty = Math.abs(dy) > 0.001 ? hh / Math.abs(dy) : Number.POSITIVE_INFINITY;
+  const t = Math.min(tx, ty);
+  return {
+    x: from.x + dx * t,
+    y: from.y + dy * t,
+  };
+}
+
+function buildCurvedEdgeGeometry(
+  sourceBox: BoxPosition,
+  targetBox: BoxPosition,
+  edge: PeopleGraphEdge,
+): { d: string; labelX: number; labelY: number } {
+  const start = rectBorderPoint(sourceBox, targetBox, 4);
+  const end = rectBorderPoint(targetBox, sourceBox, 9);
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const nx = -dy / dist;
+  const ny = dx / dist;
+
+  // Give conflict/cross-project edges a clear graceful arc so they never collide with straight lines
+  let curveOffset = 0;
+  if (edge.kind === "conflict") {
+    curveOffset = -56;
+  } else if (edge.kind === "cross_project") {
+    curveOffset = 34;
+  } else if (edge.kind === "channel") {
+    curveOffset = -26;
+  } else if (edge.kind === "hierarchy") {
+    curveOffset = 0;
+  } else {
+    curveOffset = Math.min(22, dist * 0.08);
+  }
+
+  const cx = (start.x + end.x) / 2 + nx * curveOffset;
+  const cy = (start.y + end.y) / 2 + ny * curveOffset;
+  // Quadratic midpoint at t=0.5: 0.25*P0 + 0.5*C + 0.25*P1
+  const labelX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
+  const labelY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
+  return {
+    d: `M ${start.x.toFixed(1)} ${start.y.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${end.x.toFixed(1)} ${end.y.toFixed(1)}`,
+    labelX,
+    labelY,
+  };
+}
+
 export function PeopleGraphView() {
   const {
     peopleGraph,
@@ -68,18 +520,22 @@ export function PeopleGraphView() {
     projectsList,
     setGraphFilters,
     selectPerson,
+    markPersonRead,
     markAllRead,
     openProjectDetail,
-    jumpToVaultNote,
   } = useWorkspaceStore();
 
-  const stageRef = useRef<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<"graph" | "cards">("graph");
-  const [nodePositions, setNodePositions] = useState<Record<string, NodePos>>(DEFAULT_POSITIONS);
   const [zoom, setZoom] = useState<number>(1);
-  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const dragMovedRef = useRef(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef<{
+    clientX: number;
+    clientY: number;
+    panX: number;
+    panY: number;
+  } | null>(null);
   const [searchDraft, setSearchDraft] = useState(graphFilters.q);
 
   useEffect(() => {
@@ -95,61 +551,110 @@ export function PeopleGraphView() {
     return () => window.clearTimeout(timer);
   }, [searchDraft, graphFilters.q, setGraphFilters]);
 
+  // Reset pan/zoom smoothly whenever switching between All-Projects Galaxy and Single-Project Clustered
+  const activeProjectId = graphFilters.projectId;
+  const prevProjectIdRef = useRef(activeProjectId);
+  useEffect(() => {
+    if (prevProjectIdRef.current !== activeProjectId) {
+      prevProjectIdRef.current = activeProjectId;
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      setHoveredNodeId(null);
+    }
+  }, [activeProjectId]);
+
   const people = peopleGraph?.people ?? [];
   const projectNodes = peopleGraph?.projectNodes ?? [];
-  const edges = peopleGraph?.edges ?? [];
+  const rawEdges = peopleGraph?.edges ?? [];
   const stats = peopleGraph?.stats ?? { totalPeople: 0, unreadCount: 0, redlineAlertCount: 0 };
 
-  const resolvePos = (id: string, idx = 0): NodePos => nodePositions[id] ?? getInitialPos(id, idx);
+  const isSingleProject = Boolean(activeProjectId);
+
+  const layout = useMemo(
+    () =>
+      computeDualModeLayout({
+        isSingleProject,
+        activeProjectId,
+        people,
+        projectNodes,
+      }),
+    [isSingleProject, activeProjectId, people, projectNodes],
+  );
+
+  // Filter edges so Galaxy mode stays crystal-clear (show bridge/cross/conflict/hierarchy/channel edges;
+  // omit redundant intra-cluster project links for non-bridge members already visually enclosed inside cluster halo)
+  const visibleEdges = useMemo(() => {
+    return rawEdges.filter((edge) => {
+      if (!layout.positions[edge.source] || !layout.positions[edge.target]) return false;
+      if (isSingleProject) return true;
+      if (edge.kind === "conflict" || edge.kind === "hierarchy" || edge.kind === "channel") {
+        return true;
+      }
+      if (edge.kind === "cross_project" || edge.isAlert) return true;
+      // In Galaxy mode, keep project links for bridge nodes & sales rep so bridges visually connect clusters
+      return layout.bridgePersonIds.has(edge.source) || edge.source === "person-lin-ke";
+    });
+  }, [rawEdges, layout.positions, layout.bridgePersonIds, isSingleProject]);
 
   const focusNodeId = hoveredNodeId ?? selectedPersonId;
-  const connectedNodeIds = new Set<string>();
-  if (focusNodeId) {
-    connectedNodeIds.add(focusNodeId);
-    for (const edge of edges) {
-      if (edge.source === focusNodeId) connectedNodeIds.add(edge.target);
-      if (edge.target === focusNodeId) connectedNodeIds.add(edge.source);
+  const connectedNodeIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!focusNodeId) return set;
+    set.add(focusNodeId);
+    for (const edge of visibleEdges) {
+      if (edge.source === focusNodeId) set.add(edge.target);
+      if (edge.target === focusNodeId) set.add(edge.source);
     }
-  }
+    return set;
+  }, [focusNodeId, visibleEdges]);
 
-  const handlePointerDown = (id: string, e: ReactPointerEvent<HTMLButtonElement>) => {
+  const sortedCardsPeople = useMemo(() => {
+    return [...people].sort((a, b) => {
+      if (a.hasUnreadUpdate !== b.hasUnreadUpdate) return a.hasUnreadUpdate ? -1 : 1;
+      if (a.hasRedlineAlert !== b.hasRedlineAlert) return a.hasRedlineAlert ? -1 : 1;
+      return (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9);
+    });
+  }, [people]);
+
+  const handleCanvasPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
-    dragMovedRef.current = false;
-    setDraggingId(id);
+    const target = e.target as Element;
+    if (target.closest("[data-interactive-node='true']")) return;
+    setIsPanning(true);
+    panStartRef.current = {
+      clientX: e.clientX,
+      clientY: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
     e.currentTarget.setPointerCapture(e.pointerId);
   };
 
-  const handlePointerMove = (id: string, e: ReactPointerEvent<HTMLButtonElement>) => {
-    if (draggingId !== id || !stageRef.current) return;
-    const rect = stageRef.current.getBoundingClientRect();
-    const xPct = ((e.clientX - rect.left) / rect.width) * 100;
-    const yPct = ((e.clientY - rect.top) / rect.height) * 100;
-    const clamped: NodePos = {
-      x: Math.min(91, Math.max(9, xPct)),
-      y: Math.min(86, Math.max(12, yPct)),
-    };
-    const prev = nodePositions[id] ?? getInitialPos(id, 0);
-    if (Math.hypot(clamped.x - prev.x, clamped.y - prev.y) > 0.7) {
-      dragMovedRef.current = true;
-    }
-    setNodePositions((curr) => ({ ...curr, [id]: clamped }));
+  const handleCanvasPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
+    if (!isPanning || !panStartRef.current) return;
+    const dx = e.clientX - panStartRef.current.clientX;
+    const dy = e.clientY - panStartRef.current.clientY;
+    setPan({
+      x: Math.max(-360, Math.min(360, panStartRef.current.panX + dx)),
+      y: Math.max(-240, Math.min(240, panStartRef.current.panY + dy)),
+    });
   };
 
-  const handlePointerUp = (id: string, isProject: boolean, projectId?: string) => {
-    const moved = dragMovedRef.current;
-    setDraggingId(null);
-    if (!moved) {
-      if (isProject && projectId) {
-        const exists = projectsList.some((p) => p.id === projectId);
-        if (exists) {
-          void openProjectDetail(projectId, "overview");
-        } else {
-          void jumpToVaultNote(projectId, "structured");
-        }
-      } else {
-        void selectPerson(id);
-      }
-    }
+  const handleCanvasPointerUp = () => {
+    setIsPanning(false);
+    panStartRef.current = null;
+  };
+
+  const handleCanvasWheel = (e: ReactWheelEvent<SVGSVGElement>) => {
+    if (!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 4) return;
+    e.preventDefault();
+    const delta = e.deltaY > 0 ? -0.08 : 0.08;
+    setZoom((z) => Math.max(0.65, Math.min(1.6, Number((z + delta).toFixed(2)))));
+  };
+
+  const resetViewport = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
   };
 
   const anyFilterActive = Boolean(
@@ -160,18 +665,31 @@ export function PeopleGraphView() {
       graphFilters.q,
   );
 
+  const activeProjectMeta = projectsList.find((p) => p.id === activeProjectId);
+
   return (
     <div className="people-view">
       <div className="people-main-col">
         <div className="people-toolbar">
           <div className="toolbar-row">
+            {isSingleProject && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void setGraphFilters({ projectId: "" })}
+              >
+                <ArrowLeft size={13} aria-hidden="true" />
+                返回全项目星系
+              </button>
+            )}
+
             <select
               className="select filter-select"
-              aria-label="按项目筛选"
+              aria-label="按项目筛选人物关系网"
               value={graphFilters.projectId}
               onChange={(e) => void setGraphFilters({ projectId: e.target.value })}
             >
-              <option value="">全部项目</option>
+              <option value="">全部项目（多项目星系图）</option>
               {projectsList.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.code} {p.name}
@@ -181,10 +699,40 @@ export function PeopleGraphView() {
 
             <button
               type="button"
-              className={`chip ${!graphFilters.onlyUnread && !graphFilters.onlyAlert ? "active" : ""}`}
-              onClick={() => void setGraphFilters({ onlyUnread: false, onlyAlert: false })}
+              className={`chip ${
+                !graphFilters.onlyUnread && !graphFilters.onlyAlert && !graphFilters.roleType
+                  ? "active"
+                  : ""
+              }`}
+              onClick={() =>
+                void setGraphFilters({ roleType: "", onlyUnread: false, onlyAlert: false })
+              }
             >
               全部 ({stats.totalPeople})
+            </button>
+
+            <button
+              type="button"
+              className={`chip ${graphFilters.roleType === "owner_decision" ? "active" : ""}`}
+              onClick={() =>
+                void setGraphFilters({
+                  roleType: graphFilters.roleType === "owner_decision" ? "" : "owner_decision",
+                })
+              }
+            >
+              决策人
+            </button>
+
+            <button
+              type="button"
+              className={`chip ${graphFilters.roleType === "channel_partner" ? "active" : ""}`}
+              onClick={() =>
+                void setGraphFilters({
+                  roleType: graphFilters.roleType === "channel_partner" ? "" : "channel_partner",
+                })
+              }
+            >
+              渠道代理
             </button>
 
             <button
@@ -215,11 +763,26 @@ export function PeopleGraphView() {
                 type="search"
                 className="input input--with-icon toolbar-search-input"
                 aria-label="筛选人物"
-                placeholder="筛选姓名或关注点…"
+                placeholder="搜姓名、单位或诉求…"
                 value={searchDraft}
                 onChange={(e) => setSearchDraft(e.target.value)}
               />
             </div>
+
+            <button
+              type="button"
+              className={`chip ${!graphFilters.excludeSales ? "active" : ""}`}
+              title={graphFilters.excludeSales ? "点击显示我方经办销售" : "点击隐藏我方经办销售"}
+              aria-pressed={!graphFilters.excludeSales}
+              onClick={() => void setGraphFilters({ excludeSales: !graphFilters.excludeSales })}
+            >
+              {graphFilters.excludeSales ? (
+                <EyeOff size={12} aria-hidden="true" />
+              ) : (
+                <Eye size={12} aria-hidden="true" />
+              )}
+              我方销售
+            </button>
 
             <fieldset className="seg-group fieldset-bare" aria-label="人物展示模式">
               <button
@@ -229,7 +792,7 @@ export function PeopleGraphView() {
                 onClick={() => setViewMode("graph")}
               >
                 <Network size={13} aria-hidden="true" />
-                图谱
+                关系网
               </button>
               <button
                 type="button"
@@ -238,7 +801,7 @@ export function PeopleGraphView() {
                 onClick={() => setViewMode("cards")}
               >
                 <LayoutGrid size={13} aria-hidden="true" />
-                列表
+                名录
               </button>
             </fieldset>
 
@@ -258,58 +821,87 @@ export function PeopleGraphView() {
         {viewMode === "cards" ? (
           <div className="people-cards-scroll">
             <div className="people-directory-grid">
-              {people.map((person) => {
+              {sortedCardsPeople.map((person) => {
                 const selected = selectedPersonId === person.id;
                 return (
-                  <button
+                  <article
                     key={person.id}
-                    type="button"
                     className={`directory-person-card ${selected ? "is-selected" : ""} ${
                       person.hasRedlineAlert ? "has-alert" : ""
                     }`}
-                    onClick={() => void selectPerson(person.id)}
                   >
-                    <div className="directory-card-top">
-                      <span
-                        className={`directory-avatar ${
-                          person.hasUnreadUpdate ? "has-unread" : ""
-                        } ${person.hasRedlineAlert ? "has-alert" : ""}`}
-                      >
-                        {getInitials(person.name)}
-                        {person.hasUnreadUpdate && (
-                          <span className="node-unread-dot-sm" aria-hidden="true" />
-                        )}
-                      </span>
-                      <div className="directory-identity">
-                        <div className="directory-name-row">
-                          <strong>{person.name}</strong>
-                          <span className={`badge ${roleBadgeClass(person.roleType)}`}>
-                            {ROLE_LABELS[person.roleType]}
-                          </span>
+                    <button
+                      type="button"
+                      className="directory-card-click"
+                      onClick={() => void selectPerson(person.id)}
+                    >
+                      <div className="directory-card-top">
+                        <span
+                          className={`directory-avatar tone-${roleTone(person.roleType)} ${
+                            person.hasUnreadUpdate ? "has-unread" : ""
+                          } ${person.hasRedlineAlert ? "has-alert" : ""}`}
+                        >
+                          {getInitials(person.name)}
+                          {person.hasUnreadUpdate && (
+                            <span className="node-unread-dot-sm" aria-hidden="true" />
+                          )}
+                        </span>
+                        <div className="directory-identity">
+                          <div className="directory-name-row">
+                            <strong>{person.name}</strong>
+                            <span className={`badge ${roleBadgeClass(person.roleType)}`}>
+                              {ROLE_LABELS[person.roleType]}
+                            </span>
+                          </div>
+                          <span className="muted-copy">{person.org}</span>
                         </div>
-                        <span className="muted-copy">{person.org}</span>
                       </div>
-                    </div>
 
-                    <p className="directory-stance">{person.stance}</p>
-
-                    <div className="directory-card-foot">
-                      <div className="chip-wrap">
-                        {person.linkedProjects.map((lp) => (
-                          <span key={lp.projectId} className="badge badge-neutral num-tabular">
-                            {lp.projectCode}
-                          </span>
-                        ))}
-                      </div>
-                      {person.hasRedlineAlert && (
-                        <span className="micro-tag micro-tag-red">含口径红线</span>
+                      {person.hasUnreadUpdate && person.unreadSummary && (
+                        <div className="directory-unread-note">
+                          <span className="dot-indicator dot-blue shrink-0" aria-hidden="true" />
+                          <span>{person.unreadSummary}</span>
+                        </div>
                       )}
-                    </div>
-                  </button>
+
+                      <p className="directory-stance">{person.stance}</p>
+
+                      <div className="directory-card-foot">
+                        <div className="chip-wrap">
+                          {person.linkedProjects.map((lp) => (
+                            <span key={lp.projectId} className="badge badge-neutral num-tabular">
+                              {lp.projectCode}
+                            </span>
+                          ))}
+                        </div>
+                        {person.hasRedlineAlert && (
+                          <span className="micro-tag micro-tag-red">
+                            <ShieldAlert size={11} aria-hidden="true" />
+                            {person.redlines.length > 0
+                              ? `${person.redlines.length} 条红线`
+                              : "含红线"}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    {person.hasUnreadUpdate && (
+                      <div className="directory-card-quick">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => void markPersonRead(person.id)}
+                        >
+                          <UserCheck size={13} aria-hidden="true" />
+                          标为已读
+                        </button>
+                      </div>
+                    )}
+                  </article>
                 );
               })}
 
-              {people.length === 0 && (
+              {sortedCardsPeople.length === 0 && (
                 <div className="empty-state-panel">
                   <p className="muted-copy">当前筛选条件下没有匹配的人物。</p>
                   {anyFilterActive && (
@@ -335,13 +927,34 @@ export function PeopleGraphView() {
           </div>
         ) : (
           <div className="graph-canvas-wrap">
+            {/* Mode status pill */}
+            <div className="graph-mode-banner">
+              <span className="graph-mode-pill">
+                <Network size={13} aria-hidden="true" />
+                {isSingleProject
+                  ? `单项目阵营拓扑 · ${activeProjectMeta?.code ?? ""} ${shortProjectName(activeProjectMeta?.name ?? "")}`
+                  : `全项目星系图 · ${projectNodes.length} 个项目 · ${people.length} 位关键人`}
+              </span>
+              {isSingleProject && activeProjectId && (
+                <button
+                  type="button"
+                  className="graph-mode-action"
+                  onClick={() => void openProjectDetail(activeProjectId, "overview")}
+                >
+                  进入项目进度
+                  <ArrowUpRight size={12} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {/* Floating zoom / fit controls */}
             <div className="graph-controls" aria-label="图谱缩放控制">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm btn-icon"
                 aria-label="缩小图谱"
-                title="缩小图谱"
-                onClick={() => setZoom((z) => Math.max(0.8, Number((z - 0.1).toFixed(2))))}
+                title="缩小"
+                onClick={() => setZoom((z) => Math.max(0.65, Number((z - 0.12).toFixed(2))))}
               >
                 <Minus size={14} aria-hidden="true" />
               </button>
@@ -350,155 +963,38 @@ export function PeopleGraphView() {
                 type="button"
                 className="btn btn-ghost btn-sm btn-icon"
                 aria-label="放大图谱"
-                title="放大图谱"
-                onClick={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
+                title="放大"
+                onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.12).toFixed(2))))}
               >
                 <Plus size={14} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
-                title="重置节点位置与缩放"
-                onClick={() => {
-                  setNodePositions(DEFAULT_POSITIONS);
-                  setZoom(1);
-                }}
+                className="btn btn-ghost btn-sm btn-icon"
+                aria-label="自适应居中"
+                title="自适应居中"
+                onClick={resetViewport}
               >
-                <RotateCcw size={13} aria-hidden="true" />
-                重置
+                <Maximize2 size={13} aria-hidden="true" />
               </button>
+              {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  title="重置视图"
+                  onClick={resetViewport}
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  重置
+                </button>
+              )}
             </div>
 
-            <div className="graph-viewport">
-              <div ref={stageRef} className="graph-stage" style={{ transform: `scale(${zoom})` }}>
-                <svg
-                  className="graph-edges-svg"
-                  viewBox="0 0 1000 620"
-                  preserveAspectRatio="none"
-                  aria-hidden="true"
-                >
-                  {edges.map((edge) => {
-                    const s = resolvePos(edge.source);
-                    const t = resolvePos(edge.target);
-                    const x1 = s.x * 10;
-                    const y1 = s.y * 6.2;
-                    const x2 = t.x * 10;
-                    const y2 = t.y * 6.2;
-                    const mx = (x1 + x2) / 2;
-                    const my = (y1 + y2) / 2 - (edge.isAlert ? 36 : 10);
-                    const isConnected =
-                      focusNodeId && (edge.source === focusNodeId || edge.target === focusNodeId);
-                    const isDimmed = Boolean(hoveredNodeId && !isConnected);
-
-                    return (
-                      <path
-                        key={edge.id}
-                        d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`}
-                        className={[
-                          edge.isAlert ? "graph-edge-alert" : "graph-edge",
-                          isConnected && !edge.isAlert ? "is-highlighted" : "",
-                          isDimmed ? "is-dimmed" : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" ")}
-                      />
-                    );
-                  })}
-                </svg>
-
-                {edges.map((edge) => {
-                  const isConnected =
-                    focusNodeId && (edge.source === focusNodeId || edge.target === focusNodeId);
-                  if (!edge.isAlert && !isConnected) return null;
-                  const s = resolvePos(edge.source);
-                  const t = resolvePos(edge.target);
-                  const midX = (s.x + t.x) / 2;
-                  const midY = (s.y + t.y) / 2 - (edge.isAlert ? 3.5 : 0.8);
-                  return (
-                    <span
-                      key={`lbl-${edge.id}`}
-                      className={`graph-edge-label ${edge.isAlert ? "is-alert" : ""}`}
-                      style={{ left: `${midX}%`, top: `${midY}%` }}
-                    >
-                      {edge.isAlert && <AlertTriangle size={10} aria-hidden="true" />}
-                      {edge.relation}
-                    </span>
-                  );
-                })}
-
-                {projectNodes.map((pn, idx) => {
-                  const pos = resolvePos(pn.id, idx + 4);
-                  return (
-                    <button
-                      key={pn.id}
-                      type="button"
-                      className={`graph-project-node ${pn.isCrossProject ? "is-cross" : ""}`}
-                      style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                      onMouseEnter={() => setHoveredNodeId(pn.id)}
-                      onMouseLeave={() => setHoveredNodeId(null)}
-                      onPointerDown={(e) => handlePointerDown(pn.id, e)}
-                      onPointerMove={(e) => handlePointerMove(pn.id, e)}
-                      onPointerUp={() => handlePointerUp(pn.id, true, pn.projectId)}
-                    >
-                      <span className="project-node-top">
-                        <FolderKanban size={13} aria-hidden="true" />
-                        <span className="project-node-code num-tabular">{pn.code}</span>
-                      </span>
-                      <span className="project-node-name">{pn.name}</span>
-                    </button>
-                  );
-                })}
-
-                {people.map((person, idx) => {
-                  const pos = resolvePos(person.id, idx);
-                  const isSelected = selectedPersonId === person.id;
-                  const isDimmed = Boolean(hoveredNodeId && !connectedNodeIds.has(person.id));
-
-                  return (
-                    <button
-                      key={person.id}
-                      type="button"
-                      className={[
-                        "graph-person-node",
-                        isSelected ? "is-selected" : "",
-                        person.hasUnreadUpdate ? "has-unread" : "",
-                        person.hasRedlineAlert ? "has-alert" : "",
-                        isDimmed ? "is-dimmed" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
-                      aria-pressed={isSelected}
-                      aria-label={`${person.name}（${ROLE_LABELS[person.roleType]}）${person.hasUnreadUpdate ? "，有新动态未读" : ""}${person.hasRedlineAlert ? "，涉口径红线告警" : ""}`}
-                      onMouseEnter={() => setHoveredNodeId(person.id)}
-                      onMouseLeave={() => setHoveredNodeId(null)}
-                      onPointerDown={(e) => handlePointerDown(person.id, e)}
-                      onPointerMove={(e) => handlePointerMove(person.id, e)}
-                      onPointerUp={() => handlePointerUp(person.id, false)}
-                    >
-                      <span className="person-circle">
-                        <span className="person-initials">{getInitials(person.name)}</span>
-                        {person.hasUnreadUpdate && (
-                          <span className="node-unread-dot" aria-hidden="true" />
-                        )}
-                        {person.hasRedlineAlert && (
-                          <span className="node-alert-icon" aria-hidden="true">
-                            <ShieldAlert size={11} />
-                          </span>
-                        )}
-                      </span>
-
-                      <span className="person-node-meta">
-                        <span className="person-node-name">{person.name}</span>
-                        <span className="person-node-role">{ROLE_LABELS[person.roleType]}</span>
-                      </span>
-                    </button>
-                  );
-                })}
-
-                {people.length === 0 && (
-                  <div className="graph-empty">
-                    <p className="muted-copy">当前筛选条件下没有匹配的人物节点。</p>
+            <div className={`graph-viewport ${isPanning ? "is-panning" : ""}`}>
+              {people.length === 0 ? (
+                <div className="graph-empty">
+                  <p className="muted-copy">当前筛选条件下没有匹配的人物节点。</p>
+                  {anyFilterActive && (
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
@@ -514,9 +1010,435 @@ export function PeopleGraphView() {
                     >
                       清空筛选条件
                     </button>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              ) : (
+                <svg
+                  className="constellation-svg"
+                  viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
+                  preserveAspectRatio="xMidYMid meet"
+                  role="img"
+                  aria-label={isSingleProject ? "单项目分阵营人物关系图" : "多项目干系人星系关系图"}
+                  onPointerDown={handleCanvasPointerDown}
+                  onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp}
+                  onPointerCancel={handleCanvasPointerUp}
+                  onWheel={handleCanvasWheel}
+                >
+                  <defs>
+                    <marker
+                      id="arrow-default"
+                      viewBox="0 0 10 10"
+                      refX="8.5"
+                      refY="5"
+                      markerWidth="7"
+                      markerHeight="7"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 1 1.5 L 9 5 L 1 8.5 z" className="svg-marker-default" />
+                    </marker>
+                    <marker
+                      id="arrow-hierarchy"
+                      viewBox="0 0 10 10"
+                      refX="8.5"
+                      refY="5"
+                      markerWidth="7"
+                      markerHeight="7"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 1 1.5 L 9 5 L 1 8.5 z" className="svg-marker-owner" />
+                    </marker>
+                    <marker
+                      id="arrow-alert"
+                      viewBox="0 0 10 10"
+                      refX="8.5"
+                      refY="5"
+                      markerWidth="7"
+                      markerHeight="7"
+                      orient="auto-start-reverse"
+                    >
+                      <path d="M 1 1.5 L 9 5 L 1 8.5 z" className="svg-marker-alert" />
+                    </marker>
+                  </defs>
+
+                  <g
+                    transform={`translate(${CANVAS_W / 2 + pan.x}, ${CANVAS_H / 2 + pan.y}) scale(${zoom}) translate(${-CANVAS_W / 2}, ${-CANVAS_H / 2})`}
+                  >
+                    {/* 1. Territory / Project Cluster Halos */}
+                    {layout.halos.map((halo) => {
+                      const targetClusterId = halo.clickableProjectId;
+                      return (
+                        <g
+                          key={halo.id}
+                          role={targetClusterId ? "button" : undefined}
+                          tabIndex={targetClusterId ? 0 : undefined}
+                          aria-label={
+                            targetClusterId ? `进入 ${halo.title} 单项目阵营视图` : undefined
+                          }
+                          className={`svg-halo svg-halo--${halo.tone} ${
+                            targetClusterId ? "is-clickable" : ""
+                          }`}
+                          data-interactive-node={targetClusterId ? "true" : undefined}
+                          onClick={
+                            targetClusterId
+                              ? () => void setGraphFilters({ projectId: targetClusterId })
+                              : undefined
+                          }
+                          onKeyDown={
+                            targetClusterId
+                              ? (e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    void setGraphFilters({ projectId: targetClusterId });
+                                  }
+                                }
+                              : undefined
+                          }
+                        >
+                          <rect
+                            x={halo.x}
+                            y={halo.y}
+                            width={halo.w}
+                            height={halo.h}
+                            rx={18}
+                            className="svg-halo-rect"
+                          />
+                          <text x={halo.x + 16} y={halo.y + 24} className="svg-halo-title">
+                            {halo.title}
+                          </text>
+                          <text
+                            x={halo.x + halo.w - 16}
+                            y={halo.y + 24}
+                            textAnchor="end"
+                            className="svg-halo-sub"
+                          >
+                            {halo.subtitle}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    {/* 2. Curved Edges with Arrowheads */}
+                    {visibleEdges.map((edge) => {
+                      const sBox = layout.positions[edge.source];
+                      const tBox = layout.positions[edge.target];
+                      if (!sBox || !tBox) return null;
+                      const geom = buildCurvedEdgeGeometry(sBox, tBox, edge);
+                      const isConnected =
+                        Boolean(focusNodeId) &&
+                        (edge.source === focusNodeId || edge.target === focusNodeId);
+                      const isDimmed = Boolean(hoveredNodeId && !isConnected);
+                      const markerId = edge.isAlert
+                        ? "url(#arrow-alert)"
+                        : edge.kind === "hierarchy"
+                          ? "url(#arrow-hierarchy)"
+                          : "url(#arrow-default)";
+
+                      return (
+                        <g
+                          key={edge.id}
+                          className={[
+                            "svg-edge-group",
+                            edge.isAlert ? "is-alert" : "",
+                            edge.kind ? `kind-${edge.kind}` : "",
+                            isConnected ? "is-focused" : "",
+                            isDimmed ? "is-dimmed" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                        >
+                          <path
+                            d={geom.d}
+                            fill="none"
+                            markerEnd={markerId}
+                            className="svg-edge-path"
+                          />
+                        </g>
+                      );
+                    })}
+
+                    {/* 3. Background-masked Edge Labels (always legible on key edges) */}
+                    {visibleEdges.map((edge) => {
+                      const sBox = layout.positions[edge.source];
+                      const tBox = layout.positions[edge.target];
+                      if (!sBox || !tBox) return null;
+                      const isConnected =
+                        Boolean(focusNodeId) &&
+                        (edge.source === focusNodeId || edge.target === focusNodeId);
+                      const alwaysShow =
+                        edge.isAlert ||
+                        edge.kind === "conflict" ||
+                        edge.kind === "cross_project" ||
+                        edge.kind === "hierarchy" ||
+                        edge.kind === "channel" ||
+                        isSingleProject;
+                      if (!alwaysShow && !isConnected) return null;
+
+                      const isDimmed = Boolean(hoveredNodeId && !isConnected);
+                      const geom = buildCurvedEdgeGeometry(sBox, tBox, edge);
+                      const labelText = truncateText(edge.relation, 14);
+                      const pillW = Math.max(66, Math.round(visualLength(labelText) * 11.2 + 22));
+                      const pillH = 22;
+
+                      return (
+                        <g
+                          key={`lbl-${edge.id}`}
+                          className={[
+                            "svg-edge-pill",
+                            edge.isAlert ? "is-alert" : "",
+                            isConnected ? "is-focused" : "",
+                            isDimmed ? "is-dimmed" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          transform={`translate(${geom.labelX.toFixed(1)}, ${geom.labelY.toFixed(1)})`}
+                        >
+                          <rect
+                            x={-pillW / 2}
+                            y={-pillH / 2}
+                            width={pillW}
+                            height={pillH}
+                            rx={11}
+                            className="svg-edge-pill-bg"
+                          />
+                          <text x={0} y={4} textAnchor="middle" className="svg-edge-pill-text">
+                            {labelText}
+                          </text>
+                        </g>
+                      );
+                    })}
+
+                    {/* 4. Project Hub Nodes */}
+                    {projectNodes.map((pn) => {
+                      const box = layout.positions[pn.id];
+                      if (!box) return null;
+                      const isDimmed = Boolean(hoveredNodeId && !connectedNodeIds.has(pn.id));
+                      const isCompactGalaxyHub = !isSingleProject;
+                      const left = box.x - box.w / 2;
+                      const top = box.y - box.h / 2;
+                      const matchedProj = projectsList.find((p) => p.id === pn.projectId);
+                      const subCopy = pn.isCrossProject
+                        ? "串台项目 · 点击切换"
+                        : matchedProj?.stats?.stageLabel
+                          ? `${matchedProj.stats.stageLabel} · 待补 ${matchedProj.stats.missingParamCount ?? 0}`
+                          : "点击查看项目详情";
+
+                      return (
+                        <g
+                          key={pn.id}
+                          // biome-ignore lint/a11y/useSemanticElements: SVG <g> project hub cannot use HTML <button>
+                          role="button"
+                          tabIndex={0}
+                          data-interactive-node="true"
+                          data-project-id={pn.projectId}
+                          aria-label={`项目 ${pn.code} ${pn.name}`}
+                          className={[
+                            "svg-hub-node",
+                            pn.isCrossProject ? "is-cross" : "",
+                            isCompactGalaxyHub ? "is-compact" : "",
+                            isDimmed ? "is-dimmed" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          transform={`translate(${left.toFixed(1)}, ${top.toFixed(1)})`}
+                          onMouseEnter={() => setHoveredNodeId(pn.id)}
+                          onMouseLeave={() => setHoveredNodeId(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!isSingleProject) {
+                              void setGraphFilters({ projectId: pn.projectId });
+                            } else if (pn.isCrossProject) {
+                              void setGraphFilters({ projectId: pn.projectId });
+                            } else {
+                              void openProjectDetail(pn.projectId, "overview");
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              if (!isSingleProject || pn.isCrossProject) {
+                                void setGraphFilters({ projectId: pn.projectId });
+                              } else {
+                                void openProjectDetail(pn.projectId, "overview");
+                              }
+                            }
+                          }}
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width={box.w}
+                            height={box.h}
+                            rx={12}
+                            className="svg-hub-bg"
+                          />
+                          {isCompactGalaxyHub ? (
+                            <>
+                              <text x={14} y={22} className="svg-hub-code">
+                                {pn.code}
+                              </text>
+                              <text x={box.w - 14} y={22} textAnchor="end" className="svg-hub-cta">
+                                进入阵营 →
+                              </text>
+                              <text x={14} y={39} className="svg-hub-name-sm">
+                                {shortProjectName(pn.name)}
+                              </text>
+                            </>
+                          ) : (
+                            <>
+                              <text x={14} y={24} className="svg-hub-code">
+                                {pn.code}
+                              </text>
+                              <text x={box.w - 14} y={24} textAnchor="end" className="svg-hub-cta">
+                                {pn.isCrossProject ? "切到此项目 →" : "进项目 →"}
+                              </text>
+                              <text x={14} y={48} className="svg-hub-name">
+                                {shortProjectName(pn.name)}
+                              </text>
+                              <text x={14} y={70} className="svg-hub-sub">
+                                {truncateText(subCopy, 18)}
+                              </text>
+                            </>
+                          )}
+                        </g>
+                      );
+                    })}
+
+                    {/* 5. Stakeholder Card Nodes */}
+                    {people.map((person) => {
+                      const box = layout.positions[person.id];
+                      if (!box) return null;
+                      const isSelected = selectedPersonId === person.id;
+                      const isBridge = layout.bridgePersonIds.has(person.id) && !isSingleProject;
+                      const isDimmed = Boolean(hoveredNodeId && !connectedNodeIds.has(person.id));
+                      const tone = roleTone(person.roleType);
+                      const left = box.x - box.w / 2;
+                      const top = box.y - box.h / 2;
+                      const roleLabel = ROLE_LABELS[person.roleType];
+                      const rolePillW = roleLabel.length * 10.5 + 14;
+                      const subLine =
+                        person.hasUnreadUpdate && person.unreadSummary
+                          ? truncateText(person.unreadSummary, 13.2)
+                          : truncateText(person.org || person.stance, 13.2);
+
+                      return (
+                        <g
+                          key={person.id}
+                          // biome-ignore lint/a11y/useSemanticElements: SVG <g> stakeholder card cannot use HTML <button>
+                          role="button"
+                          tabIndex={0}
+                          data-interactive-node="true"
+                          data-person-id={person.id}
+                          aria-pressed={isSelected}
+                          aria-label={`${person.name}（${roleLabel}，${person.org}）${
+                            person.hasUnreadUpdate ? "，有新动态" : ""
+                          }${person.hasRedlineAlert ? "，涉口径红线" : ""}`}
+                          className={[
+                            "svg-person-card",
+                            `tone-${tone}`,
+                            isSelected ? "is-selected" : "",
+                            isBridge ? "is-bridge" : "",
+                            person.hasRedlineAlert ? "has-alert" : "",
+                            person.hasUnreadUpdate ? "has-unread" : "",
+                            isDimmed ? "is-dimmed" : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" ")}
+                          transform={`translate(${left.toFixed(1)}, ${top.toFixed(1)})`}
+                          onMouseEnter={() => setHoveredNodeId(person.id)}
+                          onMouseLeave={() => setHoveredNodeId(null)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void selectPerson(person.id);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              void selectPerson(person.id);
+                            }
+                          }}
+                        >
+                          {/* Card Surface (full border, zero one-sided accent bar) */}
+                          <rect
+                            x={0}
+                            y={0}
+                            width={box.w}
+                            height={box.h}
+                            rx={13}
+                            className="svg-card-bg"
+                          />
+
+                          {/* Initials Avatar Circle */}
+                          <circle
+                            cx={30}
+                            cy={box.h / 2}
+                            r={19}
+                            className={`svg-avatar-circle tone-${tone}`}
+                          />
+                          <text
+                            x={30}
+                            y={box.h / 2 + 5}
+                            textAnchor="middle"
+                            className={`svg-avatar-text tone-${tone}`}
+                          >
+                            {getInitials(person.name)}
+                          </text>
+
+                          {/* Unread Blue Dot on Avatar */}
+                          {person.hasUnreadUpdate && (
+                            <circle cx={44} cy={box.h / 2 - 14} r={5} className="svg-unread-dot" />
+                          )}
+
+                          {/* Name + Role Pill */}
+                          <text x={58} y={27} className="svg-card-name">
+                            {truncateText(person.name, 6)}
+                          </text>
+                          <rect
+                            x={box.w - rolePillW - 10}
+                            y={13}
+                            width={rolePillW}
+                            height={19}
+                            rx={9.5}
+                            className={`svg-role-pill tone-${tone}`}
+                          />
+                          <text
+                            x={box.w - rolePillW / 2 - 10}
+                            y={26}
+                            textAnchor="middle"
+                            className={`svg-role-text tone-${tone}`}
+                          >
+                            {roleLabel}
+                          </text>
+
+                          {/* Subtitle (Org or latest unread summary) */}
+                          <text x={58} y={48} className="svg-card-sub">
+                            {subLine}
+                          </text>
+
+                          {/* Status Footer Line */}
+                          <text
+                            x={58}
+                            y={68}
+                            className={`svg-card-foot ${
+                              person.hasRedlineAlert
+                                ? "is-alert"
+                                : isBridge
+                                  ? "is-bridge"
+                                  : "is-muted"
+                            }`}
+                          >
+                            {isBridge
+                              ? `跨 ${person.linkedProjects.length} 项目关键桥梁`
+                              : person.hasRedlineAlert
+                                ? `含口径红线${person.mustNotMention.length > 0 ? ` · ${person.mustNotMention.length} 禁词` : ""}`
+                                : truncateText(person.stance, 12.8)}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                </svg>
+              )}
             </div>
 
             <div className="graph-legend" aria-label="图谱图例">
@@ -531,10 +1453,18 @@ export function PeopleGraphView() {
                 </span>
                 <span className="legend-item">
                   <span className="legend-dash" aria-hidden="true" />
-                  跨项目或冲突隔离
+                  口径冲突 / 跨项目隔离
+                </span>
+                <span className="legend-item">
+                  <FolderKanban size={12} aria-hidden="true" />
+                  {isSingleProject ? "单项目分阵营模式" : "多项目星系模式"}
                 </span>
               </div>
-              <span className="legend-hint">点击人物查看详情 · 点击项目直接进入</span>
+              <span className="legend-hint">
+                {isSingleProject
+                  ? "拖拽空白处平移 · 悬停聚焦关联 · 点击卡片看档案"
+                  : "点击任意项目星系钻取阵营图 · 点击人物卡片看档案"}
+              </span>
             </div>
           </div>
         )}

@@ -1,5 +1,19 @@
 import type { PersonProfile, PersonRoleType } from "@cangting/shared";
-import { FileCode2, MessagesSquare, Network, Send, ShieldAlert, UserCheck, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  CalendarClock,
+  CheckCircle2,
+  Circle,
+  FileCode2,
+  LayoutList,
+  MessageSquarePlus,
+  MessagesSquare,
+  Network,
+  Send,
+  ShieldAlert,
+  UserCheck,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { patchVaultNote } from "../lib/api";
 import { DEFAULT_PROJECT_ID, useWorkspaceStore } from "../store/useWorkspaceStore";
@@ -8,10 +22,10 @@ import { WikilinkText } from "./WikilinkText";
 
 const ROLE_LABELS: Record<PersonRoleType, string> = {
   owner_decision: "业主决策",
-  owner_ops: "一线运行",
+  owner_ops: "一线实操",
   channel_partner: "渠道代理",
   internal: "内部协同",
-  sales: "沧汀销售",
+  sales: "我方销售",
 };
 
 function roleBadgeClass(roleType: PersonRoleType): string {
@@ -32,6 +46,7 @@ export function PersonDetailDrawer() {
     selectPerson,
     markPersonRead,
     openProjectDetail,
+    openPeopleGraphForProject,
     jumpToVaultNote,
     pushToast,
   } = useWorkspaceStore();
@@ -86,7 +101,7 @@ export function PersonDetailDrawer() {
         pushToast("error", `红线拦截：${res.violations.join("；")}`);
       } else {
         setMemoInput("");
-        setMemoStatus("已保存至人物档案");
+        setMemoStatus("已保存并同步到概览");
         pushToast("success", `已为「${selectedPerson.name}」追加一条批注`);
         await selectPerson(selectedPerson.id);
       }
@@ -102,6 +117,14 @@ export function PersonDetailDrawer() {
     : (selectedPerson?.name ?? "加载中…");
   const titleRole = isLocalOnly ? localPersonFallback?.roleType : selectedPerson?.roleType;
   const titleOrg = isLocalOnly ? localPersonFallback?.org : selectedPerson?.org;
+  const primaryProjectId =
+    selectedPerson?.linkedProjects.find((p) => !p.isCrossProject)?.projectId ??
+    project?.id ??
+    DEFAULT_PROJECT_ID;
+
+  const manualMemos = selectedPersonDetail?.manualMemos ?? [];
+  const relatedActions = selectedPersonDetail?.relatedActions ?? [];
+  const recentMentions = selectedPersonDetail?.recentMentions ?? [];
 
   return (
     <aside className="person-drawer" aria-label="人物详情档案">
@@ -116,15 +139,43 @@ export function PersonDetailDrawer() {
           {titleOrg && <span className="drawer-org">{titleOrg}</span>}
         </div>
 
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm btn-icon"
-          aria-label="关闭人物卡片"
-          title="关闭人物卡片"
-          onClick={() => void selectPerson(null)}
-        >
-          <X size={16} aria-hidden="true" />
-        </button>
+        <div className="drawer-header-actions">
+          {!isLocalOnly && selectedPerson && activeNav !== "people" && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="在单项目阵营关系网中查看"
+              onClick={() => void openPeopleGraphForProject(primaryProjectId)}
+            >
+              <Network size={13} aria-hidden="true" />
+              关系网
+            </button>
+          )}
+          {!isLocalOnly && selectedPerson && (
+            <button
+              type="button"
+              className={`btn btn-ghost btn-sm btn-icon ${drawerTab === "markdown" ? "is-active-icon" : ""}`}
+              aria-label={drawerTab === "markdown" ? "返回档案概览" : "查看 Markdown 源码"}
+              title={drawerTab === "markdown" ? "返回档案概览" : "查看 Markdown 源码"}
+              onClick={() => setDrawerTab((cur) => (cur === "markdown" ? "overview" : "markdown"))}
+            >
+              {drawerTab === "markdown" ? (
+                <LayoutList size={15} aria-hidden="true" />
+              ) : (
+                <FileCode2 size={15} aria-hidden="true" />
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm btn-icon"
+            aria-label="关闭人物卡片"
+            title="关闭人物卡片"
+            onClick={() => void selectPerson(null)}
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {!isLocalOnly && selectedPerson && (
@@ -149,37 +200,13 @@ export function PersonDetailDrawer() {
               <MessagesSquare size={13} aria-hidden="true" />
               准备沟通
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={drawerTab === "markdown"}
-              className={`seg-tab ${drawerTab === "markdown" ? "seg-tab--active" : ""}`}
-              onClick={() => setDrawerTab("markdown")}
-            >
-              <FileCode2 size={13} aria-hidden="true" />
-              源码
-            </button>
           </div>
-          {activeNav !== "people" ? (
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => useWorkspaceStore.setState({ activeNav: "people" })}
-            >
-              <Network size={13} aria-hidden="true" />
-              在图谱中查看
-            </button>
-          ) : selectedPerson.hasUnreadUpdate ? (
-            <span className="micro-tag micro-tag-blue">待阅新动态</span>
-          ) : null}
         </div>
       )}
 
       <div className="drawer-body" key={drawerTab}>
         {isLocalOnly && localPersonFallback ? (
           <>
-            <p className="muted-copy">来自当前项目档案记录，尚未并入全局跨项目人物网。</p>
-
             <section className="drawer-section">
               <h3 className="drawer-section-title">立场与核心诉求</h3>
               <p className="body-copy">{localPersonFallback.stance}</p>
@@ -197,7 +224,7 @@ export function PersonDetailDrawer() {
               <section className="drawer-section">
                 <h3 className="drawer-section-title section-title-alert">
                   <ShieldAlert size={14} aria-hidden="true" />
-                  适用口径红线与禁词
+                  口径红线与禁词
                 </h3>
                 {localPersonFallback.redlines.length > 0 && (
                   <ul className="compact-list alert-list">
@@ -248,33 +275,13 @@ export function PersonDetailDrawer() {
             </div>
           ) : (
             <>
-              {selectedPerson.aliases.length > 0 && (
-                <p className="muted-copy">别名 / 代号：{selectedPerson.aliases.join("、")}</p>
+              {selectedPerson.aliases.filter((a) => a !== selectedPerson.name).length > 0 && (
+                <p className="muted-copy">
+                  常见称呼 / 录音代号：
+                  {selectedPerson.aliases.filter((a) => a !== selectedPerson.name).join("、")}
+                </p>
               )}
 
-              {selectedPersonDetail?.recentMentions?.map((mention) => (
-                <section
-                  className="drawer-section"
-                  key={`${mention.materialId}-${mention.startOffset}-${mention.quote}`}
-                >
-                  <h3 className="drawer-section-title">
-                    {mention.materialTitle} · {mention.timestamp}
-                  </h3>
-                  <p>{mention.quote}</p>
-                  <button
-                    type="button"
-                    className="anchor-jump-btn"
-                    onClick={async () => {
-                      if (project?.id !== mention.projectId)
-                        await useWorkspaceStore.getState().switchProject(mention.projectId);
-                      if (useWorkspaceStore.getState().project?.id === mention.projectId)
-                        await useWorkspaceStore.getState().focusChatCitation(mention);
-                    }}
-                  >
-                    跳转到原文高亮
-                  </button>
-                </section>
-              ))}
               {selectedPerson.hasUnreadUpdate && (
                 <div className="unread-callout">
                   <div className="unread-callout-text">
@@ -332,6 +339,112 @@ export function PersonDetailDrawer() {
                 </section>
               )}
 
+              {relatedActions.length > 0 && (
+                <section className="drawer-section">
+                  <h3 className="drawer-section-title">
+                    <CalendarClock size={14} aria-hidden="true" />
+                    关联待办（{relatedActions.filter((a) => !a.completed).length} 待完成）
+                  </h3>
+                  <div className="drawer-actions-list">
+                    {relatedActions.map((act) => (
+                      <button
+                        key={`${act.projectId}-${act.id}`}
+                        type="button"
+                        className={`drawer-action-row ${act.completed ? "is-done" : ""}`}
+                        onClick={() => {
+                          void openProjectDetail(act.projectId, "overview");
+                        }}
+                      >
+                        {act.completed ? (
+                          <CheckCircle2 size={14} className="text-ok shrink-0" aria-hidden="true" />
+                        ) : (
+                          <Circle size={14} className="muted-icon shrink-0" aria-hidden="true" />
+                        )}
+                        <div className="drawer-action-body">
+                          <span className="drawer-action-title">{act.title}</span>
+                          <span className="drawer-action-meta">
+                            <span className="num-tabular">{act.projectCode}</span>
+                            <span>·</span>
+                            <span className={act.urgency === "urgent" ? "text-danger" : ""}>
+                              {act.deadline}
+                            </span>
+                          </span>
+                        </div>
+                        <ArrowUpRight size={13} className="shrink-0" aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {manualMemos.length > 0 && (
+                <section className="drawer-section">
+                  <h3 className="drawer-section-title">
+                    <MessageSquarePlus size={14} aria-hidden="true" />
+                    手动补充批注（{manualMemos.length}）
+                  </h3>
+                  <ul className="drawer-memo-list">
+                    {manualMemos.map((memo, idx) => (
+                      <li
+                        key={`${memo.createdAt ?? idx}-${memo.text}`}
+                        className="drawer-memo-item"
+                      >
+                        {memo.createdAt && (
+                          <span className="drawer-memo-time num-tabular">{memo.createdAt}</span>
+                        )}
+                        <span className="drawer-memo-text">{memo.text}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {selectedPersonDetail?.relatedDrafts &&
+                selectedPersonDetail.relatedDrafts.length > 0 && (
+                  <section className="drawer-section">
+                    <div className="section-head-inline">
+                      <h3 className="drawer-section-title">隔离沟通草稿</h3>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => {
+                          const firstDraft = selectedPersonDetail.relatedDrafts[0];
+                          const targetProjectId = firstDraft?.projectId ?? primaryProjectId;
+                          void (async () => {
+                            await openProjectDetail(targetProjectId, "drafts");
+                            useWorkspaceStore
+                              .getState()
+                              .openDraftForRecipient(firstDraft?.id ?? null);
+                            await selectPerson(null);
+                          })();
+                        }}
+                      >
+                        前往编辑
+                      </button>
+                    </div>
+                    {selectedPersonDetail.relatedDrafts.map((draft) => (
+                      <div key={`${draft.projectId ?? ""}-${draft.id}`} className="mini-draft-card">
+                        <div className="mini-draft-head">
+                          <strong>{draft.title}</strong>
+                          <div className="mini-draft-badges">
+                            {draft.projectCode && (
+                              <span className="badge badge-neutral num-tabular">
+                                {draft.projectCode}
+                              </span>
+                            )}
+                            <span
+                              className={`badge ${draft.policyCheck.passed ? "badge-ok" : "badge-danger"}`}
+                            >
+                              {draft.policyCheck.passed ? "合规" : "违规"}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mini-draft-preview">{draft.content}</p>
+                      </div>
+                    ))}
+                  </section>
+                )}
+
               <section className="drawer-section">
                 <h3 className="drawer-section-title">关联项目</h3>
                 <div className="linked-projects-list">
@@ -361,46 +474,42 @@ export function PersonDetailDrawer() {
                 </div>
               </section>
 
-              {selectedPersonDetail?.relatedDrafts &&
-                selectedPersonDetail.relatedDrafts.length > 0 && (
-                  <section className="drawer-section">
-                    <div className="section-head-inline">
-                      <h3 className="drawer-section-title">隔离沟通草稿</h3>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-ghost"
-                        onClick={() => {
-                          const targetProjectId =
-                            selectedPerson.linkedProjects.find((p) => !p.isCrossProject)
-                              ?.projectId ??
-                            project?.id ??
-                            DEFAULT_PROJECT_ID;
-                          const firstDraftId = selectedPersonDetail.relatedDrafts[0]?.id ?? null;
-                          void (async () => {
-                            await openProjectDetail(targetProjectId, "drafts");
-                            useWorkspaceStore.getState().openDraftForRecipient(firstDraftId);
-                            await selectPerson(null);
-                          })();
-                        }}
+              {recentMentions.length > 0 && (
+                <section className="drawer-section">
+                  <h3 className="drawer-section-title">原话提及（{recentMentions.length}）</h3>
+                  <div className="drawer-mentions-list">
+                    {recentMentions.slice(0, 4).map((mention) => (
+                      <div
+                        className="drawer-mention-card"
+                        key={`${mention.materialId}-${mention.startOffset}-${mention.quote}`}
                       >
-                        前往编辑
-                      </button>
-                    </div>
-                    {selectedPersonDetail.relatedDrafts.map((draft) => (
-                      <div key={draft.id} className="mini-draft-card">
-                        <div className="mini-draft-head">
-                          <strong>{draft.title}</strong>
-                          <span
-                            className={`badge ${draft.policyCheck.passed ? "badge-ok" : "badge-danger"}`}
-                          >
-                            {draft.policyCheck.passed ? "合规" : "违规"}
-                          </span>
+                        <div className="drawer-mention-meta">
+                          <span>{mention.materialTitle}</span>
+                          {mention.timestamp && (
+                            <span className="num-tabular">{mention.timestamp}</span>
+                          )}
                         </div>
-                        <p className="mini-draft-preview">{draft.content}</p>
+                        <p className="drawer-mention-quote">{mention.quote}</p>
+                        <button
+                          type="button"
+                          className="anchor-jump-btn"
+                          onClick={async () => {
+                            if (project?.id !== mention.projectId) {
+                              await useWorkspaceStore.getState().switchProject(mention.projectId);
+                            }
+                            if (useWorkspaceStore.getState().project?.id === mention.projectId) {
+                              await useWorkspaceStore.getState().focusChatCitation(mention);
+                            }
+                          }}
+                        >
+                          定位原话
+                          <ArrowUpRight size={12} aria-hidden="true" />
+                        </button>
                       </div>
                     ))}
-                  </section>
-                )}
+                  </div>
+                </section>
+              )}
             </>
           )
         ) : (

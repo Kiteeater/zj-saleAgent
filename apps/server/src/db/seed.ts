@@ -154,17 +154,35 @@ export function initializeProjectRecord(params: {
       .from(vaultNotes)
       .where(eq(vaultNotes.projectId, existing.id))
       .all();
-    if (existingNotes.length === 0) {
+    const existingPeopleLinked = db
+      .select()
+      .from(peopleProfiles)
+      .all()
+      .filter((p) => p.linkedProjects.some((lp) => lp.projectId === existing.id));
+    const expectedStakeholders = vault.stakeholderProtocol.stakeholders.length;
+    const needsPeopleBackfill =
+      !skipGlobalPeopleUpsert &&
+      expectedStakeholders > 0 &&
+      existingPeopleLinked.length < expectedStakeholders;
+
+    if (existingNotes.length === 0 || needsPeopleBackfill) {
       const matRows = db
         .select()
         .from(sourceMaterials)
         .where(eq(sourceMaterials.projectId, existing.id))
         .orderBy(asc(sourceMaterials.sortOrder))
         .all();
+      const latestRun = db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, existing.id), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .limit(1)
+        .get();
       syncObsidianVaultFromRun({
         project: existing,
         materials: matRows,
-        vault,
+        vault: latestRun?.vaultSnapshot ?? vault,
         source: "seed",
         resetVault: false,
         skipGlobalPeopleUpsert,
@@ -312,7 +330,7 @@ function seedCompanionProjects(forceReset: boolean): void {
       runId: `run-seed-${item.project.id}`,
       triggerReason: "初始预置演示档案",
       welcomeMessage: item.welcomeMessage,
-      skipGlobalPeopleUpsert: true,
+      skipGlobalPeopleUpsert: false,
       resetExisting: forceReset,
     });
   }
