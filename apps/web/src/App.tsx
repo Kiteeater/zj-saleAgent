@@ -77,6 +77,7 @@ export function App() {
     error,
     health,
     project,
+    conversation,
     activeNav,
     llmOverride,
     globalSearchQuery,
@@ -284,7 +285,7 @@ export function App() {
             ) : activeNav === "people" ? (
               <PeopleGraphView />
             ) : activeNav === "chat" ? (
-              <AgentChatView />
+              <AgentChatView key={`${project?.id}:${conversation}`} />
             ) : (
               <ProjectVaultView />
             )}

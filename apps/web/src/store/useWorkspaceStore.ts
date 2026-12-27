@@ -330,6 +330,9 @@ interface WorkspaceState {
 
   projectsList: ProjectDTO[];
   activeProjectId: string | null;
+  conversation: string;
+  chatPerson: string;
+  switchConversation: (conversation: string) => Promise<void>;
   projectSwitchSeq: number;
   projectAbortController: AbortController | null;
   peopleGraphAbortController: AbortController | null;
@@ -482,6 +485,7 @@ interface WorkspaceState {
   jumpToVaultNote: (notePathOrModule: string, mode?: "structured" | "markdown") => Promise<void>;
 
   sendChatTurn: (input: {
+    entity?: string;
     message: string;
     supplementNote?: string;
     files?: File[];
@@ -520,6 +524,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   projectsList: [],
   activeProjectId: null,
+  conversation: "default",
+  chatPerson: "",
+  switchConversation: async (conversation) => {
+    const id = get().activeProjectId;
+    if (!id || conversation === get().conversation) return;
+    set({ conversation, chatPerson: "", pendingAgentPrompt: null });
+    await get().switchProject(id, { navigateTo: "chat" });
+  },
   projectSwitchSeq: 0,
   projectAbortController: null,
   peopleGraphAbortController: null,
@@ -603,6 +615,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const popToList = nav === "projects" && prevNav === "projects" && prevSubView === "detail";
     set({
       activeNav: nav,
+      chatPerson:
+        nav === "chat" && get().selectedPersonId ? `person-${get().selectedPersonId}` : "",
       selectedPersonId: null,
       selectedPersonDetail: null,
       localPersonFallback: null,
@@ -795,6 +809,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     set({
       activeProjectId: projectId,
+      conversation: prev.activeProjectId === projectId ? prev.conversation : "default",
+      chatPerson: "",
       projectSwitchSeq: nextSeq,
       projectAbortController: controller,
       noteAbortController: null,
@@ -956,14 +972,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadChatMessages: async (projectId, seq, signal) => {
     const expectedSeq = seq ?? get().projectSwitchSeq;
-    const res = await fetchChatMessages(projectId, signal);
+    const res = await fetchChatMessages(projectId, get().conversation, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
     set({ chatMessages: res.messages });
   },
 
   loadArchiveJobs: async (projectId, seq, signal) => {
     const expectedSeq = seq ?? get().projectSwitchSeq;
-    const jobs = await fetchArchiveJobs(projectId, signal);
+    const jobs = await fetchArchiveJobs(projectId, get().conversation, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return [];
     set({ archiveJobs: jobs });
     return jobs;
@@ -1104,6 +1120,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({ submittingArchiveJob: true, chatError: null });
     try {
       const res = await submitArchiveJobApi({
+        conversation: get().conversation,
         projectId: activeProjectId,
         message,
         supplementNote,
@@ -1251,6 +1268,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   focusChatCitation: async (citation) => {
+    const { activeProjectId: id, projectSwitchSeq: seq } = get();
+    if (!id) return;
+    try {
+      const data = await fetchProjectDetail(id);
+      if (seq !== get().projectSwitchSeq) return;
+      const materials = data.materials as MaterialDTO[];
+      const source = materials.find((m) => m.id === citation.materialId && m.projectId === id);
+      if (
+        !source ||
+        (citation.startOffset != null && citation.endOffset != null
+          ? source.content.slice(citation.startOffset, citation.endOffset) !== citation.quote
+          : !source.content.includes(citation.quote))
+      )
+        throw new Error();
+      set({ materials });
+    } catch {
+      get().pushToast("warn", "原文已变或不可查看，请重新核对");
+      return;
+    }
+
     set({
       activeNav: "projects",
       projectsSubView: "detail",
@@ -1326,6 +1363,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openAgentWithPrompt: (prompt) => {
     set({
       activeNav: "chat",
+      chatPerson: get().selectedPersonId ? `person-${get().selectedPersonId}` : "",
       pendingAgentPrompt: prompt ?? null,
     });
   },
@@ -1629,13 +1667,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().selectVaultNote(targetPath, mode);
   },
 
-  sendChatTurn: async ({ message, supplementNote, files, mode = "auto", idempotencyKey }) => {
+  sendChatTurn: async ({
+    entity,
+    message,
+    supplementNote,
+    files,
+    mode = "auto",
+    idempotencyKey,
+  }) => {
     const { project, isStreamingChat, llmOverride, projectSwitchSeq } = get();
     if (!project || isStreamingChat) return;
     const hasFiles = Boolean(files && files.length > 0);
     if (!message.trim() && !hasFiles) return;
 
-    if (mode === "ingest" || hasFiles) {
+    if (
+      mode === "ingest" ||
+      (mode === "auto" && hasFiles && !get().vaultOverview?.attentionEnabled)
+    ) {
       await get().submitArchiveInput({ message, supplementNote, files, idempotencyKey });
       return;
     }
@@ -1655,6 +1703,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       let sawVaultUpdate = false;
       let archiveTaskId = "";
       await streamVaultChat({
+        conversation: get().conversation,
+        entity,
         projectId: project.id,
         message,
         mode,
@@ -1735,7 +1785,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         if (personId) await get().selectPerson(personId);
         const notePath = get().selectedNotePath;
         if (notePath) await get().selectVaultNote(notePath, get().projectViewMode);
-      } else {
+      } else if (!(get().vaultOverview?.attentionEnabled && (hasFiles || entity))) {
         await get().loadChatMessages(project.id, projectSwitchSeq);
       }
     } catch (err) {

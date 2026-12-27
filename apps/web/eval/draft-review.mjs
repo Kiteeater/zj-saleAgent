@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
-export async function run(port) {
+export async function run(port, projectId, jobId) {
   const { chromium } = await import(process.env.SA_PLAYWRIGHT_MODULE ?? "playwright");
   const vite = await createServer({
     root: fileURLToPath(new URL("../", import.meta.url)),
@@ -29,6 +29,35 @@ export async function run(port) {
         'window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>window.copies.push(text)}})',
       );
       await page.goto("http://127.0.0.1:19378");
+      if (projectId) {
+        const thread = page.getByLabel("会话", { exact: true });
+        const project = page.getByLabel("选择当前项目");
+        await project.selectOption(projectId);
+        await thread.waitFor();
+        const card = page.locator(`[data-job-id="${jobId}"]`);
+        await card.waitFor();
+        await page.locator(".agent-textarea").fill("不应串话");
+        await thread.selectOption("second");
+        await page.getByText("会话二专用", { exact: true }).waitFor();
+        assert.equal(await card.count(), 0);
+        assert.equal(await page.getByRole("button", { name: "采用上限" }).count(), 0);
+        assert.equal(await page.locator(".agent-textarea").inputValue(), "");
+        await thread.selectOption("default");
+        await card.waitFor();
+        await page.reload();
+        for (const width of [1280, 390]) {
+          await page.setViewportSize({ width, height: 820 });
+          await card.waitFor();
+          assert.equal(await card.count(), 1);
+          assert(await card.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+          await card.locator("summary").first().click();
+          await card.getByRole("button", { name: "回到原句" }).first().click();
+          await page.locator(".fact-anchor-mark").filter({ hasText: "180" }).first().waitFor();
+          if (width === 1280) await page.locator(".rail-item").nth(1).click();
+        }
+        console.log("SA-05 browser passed");
+        return;
+      }
       await page.locator(".rail-item").first().click();
       await page.locator(".project-dir-card").filter({ hasText: "SA3泵站" }).click();
       await page.locator(".vault-module-tab").filter({ hasText: "边界" }).click();

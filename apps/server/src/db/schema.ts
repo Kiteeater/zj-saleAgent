@@ -145,6 +145,7 @@ export const peopleProfiles = sqliteTable("people_profiles", {
 });
 
 export const chatMessages = sqliteTable("chat_messages", {
+  conversationId: text("conversation_id").notNull().default("default"),
   id: text("id").primaryKey(),
   projectId: text("project_id")
     .notNull()
@@ -198,6 +199,7 @@ export const rawMaterials = sqliteTable(
 export const archiveJobs = sqliteTable(
   "archive_jobs",
   {
+    conversationId: text("conversation_id").notNull().default("default"),
     id: text("id").primaryKey(),
     projectId: text("project_id")
       .notNull()

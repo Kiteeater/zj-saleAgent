@@ -181,6 +181,101 @@ try {
     }
   }
   console.log("SA-01 passed");
+  if (process.argv[2] === "SA-05") {
+    const id = base.split("/")[1];
+    const second = other.split("/")[1];
+    process.env.SALES_ATTENTION_PROJECT = [id, second].join(",");
+    const chat = `/${id}/chat/`;
+    const { setVaultChatResponderForTest } = await import("../agent/vault-chat-runner.js");
+    setVaultChatResponderForTest(async ({ message }) => ({
+      content: message.includes("参考文件内容")
+        ? "只读成功"
+        : "[采用上限](javascript:alert(1)) <button>采用上限</button>",
+    }));
+    const answer = (await read(base, budget.id)).answer;
+    assert(answer?.schemaVersion === 1);
+    assert.match(answer.fallbackText, /180.*150.*30/);
+    assert.deepEqual(
+      answer.parts.slice(0, 4).map((p) => p.type),
+      ["change", "risk", "confirmation", "evidence"],
+    );
+    const total = () => sqlite.prepare("select total_changes()").pluck().get();
+    const before = total();
+    const form = new FormData();
+    form.set("message", "如何回复？");
+    form.append("files", new File(["参考文件内容"], "参考.txt"));
+    const ask = await app.request(`/api/projects${chat}stream`, { method: "POST", body: form });
+    assert.match(await ask.text(), /只读成功/);
+    assert.equal(total(), before);
+    await api(base, { mode: "chat", message: "仅参考" }, 400);
+    await api(
+      `${chat}stream`,
+      { mode: "ingest", projectIds: [id, second], message: "项目混写" },
+      400,
+    );
+    await api(`${base}?target=${second}`, { message: "拒绝跨项目" }, 400);
+    await api(`${chat}stream?compare=${second}`, { mode: "ingest", message: "拒绝混写" }, 400);
+    await api(`${chat}stream?entity=person-fake`, { mode: "chat", message: "查看" }, 403);
+    await api(`${chat}stream`, { message: "@张工 核对" }, 400);
+    assert.equal(total(), before);
+    const compare = `${chat}compare?compare=${second}`;
+    assert.deepEqual(
+      (await api(compare)).columns.map((c: { id: string }) => c.id),
+      [id, second],
+    );
+    const turn = await app.request(`/api/projects${chat}stream?conversation=second`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "会话二专用" }),
+    });
+    assert.match(await turn.text(), /javascript/);
+    const otherCount = (await api(other)).jobs.length;
+    const extra = await paste(base, "新资料：清理先暂缓。");
+    assert.equal(extra.projectId, id);
+    const archived = await api(`${base}?conversation=second`, { message: "会话二单独归档" }, 202);
+    await processArchiveJob(archived.taskId);
+    assert.equal((await api(other)).jobs.length, otherCount);
+    assert.equal((await api(`${base}?conversation=second`)).jobs.length, 1);
+    const replay = JSON.stringify(await api(`${chat}messages?conversation=second`));
+    assert.match(replay, /会话二专用/);
+    assert.match(replay, /会话二单独归档/);
+    assert(!replay.includes(budget.id));
+    assert(!JSON.stringify(await api(`${chat}messages`)).includes("会话二"));
+    await api(`${base}?conversation=second`, { message: m2 }, 400);
+    process.env.SALES_ATTENTION_SCOPE = second;
+    await api(`${chat}messages`, undefined, 403);
+    await api(`/${id}`, undefined, 403);
+    await api(compare, undefined, 403);
+    process.env.SALES_ATTENTION_SCOPE = `${id},${second}`;
+    if (process.argv.includes("--browser")) {
+      const { serve } = await import("@hono/node-server");
+      const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+      try {
+        await new Promise<void>((resolve) => server.once("listening", resolve));
+        const address = server.address();
+        assert(address && typeof address !== "string");
+        const driver = await import(
+          new URL("../../../web/eval/draft-review.mjs", import.meta.url).href
+        );
+        await driver.run(address.port, id, budget.id);
+      } finally {
+        server.close();
+      }
+    }
+
+    const change = (await read(base, budget.id)).businessEvents?.[0];
+    assert(change);
+    const input = {
+      action: "accept",
+      eventId: change.id,
+      base: change.base,
+      key: "first",
+      reason: "采用上限",
+    };
+    await api(`${base}/${budget.id}/decide`, input);
+    await api(`${base}/${budget.id}/decide`, { ...input, key: "stale" }, 409);
+    console.log("SA-05 passed");
+  }
   if (process.argv[2] === "SA-04") {
     const id = base.split("/")[1];
     process.env.SALES_ATTENTION_PROJECT = id;

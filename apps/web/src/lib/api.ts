@@ -29,6 +29,7 @@ export interface LlmOverrideConfig {
 }
 
 export interface ProjectSummaryResponse {
+  attentionEnabled?: boolean;
   stats?: {
     pendingActionCount: number;
     totalActionCount?: number;
@@ -236,6 +237,8 @@ export async function fetchProjectDetail(projectId: string, signal?: AbortSignal
 }
 
 export async function submitArchiveJobApi(params: {
+  conversation?: string;
+  entity?: string;
   projectId: string;
   message?: string;
   supplementNote?: string;
@@ -257,11 +260,14 @@ export async function submitArchiveJobApi(params: {
     for (const file of params.files) {
       formData.append("files", file, file.name);
     }
-    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
-      method: "POST",
-      headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
-      body: formData,
-    });
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`,
+      {
+        method: "POST",
+        headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
+        body: formData,
+      },
+    );
   } else {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -269,17 +275,20 @@ export async function submitArchiveJobApi(params: {
     if (params.idempotencyKey) {
       headers["Idempotency-Key"] = params.idempotencyKey;
     }
-    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        message: params.message ?? "",
-        ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
-        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-        ...(params.fileName ? { fileName: params.fileName } : {}),
-        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
-      }),
-    });
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          message: params.message ?? "",
+          ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
+          ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+          ...(params.fileName ? { fileName: params.fileName } : {}),
+          ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+        }),
+      },
+    );
   }
   const data = (await res.json()) as SubmitArchiveJobResponse & { error?: string };
   if (!res.ok) {
@@ -420,11 +429,15 @@ export async function confirmArchiveJobApi(params: {
 
 export async function fetchArchiveJobs(
   projectId: string,
+  conversation = "default",
   signal?: AbortSignal,
 ): Promise<ArchiveJobItem[]> {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/archive-jobs`, {
-    signal,
-  });
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/archive-jobs?conversation=${conversation}`,
+    {
+      signal,
+    },
+  );
   if (!res.ok) {
     throw new Error(`加载归档任务失败 (${res.status})`);
   }
@@ -494,6 +507,8 @@ export async function streamAgentRun(params: {
 }
 
 export async function streamVaultChat(params: {
+  conversation?: string;
+  entity?: string;
   projectId: string;
   message: string;
   mode?: "auto" | "chat" | "ingest";
@@ -503,7 +518,7 @@ export async function streamVaultChat(params: {
   signal: AbortSignal;
   onEvent: (event: ChatStreamEvent) => void;
 }): Promise<void> {
-  const url = `/api/projects/${encodeURIComponent(params.projectId)}/chat/stream`;
+  const url = `/api/projects/${encodeURIComponent(params.projectId)}/chat/stream?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`;
   const hasFiles = Boolean(params.files && params.files.length > 0);
   const mode = params.mode ?? "auto";
 
@@ -744,10 +759,17 @@ export async function searchVaultApi(
   return (await res.json()) as { query: string; hits: VaultSearchHit[] };
 }
 
-export async function fetchChatMessages(projectId: string, signal?: AbortSignal) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/chat/messages`, {
-    signal,
-  });
+export async function fetchChatMessages(
+  projectId: string,
+  conversation = "default",
+  signal?: AbortSignal,
+) {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/chat/messages?conversation=${conversation}`,
+    {
+      signal,
+    },
+  );
   if (!res.ok) {
     throw new Error(`加载对话记录失败 (${res.status})`);
   }

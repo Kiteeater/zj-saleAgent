@@ -35,6 +35,7 @@ import {
   agentRuns,
   chatMessages,
   knowledgeCards,
+  personProjectMemberships,
   projects,
   rawMaterials,
   sourceMaterials,
@@ -238,9 +239,38 @@ function collectUploadedFiles(body: Record<string, unknown>): File[] {
   return files;
 }
 
+function assertArchiveIntent(projectId: string, body: Record<string, unknown>) {
+  if (!attentionEnabled(projectId)) return;
+  if (
+    (body.mode !== undefined && body.mode !== "ingest") ||
+    (body.projectId !== undefined && body.projectId !== projectId) ||
+    body.compare ||
+    body.entity ||
+    body.projectIds ||
+    body.scope
+  )
+    throw new Error("请先选择一个归档项目");
+}
 const apiRoutes = new Hono()
   .use("*", cors())
   .use("/projects/:projectId/*", async (c, next) => {
+    const thread = c.req.query("conversation") ?? "default";
+    if (
+      !["default", "second"].includes(thread) ||
+      (thread === "second" && !attentionEnabled(c.req.param("projectId")))
+    )
+      return c.json({ error: "请重选会话" }, 400);
+    const target = c.req.query("target");
+    if (
+      (target && target !== c.req.param("projectId")) ||
+      ["target", "entity", "conversation", "compare"].some(
+        (k) => (c.req.queries(k)?.length ?? 0) > 1,
+      ) ||
+      ((c.req.query("compare") || c.req.query("entity")) &&
+        c.req.method !== "GET" &&
+        !c.req.path.endsWith("/chat/stream"))
+    )
+      return c.json({ error: "请先选择唯一项目" }, 400);
     if (!allowed(c.req.param("projectId"))) return c.json({ error: "项目不可用" }, 403);
     await next();
   })
@@ -349,6 +379,7 @@ const apiRoutes = new Hono()
 
         return {
           ...p,
+          attentionEnabled: attentionEnabled(p.id),
           materialCount,
           noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
           peopleCount: getPeopleGraph({ projectId: p.id, excludeSales: true }).people.length,
@@ -1302,7 +1333,9 @@ const apiRoutes = new Hono()
     if (!project) {
       return c.json({ error: "项目不存在" }, 404);
     }
-    const jobs = listArchiveJobs(projectId);
+    const jobs = listArchiveJobs(projectId).filter(
+      (j) => j.conversationId === (c.req.query("conversation") ?? "default"),
+    );
     return c.json({ jobs });
   })
   .post("/projects/:projectId/archive-jobs", async (c) => {
@@ -1316,6 +1349,7 @@ const apiRoutes = new Hono()
     try {
       if (contentType.includes("multipart/form-data")) {
         const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+        assertArchiveIntent(projectId, formBody);
         const files = collectUploadedFiles(formBody);
         const uploads: Array<{ fileName: string; mimeType?: string; buffer: Buffer }> = [];
         for (const f of files) {
@@ -1343,6 +1377,7 @@ const apiRoutes = new Hono()
           } catch {}
         }
         const result = submitArchiveJob({
+          conversationId: c.req.query("conversation"),
           projectId,
           message,
           supplementNote,
@@ -1355,12 +1390,14 @@ const apiRoutes = new Hono()
       }
 
       const raw = await c.req.json();
+      assertArchiveIntent(projectId, raw);
       const parsed = createArchiveJobBodySchema.safeParse(raw);
       if (!parsed.success) {
         return c.json({ error: parsed.error.issues[0]?.message ?? "请求参数不合法" }, 400);
       }
       const body = parsed.data;
       const result = submitArchiveJob({
+        conversationId: c.req.query("conversation"),
         projectId,
         message: body.message,
         supplementNote: body.supplementNote,
@@ -1579,12 +1616,39 @@ const apiRoutes = new Hono()
       });
     });
   })
+  .get("/projects/:projectId/chat/compare", (c) => {
+    const ids = [c.req.param("projectId"), c.req.query("compare") ?? ""];
+    if (
+      ids[0] === ids[1] ||
+      !ids.every(
+        (id) =>
+          allowed(id) &&
+          attentionEnabled(id) &&
+          db.select().from(projects).where(eq(projects.id, id)).get(),
+      )
+    )
+      return c.json({ error: "请重选两个可查看的项目" }, 403);
+    return c.json({
+      columns: ids.map((id) => ({
+        id,
+        changes: listArchiveJobs(id)
+          .filter((j) => j.conversationId === (c.req.query("conversation") ?? "default"))
+          .flatMap((j) => (j.answer ? [j.answer.fallbackText] : []))
+          .slice(0, 3),
+      })),
+    });
+  })
   .get("/projects/:projectId/chat/messages", (c) => {
     const projectId = c.req.param("projectId");
     const rows = db
       .select()
       .from(chatMessages)
-      .where(eq(chatMessages.projectId, projectId))
+      .where(
+        and(
+          eq(chatMessages.projectId, projectId),
+          eq(chatMessages.conversationId, c.req.query("conversation") ?? "default"),
+        ),
+      )
       .orderBy(asc(chatMessages.createdAt))
       .all();
     const messages = rows.map((row) => {
@@ -1617,6 +1681,13 @@ const apiRoutes = new Hono()
       message = typeof formBody.message === "string" ? formBody.message : "";
       supplementNote =
         typeof formBody.supplementNote === "string" ? formBody.supplementNote : undefined;
+      if (formBody.mode === "ingest") {
+        try {
+          assertArchiveIntent(projectId, formBody);
+        } catch {
+          return c.json({ error: "请先选择唯一项目" }, 400);
+        }
+      }
       const rawMode = typeof formBody.mode === "string" ? formBody.mode : "auto";
       mode = rawMode === "chat" || rawMode === "ingest" ? rawMode : "auto";
       if (typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()) {
@@ -1642,6 +1713,13 @@ const apiRoutes = new Hono()
         idempotencyKey?: string;
         llmOverride?: { apiKey?: string; baseURL?: string; model?: string };
       };
+      if (json.mode === "ingest") {
+        try {
+          assertArchiveIntent(projectId, json);
+        } catch {
+          return c.json({ error: "请先选择唯一项目" }, 400);
+        }
+      }
       message = json.message ?? "";
       supplementNote = json.supplementNote;
       mode = json.mode ?? "auto";
@@ -1653,13 +1731,53 @@ const apiRoutes = new Hono()
       return c.json({ error: "消息内容和上传文件不能同时为空" }, 400);
     }
 
+    const pilot = attentionEnabled(projectId);
+    const entity = c.req.query("entity");
+    const comparison = c.req.query("compare");
+    if (comparison || (entity && mode === "ingest"))
+      return c.json({ error: "限定范围仅支持问答，请先选择唯一归档项目" }, 400);
+    let reference = "";
+    if (entity) {
+      const person = getPeopleGraph({ projectId }).people.find((p) => `person-${p.id}` === entity);
+      const material = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, projectId))
+        .all()
+        .find((m) => `material-${m.id}` === entity);
+      if (!pilot || (!person && !material)) return c.json({ error: "请重选人物或材料" }, 403);
+      const membership =
+        person &&
+        db
+          .select()
+          .from(personProjectMemberships)
+          .where(
+            and(
+              eq(personProjectMemberships.projectId, projectId),
+              eq(personProjectMemberships.personId, person.id),
+            ),
+          )
+          .get();
+      if (person && !membership) return c.json({ error: "请重选项目成员" }, 403);
+      reference =
+        person && membership
+          ? JSON.stringify({
+              name: person.name,
+              memberId: membership.id,
+              role: membership.roleType,
+              quotes: membership.evidenceJson.filter((e) => e.matched).map((e) => e.quote),
+            })
+          : JSON.stringify({ title: material?.title, content: material?.content });
+    }
+    if (pilot && /(?:^|\s)@[^\s]+/.test(message))
+      return c.json({ error: "请用范围菜单选择具体项目、人物或材料" }, 400);
     const shouldRouteToArchiveJob =
       mode === "ingest" ||
-      uploads.length > 0 ||
-      (mode === "auto" && looksLikeRawMaterialPaste(message));
+      (!pilot && (uploads.length > 0 || (mode === "auto" && looksLikeRawMaterialPaste(message))));
 
     if (shouldRouteToArchiveJob) {
       const submitted = submitArchiveJob({
+        conversationId: c.req.query("conversation"),
         projectId,
         message,
         supplementNote,
@@ -1749,6 +1867,9 @@ const apiRoutes = new Hono()
       try {
         await runVaultChatTurn({
           project,
+          readonlyOnly: pilot,
+          conversationId: c.req.query("conversation"),
+          reference,
           message,
           mode,
           uploads,

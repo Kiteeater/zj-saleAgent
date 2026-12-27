@@ -2134,6 +2134,7 @@ export function commitStagedRevision(revisionId: string): {
       db.insert(chatMessages)
         .values({
           id: assistantMessageId,
+          conversationId: jobRow?.conversationId,
           projectId: candidate.projectId,
           role: "assistant",
           mode: "ingest",
@@ -2318,6 +2319,7 @@ export function applyLinkOnlyDecision(params: {
       db.insert(chatMessages)
         .values({
           id: assistantMessageId,
+          conversationId: jobRow?.conversationId,
           projectId: params.projectId,
           role: "assistant",
           mode: "ingest",
@@ -2412,6 +2414,7 @@ export function applyNoOpDecision(params: {
       db.insert(chatMessages)
         .values({
           id: assistantMessageId,
+          conversationId: jobRow?.conversationId,
           projectId: params.projectId,
           role: "assistant",
           mode: "ingest",

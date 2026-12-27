@@ -23,6 +23,7 @@ import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { AttentionControls } from "./AttentionControls";
 import { DailyBriefing } from "./DailyBriefing";
+import { ImpactReceipt } from "./ImpactReceipt";
 import { AnimatedCollapse, EASE_OUT } from "./MotionPrimitives";
 import { WikilinkText } from "./WikilinkText";
 
@@ -110,6 +111,7 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 function AgentTurn({ message }: { message: ChatMessage }) {
   const { focusChatCitation, jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
   const isUser = message.role === "user";
+  const pilot = useWorkspaceStore((s) => s.vaultOverview?.attentionEnabled);
   const reduced = useReducedMotion();
 
   return (
@@ -140,7 +142,11 @@ function AgentTurn({ message }: { message: ChatMessage }) {
       )}
 
       <div className="agent-turn-body">
-        <WikilinkText text={message.content} multiline />
+        {pilot ? (
+          <span style={{ whiteSpace: "pre-wrap" }}>{message.content}</span>
+        ) : (
+          <WikilinkText text={message.content} multiline />
+        )}
       </div>
 
       {!isUser && message.citations && message.citations.length > 0 && (
@@ -221,7 +227,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
     retryArchiveJob,
     resumeArchiveJob,
     cancelArchiveJob,
-    decideBusiness,
+
     confirmArchiveJob,
   } = useWorkspaceStore();
   const meta = JOB_STATUS_META[job.status];
@@ -246,6 +252,8 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
     }
   };
 
+  if (job.answer) return <ImpactReceipt job={job} />;
+  if (job.attention?.level === "silent") return <p className="muted-copy">已记录，没有新增待办</p>;
   return (
     <motion.article
       className="archive-job-card"
@@ -325,64 +333,6 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
         </ul>
       )}
 
-      {job.businessEvents?.map((event) => (
-        <details key={event.id} className="archive-job-detail">
-          <summary>
-            {event.before && `${event.before.basis} ${event.before.value} → `}
-            {event.after.basis} {event.after.value}{" "}
-            {event.deltaCny !== undefined && `（数值差 ${event.deltaCny / 10000} 万，口径不同）`} ·{" "}
-            {
-              {
-                proposed: "待确认",
-                published: "已记录",
-                accepted: "已采用",
-                rejected: "已拒绝",
-                undone: "已撤销 · 待确认",
-              }[event.state]
-            }{" "}
-            · 查看原话
-          </summary>
-          {[...(event.before?.evidence ?? []), ...event.after.evidence].map((e, i) => (
-            <blockquote key={event.evidenceIds[i]}>
-              {e.materialTitle} · {e.speaker} {e.lineStart && `第${e.lineStart}行`}「{e.quote}」
-            </blockquote>
-          ))}
-          {event.kind === "budget_limit_proposed" &&
-            (["accept", "reject", "undo"] as const)
-              .filter(
-                (a) =>
-                  (a === "undo") === (event.state === "accepted" || event.state === "rejected"),
-              )
-              .map((action) => (
-                <button
-                  key={action}
-                  type="button"
-                  className="btn btn-sm"
-                  disabled={acting}
-                  onClick={() => {
-                    const reason =
-                      action === "reject"
-                        ? window.prompt("拒绝原因")
-                        : action === "undo"
-                          ? "撤销预算裁决"
-                          : "确认上限并重算方案";
-                    if (reason?.trim())
-                      void runAction(() =>
-                        decideBusiness(job.id, {
-                          action,
-                          eventId: event.id,
-                          base: event.base,
-                          key: crypto.randomUUID(),
-                          reason,
-                        }),
-                      );
-                  }}
-                >
-                  {{ accept: "采用上限", reject: "拒绝", undo: "撤销裁决" }[action]}
-                </button>
-              ))}
-        </details>
-      ))}
       {pending && job.status === "waiting" && (
         <section className="archive-confirm-box" aria-label="需要你确认">
           <div className="archive-confirm-head">
@@ -611,9 +561,39 @@ export function AgentChatView() {
     jumpToPerson,
     jumpToVaultNote,
     pendingAgentPrompt,
+    vaultOverview,
+    conversation,
+    switchConversation,
+    chatPerson,
+    pushToast,
     consumePendingAgentPrompt,
   } = useWorkspaceStore();
 
+  const pilot =
+    vaultOverview?.attentionEnabled ??
+    projectsList.find((p) => p.id === project?.id)?.attentionEnabled;
+  const [entity, setEntity] = useState(chatPerson);
+  const [archive, setArchive] = useState(false);
+  const [compare, setCompare] = useState("");
+  const [columns, setColumns] = useState<{ id: string; changes: string[] }[]>([]);
+  useEffect(() => {
+    setColumns([]);
+    if (!compare || !project) return;
+    const ctrl = new AbortController();
+    void fetch(
+      `/api/projects/${encodeURIComponent(project.id)}/chat/compare?compare=${encodeURIComponent(compare)}&conversation=${conversation}`,
+      { signal: ctrl.signal },
+    )
+      .then(async (r) => {
+        if (!r.ok) throw new Error();
+        const data = await r.json();
+        if (!ctrl.signal.aborted) setColumns(data.columns);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) pushToast("warn", "请重选可比较的项目");
+      });
+    return () => ctrl.abort();
+  }, [compare, project, conversation, pushToast]);
   const [inputText, setInputText] = useState("");
   const [supplementText, setSupplementText] = useState("");
 
@@ -686,6 +666,35 @@ export function AgentChatView() {
       return;
     }
 
+    if (pilot && compare) return;
+    if (
+      pilot &&
+      entity &&
+      !vaultOverview?.people.some((p) => `person-${p.id}` === entity) &&
+      !vaultOverview?.materials.some((m) => `material-${m.id}` === entity)
+    ) {
+      pushToast("warn", "限定对象不在当前项目，请重新选择");
+      return;
+    }
+    if (pilot && /(?:^|\s)@[^\s]+/.test(inputText)) {
+      pushToast("warn", "请用上方范围菜单选择具体项目、人物或材料，并移除文字中的 @");
+      return;
+    }
+    if (
+      pilot &&
+      archive &&
+      !window.confirm(
+        `${
+          /更正|纠错|修订/.test(inputText)
+            ? `请先核对原记录：\n${archiveJobs
+                .flatMap((j) => (j.answer ? [j.answer.fallbackText] : []))
+                .slice(0, 3)
+                .join("\n")}\n`
+            : ""
+        }整理到${project.name}（${project.code}）？请先拆开涉及其他项目的材料。\n${inputText}\n${stagedFiles.map((f) => f.name).join("、")}`,
+      )
+    )
+      return;
     if (!draftIdempotencyKeyRef.current) {
       draftIdempotencyKeyRef.current = `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     }
@@ -697,7 +706,15 @@ export function AgentChatView() {
     setSupplementText("");
     setStagedFiles([]);
     draftIdempotencyKeyRef.current = null;
-    await sendChatTurn({ message: msg, supplementNote, files, mode: "auto", idempotencyKey });
+    setArchive(false);
+    await sendChatTurn({
+      message: msg,
+      supplementNote,
+      files,
+      entity: pilot ? entity : undefined,
+      mode: pilot ? (archive ? "ingest" : "chat") : "auto",
+      idempotencyKey,
+    });
   };
 
   const handleConfirmProjectCreation = async () => {
@@ -775,205 +792,318 @@ export function AgentChatView() {
         </div>
       </header>
 
+      {pilot && project && (
+        <div
+          className="agent-header-inner"
+          style={{ display: "flex", flexWrap: "wrap", gap: 6, height: "auto", padding: "6px 12px" }}
+        >
+          <select
+            className="agent-project-select"
+            aria-label="会话"
+            value={conversation}
+            onChange={(e) => void switchConversation(e.target.value)}
+          >
+            <option value="default">会话一</option>
+            <option value="second">会话二</option>
+          </select>
+          <select
+            style={{ maxWidth: "100%" }}
+            className="agent-project-select"
+            aria-label="本轮范围"
+            value={compare ? `compare-${compare}` : entity}
+            onChange={(e) => {
+              const v = e.target.value;
+              setArchive(false);
+              setCompare(v.startsWith("compare-") ? v.slice(8) : "");
+              setEntity(v.startsWith("compare-") ? "" : v);
+            }}
+          >
+            {entity &&
+              !vaultOverview?.people.some((p) => `person-${p.id}` === entity) &&
+              !vaultOverview?.materials.some((m) => `material-${m.id}` === entity) && (
+                <option value={entity}>请重新选择范围</option>
+              )}
+            <option value="">@ 当前项目 · {project.name}</option>
+            {vaultOverview?.people.map((p) => (
+              <option key={p.id} value={`person-${p.id}`}>
+                @{p.name} · {project.code} · {p.roleType} · {p.id}
+              </option>
+            ))}
+            {vaultOverview?.materials.map((m) => (
+              <option key={m.id} value={`material-${m.id}`}>
+                @{m.title} · {project.code} · {m.id}
+              </option>
+            ))}
+            {projectsList
+              .filter((p) => p.id !== project.id && p.attentionEnabled)
+              .map((p) => (
+                <option key={p.id} value={`compare-${p.id}`}>
+                  只读比较 · {p.code} · {p.name}
+                </option>
+              ))}
+          </select>
+          {entity || compare ? (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => {
+                setEntity("");
+                setCompare("");
+              }}
+            >
+              清除限定 ×
+            </button>
+          ) : (
+            <select
+              className="agent-project-select"
+              style={{ maxWidth: "100%" }}
+              aria-label="本轮操作"
+              value={archive ? "ingest" : "chat"}
+              onChange={(e) => setArchive(e.target.value === "ingest")}
+            >
+              <option value="chat">仅分析</option>
+              <option value="ingest">整理到{project.name}</option>
+            </select>
+          )}
+        </div>
+      )}
       <div className="agent-stream">
         <div className="agent-stream-inner">
-          <DailyBriefing />
-
-          {isInitialWelcomeOnly && project ? (
-            <section className="agent-welcome-card" aria-label="当前项目速览">
-              <div className="agent-welcome-top">
-                <span className="project-switcher-code num-tabular">{project.code}</span>
-                {activeProjectMeta?.stats?.stageLabel && (
-                  <span className="badge badge-owner">
-                    {activeProjectMeta.stats.stageLabel} · {activeProjectMeta.stats.stageIndex ?? 2}
-                    /5
-                  </span>
-                )}
-              </div>
-              <h2 className="agent-welcome-title">{project.name}</h2>
-
-              {activeProjectMeta?.stats && (
-                <div className="agent-welcome-kpis num-tabular">
-                  <span>
-                    <strong>{activeProjectMeta.stats.pendingActionCount ?? 0}</strong> 待办
-                  </span>
-                  <span className={activeProjectMeta.stats.highConflictCount ? "is-danger" : ""}>
-                    <strong>{activeProjectMeta.stats.highConflictCount ?? 0}</strong> 冲突
-                  </span>
-                  <span>
-                    <strong>{activeProjectMeta.stats.materialCount ?? 0}</strong> 材料
-                  </span>
-                </div>
-              )}
-
-              {unreadPeople.length > 0 && (
-                <div className="agent-welcome-unread">
-                  <span className="muted-copy">待阅</span>
-                  {unreadPeople.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className="receipt-chip is-person"
-                      onClick={() => void jumpToPerson(p.id)}
-                    >
-                      <span className="dot-indicator dot-blue" aria-hidden="true" />
-                      <span>{p.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
+          {compare ? (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit,minmax(min(100%,240px),1fr))",
+                gap: 12,
+              }}
+            >
+              {columns.map((c) => (
+                <section className="archive-job-card" key={c.id}>
+                  <strong>{projectsList.find((p) => p.id === c.id)?.name} · 近期变化</strong>
+                  {c.changes.length
+                    ? c.changes.map((t) => (
+                        <p key={t} style={{ whiteSpace: "pre-wrap" }}>
+                          {t}
+                        </p>
+                      ))
+                    : "暂无变化"}
+                </section>
+              ))}
+            </div>
           ) : (
             <>
-              {unreadPeople.length > 0 && (
-                <div className="agent-unread-strip">
-                  <span className="agent-unread-label">待阅</span>
-                  <div className="chip-wrap">
-                    {unreadPeople.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className="receipt-chip is-person"
-                        onClick={() => void jumpToPerson(p.id)}
-                      >
-                        <span className="dot-indicator dot-blue" aria-hidden="true" />
-                        <span>{p.name}</span>
-                      </button>
-                    ))}
+              <DailyBriefing />
+
+              {isInitialWelcomeOnly && project ? (
+                <section className="agent-welcome-card" aria-label="当前项目速览">
+                  <div className="agent-welcome-top">
+                    <span className="project-switcher-code num-tabular">{project.code}</span>
+                    {activeProjectMeta?.stats?.stageLabel && (
+                      <span className="badge badge-owner">
+                        {activeProjectMeta.stats.stageLabel} ·{" "}
+                        {activeProjectMeta.stats.stageIndex ?? 2}
+                        /5
+                      </span>
+                    )}
                   </div>
-                </div>
+                  <h2 className="agent-welcome-title">{project.name}</h2>
+
+                  {activeProjectMeta?.stats && (
+                    <div className="agent-welcome-kpis num-tabular">
+                      <span>
+                        <strong>{activeProjectMeta.stats.pendingActionCount ?? 0}</strong> 待办
+                      </span>
+                      <span
+                        className={activeProjectMeta.stats.highConflictCount ? "is-danger" : ""}
+                      >
+                        <strong>{activeProjectMeta.stats.highConflictCount ?? 0}</strong> 冲突
+                      </span>
+                      <span>
+                        <strong>{activeProjectMeta.stats.materialCount ?? 0}</strong> 材料
+                      </span>
+                    </div>
+                  )}
+
+                  {unreadPeople.length > 0 && (
+                    <div className="agent-welcome-unread">
+                      <span className="muted-copy">待阅</span>
+                      {unreadPeople.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className="receipt-chip is-person"
+                          onClick={() => void jumpToPerson(p.id)}
+                        >
+                          <span className="dot-indicator dot-blue" aria-hidden="true" />
+                          <span>{p.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              ) : (
+                <>
+                  {unreadPeople.length > 0 && (
+                    <div className="agent-unread-strip">
+                      <span className="agent-unread-label">待阅</span>
+                      <div className="chip-wrap">
+                        {unreadPeople.map((p) => (
+                          <button
+                            key={p.id}
+                            type="button"
+                            className="receipt-chip is-person"
+                            onClick={() => void jumpToPerson(p.id)}
+                          >
+                            <span className="dot-indicator dot-blue" aria-hidden="true" />
+                            <span>{p.name}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {chatMessages.map((msg) => {
+                    const job = archiveJobs.find(
+                      (j) => j.assistantMessageId === msg.id && j.attention,
+                    );
+                    return job ? (
+                      <ArchiveJobCard key={job.id} job={job} />
+                    ) : (
+                      <AgentTurn key={msg.id} message={msg} />
+                    );
+                  })}
+                </>
               )}
 
-              {chatMessages.map((msg) => (
-                <AgentTurn key={msg.id} message={msg} />
-              ))}
+              {!project && !pendingProjectCreation && (
+                <p className="muted-copy">粘贴记录或拖入文件，即可新建项目并归档。</p>
+              )}
+              {archiveJobs
+                .filter(
+                  (j) => !j.attention || !chatMessages.some((m) => m.id === j.assistantMessageId),
+                )
+                .map((job) => (
+                  <ArchiveJobCard key={job.id} job={job} />
+                ))}
+              {pendingProjectCreation && (
+                <section className="inline-confirm-card" aria-label="确认新建项目并开始归档">
+                  <div className="inline-confirm-head">
+                    <strong>当前尚无归属项目，确认新建并归档这段原话？</strong>
+                    <span className="badge badge--constant">待确认</span>
+                  </div>
+                  <blockquote className="rich-text-quote">
+                    {pendingProjectCreation.originalMessage}
+                  </blockquote>
+                  <div className="inline-confirm-grid">
+                    <label className="field">
+                      <span className="field-label">项目名称 *</span>
+                      <input
+                        className="input"
+                        aria-label="待新建项目名称"
+                        value={confirmName}
+                        onChange={(e) => setConfirmName(e.target.value)}
+                        placeholder="例如：青岚泵站"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field-label">项目代号</span>
+                      <input
+                        className="input"
+                        aria-label="待新建项目代号"
+                        value={confirmCode}
+                        onChange={(e) => setConfirmCode(e.target.value)}
+                        placeholder="例如：QL-01"
+                      />
+                    </label>
+                  </div>
+                  <div className="inline-confirm-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={confirmingCreate}
+                      onClick={cancelPendingProjectCreation}
+                    >
+                      取消（保留输入）
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={confirmingCreate || !confirmName.trim()}
+                      onClick={() => void handleConfirmProjectCreation()}
+                    >
+                      <FolderPlus size={14} aria-hidden="true" />
+                      {confirmingCreate ? "创建并提交中…" : "确认新建并归档"}
+                    </button>
+                  </div>
+                </section>
+              )}
+              {isStreamingChat && (
+                <article className="agent-turn is-assistant is-streaming">
+                  <div className="agent-turn-meta">
+                    <span className="agent-turn-author">
+                      <Loader2 size={13} className="spin" aria-hidden="true" />
+                      Agent 正在处理…
+                    </span>
+                  </div>
+                  {streamingTrace.length > 0 && <TraceAccordion events={streamingTrace} />}
+                  {streamingText && (
+                    <div className="agent-turn-body">
+                      {pilot ? streamingText : <WikilinkText text={streamingText} multiline />}
+                    </div>
+                  )}
+                  {(streamingNotes.length > 0 || streamingPeople.length > 0) && (
+                    <div className="agent-receipts">
+                      {streamingNotes.map((n) => (
+                        <button
+                          key={n.notePath}
+                          type="button"
+                          className="receipt-chip"
+                          onClick={() => void jumpToVaultNote(n.notePath)}
+                        >
+                          <FilePlus2 size={12} aria-hidden="true" />
+                          <span>{n.notePath.split("/").pop()?.replace(/\.md$/, "")}</span>
+                        </button>
+                      ))}
+                      {streamingPeople.map((p) => (
+                        <button
+                          key={p.personId}
+                          type="button"
+                          className="receipt-chip is-person"
+                          onClick={() => void jumpToPerson(p.personId)}
+                        >
+                          <span className="dot-indicator dot-blue" aria-hidden="true" />
+                          <span>{p.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              )}
+
+              {chatError && (
+                <div className="agent-error-banner" role="alert">
+                  <div className="agent-error-text">
+                    <AlertCircle size={15} aria-hidden="true" />
+                    <span>{chatError}</span>
+                  </div>
+                  {chatError.includes("API Key") && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setShowSettingsModal(true)}
+                    >
+                      配置模型
+                    </button>
+                  )}
+                </div>
+              )}
             </>
           )}
-
-          {!project && !pendingProjectCreation && (
-            <p className="muted-copy">粘贴记录或拖入文件，即可新建项目并归档。</p>
-          )}
-          {archiveJobs.map((job) => (
-            <ArchiveJobCard key={job.id} job={job} />
-          ))}
-          {pendingProjectCreation && (
-            <section className="inline-confirm-card" aria-label="确认新建项目并开始归档">
-              <div className="inline-confirm-head">
-                <strong>当前尚无归属项目，确认新建并归档这段原话？</strong>
-                <span className="badge badge--constant">待确认</span>
-              </div>
-              <blockquote className="rich-text-quote">
-                {pendingProjectCreation.originalMessage}
-              </blockquote>
-              <div className="inline-confirm-grid">
-                <label className="field">
-                  <span className="field-label">项目名称 *</span>
-                  <input
-                    className="input"
-                    aria-label="待新建项目名称"
-                    value={confirmName}
-                    onChange={(e) => setConfirmName(e.target.value)}
-                    placeholder="例如：青岚泵站"
-                  />
-                </label>
-                <label className="field">
-                  <span className="field-label">项目代号</span>
-                  <input
-                    className="input"
-                    aria-label="待新建项目代号"
-                    value={confirmCode}
-                    onChange={(e) => setConfirmCode(e.target.value)}
-                    placeholder="例如：QL-01"
-                  />
-                </label>
-              </div>
-              <div className="inline-confirm-actions">
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={confirmingCreate}
-                  onClick={cancelPendingProjectCreation}
-                >
-                  取消（保留输入）
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={confirmingCreate || !confirmName.trim()}
-                  onClick={() => void handleConfirmProjectCreation()}
-                >
-                  <FolderPlus size={14} aria-hidden="true" />
-                  {confirmingCreate ? "创建并提交中…" : "确认新建并归档"}
-                </button>
-              </div>
-            </section>
-          )}
-          {isStreamingChat && (
-            <article className="agent-turn is-assistant is-streaming">
-              <div className="agent-turn-meta">
-                <span className="agent-turn-author">
-                  <Loader2 size={13} className="spin" aria-hidden="true" />
-                  Agent 正在处理…
-                </span>
-              </div>
-              {streamingTrace.length > 0 && <TraceAccordion events={streamingTrace} />}
-              {streamingText && (
-                <div className="agent-turn-body">
-                  <WikilinkText text={streamingText} multiline />
-                </div>
-              )}
-              {(streamingNotes.length > 0 || streamingPeople.length > 0) && (
-                <div className="agent-receipts">
-                  {streamingNotes.map((n) => (
-                    <button
-                      key={n.notePath}
-                      type="button"
-                      className="receipt-chip"
-                      onClick={() => void jumpToVaultNote(n.notePath)}
-                    >
-                      <FilePlus2 size={12} aria-hidden="true" />
-                      <span>{n.notePath.split("/").pop()?.replace(/\.md$/, "")}</span>
-                    </button>
-                  ))}
-                  {streamingPeople.map((p) => (
-                    <button
-                      key={p.personId}
-                      type="button"
-                      className="receipt-chip is-person"
-                      onClick={() => void jumpToPerson(p.personId)}
-                    >
-                      <span className="dot-indicator dot-blue" aria-hidden="true" />
-                      <span>{p.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </article>
-          )}
-
-          {chatError && (
-            <div className="agent-error-banner" role="alert">
-              <div className="agent-error-text">
-                <AlertCircle size={15} aria-hidden="true" />
-                <span>{chatError}</span>
-              </div>
-              {chatError.includes("API Key") && (
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => setShowSettingsModal(true)}
-                >
-                  配置模型
-                </button>
-              )}
-            </div>
-          )}
-
           <div ref={bottomRef} />
         </div>
       </div>
 
-      <div className="agent-composer-wrap">
+      <div className="agent-composer-wrap" style={compare ? { display: "none" } : undefined}>
         <div className="agent-composer-inner">
           {!isStreamingChat && isInitialWelcomeOnly && (
             <div className="agent-prompt-chips" aria-label="快捷指令">
@@ -1087,7 +1217,13 @@ export function AgentChatView() {
               className="agent-textarea"
               rows={2}
               aria-label="向 Agent 输入指令或粘贴材料"
-              placeholder="问进度、改草稿，或拖入文件…"
+              placeholder={
+                pilot
+                  ? archive
+                    ? "粘贴原话或拖入同一项目的文件…"
+                    : "问进度或拖入参考文件，仅分析不归档…"
+                  : "问进度、改草稿，或拖入文件…"
+              }
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {

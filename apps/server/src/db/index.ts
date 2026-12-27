@@ -484,6 +484,18 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
   addColumnIfMissing(targetSqlite, "vault_revisions", "revision_id", "TEXT");
   addColumnIfMissing(targetSqlite, "vault_revisions", "content_hash", "TEXT");
   addColumnIfMissing(targetSqlite, "vault_revisions", "excerpt_only", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(
+    targetSqlite,
+    "chat_messages",
+    "conversation_id",
+    "TEXT NOT NULL DEFAULT 'default'",
+  );
+  addColumnIfMissing(
+    targetSqlite,
+    "archive_jobs",
+    "conversation_id",
+    "TEXT NOT NULL DEFAULT 'default'",
+  );
   addColumnIfMissing(targetSqlite, "chat_messages", "citations_json", "TEXT NOT NULL DEFAULT '[]'");
   addColumnIfMissing(
     targetSqlite,

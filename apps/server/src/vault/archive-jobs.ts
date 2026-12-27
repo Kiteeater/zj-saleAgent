@@ -19,7 +19,7 @@ import {
   runArchiveExtractionAgent,
 } from "../agent/archive-extractor.js";
 import type { RuntimeLlmSettings } from "../agent/harness-runner.js";
-import { routeAttention } from "../attention.js";
+import { explainImpact, routeAttention } from "../attention.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   type ArchiveJobAttachmentRow,
@@ -171,7 +171,9 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     updatedAt: row.updatedAt,
     completedAt: row.completedAt,
   };
+  job.conversationId = row.conversationId;
   job.attention = routeAttention(job);
+  job.answer = explainImpact(job);
   return job;
 }
 
@@ -393,6 +395,7 @@ export function submitArchiveJob(params: {
   projectId: string;
   message?: string;
   supplementNote?: string;
+  conversationId?: string;
   uploads?: UploadAttachmentInput[];
   idempotencyKey?: string;
   fileName?: string;
@@ -413,6 +416,7 @@ export function submitArchiveJob(params: {
     throw new Error("提交的原话内容或附件不能为空");
   }
 
+  const conversationId = params.conversationId ?? "default";
   const idempotencyKey = params.idempotencyKey?.trim() || null;
   const textHash = normalizedInput ? sha256Hex(normalizedInput) : null;
   const uploadHashes = uploads.map((u) => ({
@@ -427,6 +431,8 @@ export function submitArchiveJob(params: {
 
   const preExisting = findExistingJobForSubmission(project.id, idempotencyKey, contentHash);
   if (preExisting) {
+    if (preExisting.conversationId !== conversationId)
+      throw new Error("材料已在另一会话提交，请回原会话查看");
     const existingMsg =
       db.select().from(chatMessages).where(eq(chatMessages.id, preExisting.userMessageId)).get() ??
       null;
@@ -507,6 +513,8 @@ export function submitArchiveJob(params: {
     createdOrExisting = sqlite.transaction(() => {
       const raceExisting = findExistingJobForSubmission(project.id, idempotencyKey, contentHash);
       if (raceExisting) {
+        if (raceExisting.conversationId !== conversationId)
+          throw new Error("材料已在另一会话提交，请回原会话查看");
         const msg =
           db
             .select()
@@ -632,6 +640,7 @@ export function submitArchiveJob(params: {
       };
       db.insert(chatMessages)
         .values({
+          conversationId,
           id: userMsg.id,
           projectId: userMsg.projectId,
           role: userMsg.role,
@@ -650,6 +659,7 @@ export function submitArchiveJob(params: {
       const baseRevisionId = getProjectCurrentRevisionId(project.id);
       const jobMaterialId = materialIds[0] ?? initialMaterialId;
       const jobRow: ArchiveJobRow = {
+        conversationId,
         id: taskId,
         projectId: project.id,
         idempotencyKey,

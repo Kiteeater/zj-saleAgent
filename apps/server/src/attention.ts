@@ -132,3 +132,55 @@ export function handleAttention(
     })
     .immediate();
 }
+
+export function explainImpact(job: ArchiveJobItem): ArchiveJobItem["answer"] {
+  const events = job.businessEvents;
+  if (
+    !job.attention ||
+    !events?.length ||
+    job.status !== "succeeded" ||
+    job.attention.level === "silent"
+  )
+    return;
+  const parts: NonNullable<ArchiveJobItem["answer"]>["parts"] = [];
+  for (const event of events) {
+    const { before, after, state } = event;
+    const claimIds = [...(before ? [before.factId] : []), after.factId];
+    const result = {
+      proposed: "待确认",
+      published: "已记录",
+      accepted: "已采用",
+      rejected: "已保留原值",
+      undone: "已撤销，待确认",
+    }[state];
+    const text = `${(before ? `${before.basis} ${before.value} → ` : "") + after.basis.replace("（待裁决）", "")} ${after.value}${event.deltaCny !== undefined ? `（相差 ${Math.abs(event.deltaCny) / 10000} 万，口径不同）` : ""} · ${result}`;
+    parts.push({ type: "change", claimIds, text });
+    if (event.kind === "budget_limit_proposed") {
+      const decided = state === "accepted" || state === "rejected";
+      parts.push({
+        type: "risk",
+        claimIds,
+        text: decided ? "建议核对报价稿再发送" : "上限会影响报价，建议确认后再发旧稿",
+      });
+      parts.push({
+        type: "confirmation",
+        itemId: event.id,
+        baseRevision: event.base,
+        actions: decided ? ["undo"] : ["accept", "reject"],
+      });
+    } else if (event.kind.includes("客户请求"))
+      parts.push({ type: "risk", claimIds, text: "客户提出了请求，建议核对负责人和日期后再承诺" });
+    else if (after.value.includes("暂缓"))
+      parts.push({ type: "risk", claimIds, text: "建议核对原回复是否要改期" });
+    else if (after.value.includes("缠绕"))
+      parts.push({ type: "risk", claimIds, text: "建议请研发评估缠绕风险" });
+    parts.push({ type: "evidence", claimIds, evidenceIds: event.evidenceIds });
+  }
+  return {
+    schemaVersion: 1,
+    conversationId: job.conversationId ?? "default",
+    turnId: job.id,
+    parts,
+    fallbackText: parts.flatMap((p) => ("text" in p ? [p.text] : [])).join("\n"),
+  };
+}

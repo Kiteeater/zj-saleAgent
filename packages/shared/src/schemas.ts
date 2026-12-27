@@ -851,7 +851,32 @@ export const ArchiveJobResultSummarySchema = z.object({
 });
 export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
 
+export const ImpactAnswerSchema = z.object({
+  schemaVersion: z.literal(1),
+  conversationId: z.string(),
+  turnId: z.string(),
+  fallbackText: z.string(),
+  parts: z.array(
+    z.discriminatedUnion("type", [
+      z.object({ type: z.literal("change"), claimIds: z.array(z.string()), text: z.string() }),
+      z.object({ type: z.literal("risk"), claimIds: z.array(z.string()), text: z.string() }),
+      z.object({
+        type: z.literal("confirmation"),
+        itemId: z.string(),
+        baseRevision: z.string(),
+        actions: z.array(z.enum(["accept", "reject", "undo"])),
+      }),
+      z.object({
+        type: z.literal("evidence"),
+        claimIds: z.array(z.string()),
+        evidenceIds: z.array(z.string()),
+      }),
+    ]),
+  ),
+});
 export const ArchiveJobItemSchema = z.object({
+  conversationId: z.string().optional(),
+  answer: ImpactAnswerSchema.optional(),
   attention: AttentionSchema.optional(),
   businessEvents: z.array(BusinessEventSchema).optional(),
   id: z.string(),
