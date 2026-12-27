@@ -47,6 +47,7 @@ import {
   submitArchiveJob,
   subscribeArchiveJobEvents,
 } from "./vault/archive-jobs.js";
+import { prepareContact } from "./vault/contact-prep.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import {
@@ -717,6 +718,13 @@ const apiRoutes = new Hono()
     }
     const result = markAllPeopleRead(projectId);
     return c.json({ ok: true, ...result });
+  })
+  .get("/people/:personId/contact-prep", (c) => {
+    const projectId = c.req.query("projectId");
+    if (!projectId) return c.json({ error: "请选择项目" }, 400);
+    const prep = prepareContact(c.req.param("personId"), projectId);
+    c.header("Cache-Control", "no-store");
+    return prep ? c.json(prep) : c.json({ error: "未找到该项目的人物成员记录" }, 404);
   })
   .get("/people/:personId", (c) => {
     const personId = c.req.param("personId");
