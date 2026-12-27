@@ -12,6 +12,8 @@ import { delivery } from "./delivery.js";
 import { resolveStrictEvidenceQuote } from "./impact-planner.js";
 import { listStructuredFactsForProject } from "./publish/queries.js";
 
+import { readRoadmap } from "./sales-actions.js";
+
 const historicalPerson = z.object({
   id: z.string(),
   anchors: z.array(AnchoredEvidenceLocationSchema),
@@ -187,11 +189,14 @@ export function prepareContact(personId: string, projectId: string) {
         : a.anchor.materialId.localeCompare(b.anchor.materialId)),
   );
   const prep = delivery(projectId, person, names, verify);
+  const tracked = new Set(readRoadmap(projectId).actions.map((a) => a.id));
   return {
     personId,
     projectId,
     history,
-    issues: issues.filter((i) => !i.action || prep.actions.some((a) => a.id === i.id)),
+    issues: issues.filter(
+      (i) => !i.action || !tracked.has(i.id) || prep.actions.some((a) => a.id === i.id),
+    ),
     alert: person.alert,
     ...prep,
   };

@@ -321,6 +321,22 @@ try {
   const promise = actions.find((a: { title: string }) => a.title.includes("查坝"));
   assert.deepEqual([promise.owner, promise.side, promise.targetParty], ["林海", "我方", "陈岚"]);
   assert(!actions.some((a: { title: string }) => a.title.includes("周三")));
+  const chen = sqlite
+    .prepare(
+      "select m.person_id id,m.role_type role, relation_label label from person_project_memberships m join people_profiles p on m.person_id=p.id where m.project_id=? and p.name=?",
+    )
+    .get(project.id, "陈岚") as { id: string; role: string; label: string };
+  assert.equal(chen.role, "owner_ops");
+  assert.equal(chen.label, "业主项目经理");
+  const prep = await (
+    await app.request(`/api/people/${chen.id}/contact-prep?projectId=${project.id}`)
+  ).json();
+  assert.equal(prep.draft.title, "点位核对单");
+  const roles = (await request(`${base}/decision-chain`)).items.filter(
+    (i: { kind: string; value: string }) => i.kind === "决策" && i.value === "成立",
+  );
+  assert.equal(roles.length, 1);
+  assert.notEqual(roles[0].person, chen.id);
   console.log("青溪泵站增量归档回放通过");
 } finally {
   sqlite.close();

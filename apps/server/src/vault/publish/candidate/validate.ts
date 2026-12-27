@@ -6,10 +6,15 @@ import type {
 } from "@cangting/shared";
 import { eq } from "drizzle-orm";
 import { db } from "../../../db/index.js";
-import { type MaterialRow, peopleProfiles, structuredFacts } from "../../../db/schema.js";
+import {
+  type MaterialRow,
+  peopleProfiles,
+  personProjectMemberships,
+  structuredFacts,
+} from "../../../db/schema.js";
 import { verifyDraftsAgainstPolicy } from "../../cangting-policy.js";
 import { type GroupedArchivePlanResult, resolveStrictEvidenceQuote } from "../../impact-planner.js";
-import { directPromise } from "../../message-source.js";
+import { directPromise, sourceLine } from "../../message-source.js";
 import { actionEvidence, actionFromFact } from "../../sales-actions.js";
 import { sha256Hex } from "../../storage/files.js";
 import type { CandidateInput, ValidatedFactChange, ValidatedPersonChange } from "./types.js";
@@ -102,6 +107,11 @@ export function validateChanges(
   };
 
   const existingPeopleAll = db.select().from(peopleProfiles).all();
+  const memberships = db
+    .select()
+    .from(personProjectMemberships)
+    .where(eq(personProjectMemberships.projectId, project.id))
+    .all();
   const members = existingPeopleAll.filter((p) =>
     p.linkedProjects.some((lp) => lp.projectId === project.id),
   );
@@ -187,14 +197,52 @@ export function validateChanges(
       ? `${firstQuote.timestamp ? `${firstQuote.timestamp} ` : ""}「${firstQuote.quote.slice(0, 60)}」`
       : `项目「${project.name}」有新动态`;
 
+    const previous = memberships.find((m) => m.personId === personId);
+    const proof = evCheck.anchors.flatMap((a) => {
+      const line = sourceLine(materialMap.get(a.materialId)?.content ?? "", a);
+      const label = line?.name === rawPerson.name ? line.label : undefined;
+      return [
+        label ?? "",
+        ...a.quote
+          .split(/[。；，,\n]/)
+          .filter((s) => s.includes(rawPerson.name))
+          .map((s) => s.split(rawPerson.name)[1]?.trim() ?? ""),
+      ];
+    });
+    const decisive = proof.some(
+      (s) =>
+        /^(?:[（(]?(?:业主方?|客户方?)?)?(?:为|是|担任|负责|拥有|有权|负责预算)?(?:最终)?(?:审批|拍板|决策|决定权|签批)/.test(
+          s,
+        ) && !/[?？]|待确认|可能/.test(s),
+    );
+    const labelled =
+      rawPerson.relationLabel &&
+      proof.some(
+        (s) => s === rawPerson.relationLabel || s.startsWith(`是${rawPerson.relationLabel}`),
+      );
+    const unprovenDecision = rawPerson.roleType === "owner_decision" && !decisive;
+    const preserve =
+      previous &&
+      (unprovenDecision || (!labelled && !(rawPerson.roleType === "owner_decision" && decisive)));
+    const roleType = preserve
+      ? previous.roleType
+      : unprovenDecision
+        ? "owner_ops"
+        : rawPerson.roleType;
+    const relationLabel = preserve
+      ? previous.relationLabel
+      : unprovenDecision && !labelled
+        ? "业主联系人（职责待确认）"
+        : rawPerson.relationLabel || "职责待确认";
+
     validatedPeople.push({
       id: personId,
       slug: baseSlug,
       name: rawPerson.name,
       aliases: [...new Set([rawPerson.name, ...rawPerson.aliases])],
       org: rawPerson.org || project.ownerOrg || project.name,
-      roleType: rawPerson.roleType,
-      relationLabel: rawPerson.relationLabel || "现场负责人",
+      roleType,
+      relationLabel,
       stance: rawPerson.stance || "提供现场实测信息",
       coreConcerns: rawPerson.coreConcerns,
       redlines: rawPerson.redlines,
