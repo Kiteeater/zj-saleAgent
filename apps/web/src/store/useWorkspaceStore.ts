@@ -2,6 +2,8 @@ import type {
   ActionRoadmapPayload,
   AgentTraceEvent,
   AnchoredEvidenceLocation,
+  ArchiveJobEventItem,
+  ArchiveJobItem,
   CardDiffItem,
   ChatMessage,
   ChatNoteChange,
@@ -12,6 +14,7 @@ import type {
   KnowledgeCardType,
   PersonProfile,
   PersonRoleType,
+  ProjectCreateInput,
   SourceMaterialType,
   StakeholderProtocolPayload,
   TechBoundaryPayload,
@@ -25,31 +28,27 @@ import {
   type LlmOverrideConfig,
   type PeopleGraphResponse,
   type PersonDetailResponse,
+  type ProjectSummaryResponse,
   apiClient,
+  createProjectApi,
+  fetchArchiveJobDetail,
+  fetchArchiveJobs,
   fetchChatMessages,
   fetchPeopleGraph,
   fetchPersonDetail,
+  fetchProjectDetail,
   fetchProjectVaultOverview,
+  fetchProjects,
   fetchVaultNote,
   postMarkAllPeopleRead,
   postMarkPersonRead,
   searchVaultApi,
+  streamArchiveJobEvents,
   streamVaultChat,
+  submitArchiveJobApi,
 } from "../lib/api";
 
-export interface ProjectDTO {
-  id: string;
-  code: string;
-  name: string;
-  sceneTag: string;
-  ownerOrg: string;
-  channelOrg: string | null;
-  salesRep: string;
-  companyBackground: string;
-  currentStage: string;
-  estimatedAmount: string;
-  updatedAt: number;
-}
+export type ProjectDTO = ProjectSummaryResponse;
 
 export interface MaterialDTO {
   id: string;
@@ -89,6 +88,7 @@ export interface RunHistoryItemDTO {
 
 export interface VaultOverviewDTO {
   project: ProjectDTO;
+  currentRevisionId: string | null;
   notes: VaultNoteMeta[];
   people: PersonProfile[];
   snapshots: RunHistoryItemDTO[];
@@ -120,20 +120,96 @@ export interface ToastItem {
   text: string;
 }
 
+export type ProjectModuleKey = "background" | "progress" | "people" | "facts";
 export type ActiveNav = "people" | "chat" | "projects";
 
-export const DEFAULT_PROJECT_ID = "scene-c-yanhu";
-export const PROJECT_NOTE_PATHS = {
-  background: "projects/CT-26114-yanhu/01-项目背景与边界.md",
-  progress: "projects/CT-26114-yanhu/02-项目进展与快照.md",
-  people: "projects/CT-26114-yanhu/03-涉及人员.md",
-  facts: "projects/CT-26114-yanhu/04-对话历史与事实索引.md",
-} as const;
+export interface PendingProjectCreation {
+  suggestedName: string;
+  suggestedCode: string;
+  originalMessage: string;
+}
 
-const STRUCTURED_PATHS = new Set<string>(Object.values(PROJECT_NOTE_PATHS));
+const ACTIVE_PROJECT_STORAGE_KEY = "cangting_active_project_id";
+const RUNNING_JOB_STATUSES = new Set(["queued", "parsing", "planning", "validating", "publishing"]);
 
-function isStructuredProjectNote(notePath: string): boolean {
-  return STRUCTURED_PATHS.has(notePath);
+export function inferProjectSuggestionFromText(text: string): {
+  suggestedName: string;
+  suggestedCode: string;
+} {
+  const trimmed = text.trim();
+  const codeMatch = trimmed.match(/\b([A-Z]{2,6}-\d{2,6})\b/);
+  const suggestedCode = codeMatch?.[1] ?? "";
+  let suggestedName = "";
+  if (codeMatch?.index !== undefined && codeMatch.index > 0) {
+    const prefix = trimmed
+      .slice(0, codeMatch.index)
+      .replace(/[「」『』《》【】"'，,。：:\s]+$/g, "")
+      .replace(/^[「」『』《》【】"'\s]+/g, "")
+      .trim();
+    if (prefix.length >= 2 && prefix.length <= 30) {
+      suggestedName = prefix;
+    }
+  }
+  if (!suggestedName) {
+    const firstSegment = trimmed.split(/[，,。！？!?\n：:]/)[0]?.trim() ?? "";
+    const cleaned = firstSegment.replace(suggestedCode, "").trim();
+    suggestedName = cleaned.slice(0, 24) || "未命名项目";
+  }
+  return { suggestedName, suggestedCode };
+}
+
+export function resolveNoteModuleKey(
+  note: Pick<VaultNoteMeta, "path" | "category" | "moduleKey">,
+): ProjectModuleKey | null {
+  if (
+    note.moduleKey === "background" ||
+    note.moduleKey === "progress" ||
+    note.moduleKey === "people" ||
+    note.moduleKey === "facts"
+  ) {
+    return note.moduleKey;
+  }
+  if (note.category !== "projects") return null;
+  const base = note.path.split("/").pop() ?? "";
+  if (base.startsWith("01-")) return "background";
+  if (base.startsWith("02-")) return "progress";
+  if (base.startsWith("03-")) return "people";
+  if (base.startsWith("04-")) return "facts";
+  return null;
+}
+
+export function findProjectModuleNote(
+  notes: VaultNoteMeta[] | undefined,
+  projectId: string | null,
+  moduleKey: ProjectModuleKey,
+): VaultNoteMeta | null {
+  if (!notes || !projectId) return null;
+  return (
+    notes.find(
+      (n) =>
+        n.category === "projects" &&
+        n.projectId === projectId &&
+        resolveNoteModuleKey(n) === moduleKey,
+    ) ?? null
+  );
+}
+
+function readSavedProjectId(): string | null {
+  try {
+    return localStorage.getItem(ACTIVE_PROJECT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveActiveProjectId(projectId: string | null): void {
+  try {
+    if (projectId) {
+      localStorage.setItem(ACTIVE_PROJECT_STORAGE_KEY, projectId);
+    } else {
+      localStorage.removeItem(ACTIVE_PROJECT_STORAGE_KEY);
+    }
+  } catch {}
 }
 
 function loadSavedLlmOverride(): LlmOverrideConfig {
@@ -145,31 +221,52 @@ function loadSavedLlmOverride(): LlmOverrideConfig {
   }
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
 interface WorkspaceState {
   loading: boolean;
   error: string | null;
-  health: { llmConfigured: boolean; model: string; baseURL: string; harness: string } | null;
+  health: {
+    llmConfigured: boolean;
+    model: string;
+    baseURL: string;
+    demoSeedEnabled?: boolean;
+    harness: string;
+  } | null;
 
-  // Core navigation
   activeNav: ActiveNav;
   showSettingsModal: boolean;
+  showCreateProjectModal: boolean;
   llmOverride: LlmOverrideConfig;
 
-  // Project & legacy card payloads (used by structured views 01/02/03)
+  projects: ProjectDTO[];
+  activeProjectId: string | null;
+  projectSwitchSeq: number;
+  projectAbortController: AbortController | null;
+  peopleGraphAbortController: AbortController | null;
+  noteAbortController: AbortController | null;
+  personDetailAbortController: AbortController | null;
+  jobStreamAbortController: AbortController | null;
+
   project: ProjectDTO | null;
   materials: MaterialDTO[];
   cards: KnowledgeCardDTO[];
   runHistory: RunHistoryItemDTO[];
 
-  // View 1: People graph
   peopleGraph: PeopleGraphResponse | null;
   graphFilters: GraphFilters;
   selectedPersonId: string | null;
   selectedPersonDetail: PersonDetailResponse | null;
   loadingPersonDetail: boolean;
 
-  // View 2: Agent chat
   chatMessages: ChatMessage[];
+  archiveJobs: ArchiveJobItem[];
+  archiveJobEventsByTask: Record<string, ArchiveJobEventItem[]>;
+  activeArchiveJobId: string | null;
+  submittingArchiveJob: boolean;
+  pendingProjectCreation: PendingProjectCreation | null;
   isStreamingChat: boolean;
   streamingText: string;
   streamingTrace: AgentTraceEvent[];
@@ -178,57 +275,76 @@ interface WorkspaceState {
   chatError: string | null;
   chatAbortController: AbortController | null;
 
-  // View 3: Project Vault explorer
   vaultOverview: VaultOverviewDTO | null;
-  selectedNotePath: string;
+  selectedModuleKey: ProjectModuleKey;
+  selectedNotePath: string | null;
   selectedNoteDetail: VaultNoteDetail | null;
   loadingNoteDetail: boolean;
   projectViewMode: "structured" | "markdown";
-  selectedMaterialId: string;
+  selectedMaterialId: string | null;
   focusedAnchor: FocusedAnchorState | null;
 
-  // Global search & toasts
   globalSearchQuery: string;
   globalSearchHits: VaultSearchHit[];
   isSearchingVault: boolean;
   toasts: ToastItem[];
 
-  // Actions
   pushToast: (kind: ToastItem["kind"], text: string) => void;
   dismissToast: (id: string) => void;
   setActiveNav: (nav: ActiveNav) => void;
   setShowSettingsModal: (open: boolean) => void;
+  setShowCreateProjectModal: (open: boolean) => void;
   setLlmOverride: (cfg: LlmOverrideConfig) => void;
   setProjectViewMode: (mode: "structured" | "markdown") => void;
-  setSelectedMaterialId: (materialId: string) => void;
+  setSelectedMaterialId: (materialId: string | null) => void;
   clearFocusedAnchor: () => void;
 
+  bootstrapWorkspace: () => Promise<void>;
   loadHealth: () => Promise<void>;
-  loadProject: (projectId?: string) => Promise<void>;
-  loadPeopleGraph: () => Promise<void>;
-  loadVaultOverview: (projectId?: string) => Promise<void>;
-  loadChatMessages: (projectId?: string) => Promise<void>;
-  loadWorkspaceAll: (projectId?: string) => Promise<void>;
+  loadProjectsList: () => Promise<ProjectDTO[]>;
+  switchProject: (projectId: string | null) => Promise<void>;
+  createProject: (input: Partial<ProjectCreateInput> & { name: string }) => Promise<ProjectDTO>;
+
+  loadProject: (projectId: string, seq?: number, signal?: AbortSignal) => Promise<void>;
+  loadPeopleGraph: (seq?: number) => Promise<void>;
+  loadVaultOverview: (projectId: string, seq?: number, signal?: AbortSignal) => Promise<void>;
+  loadChatMessages: (projectId: string, seq?: number, signal?: AbortSignal) => Promise<void>;
+  loadArchiveJobs: (
+    projectId: string,
+    seq?: number,
+    signal?: AbortSignal,
+  ) => Promise<ArchiveJobItem[]>;
+  subscribeArchiveJob: (projectId: string, taskId: string, seq?: number) => Promise<void>;
+
+  requestProjectCreationFromChat: (message: string) => void;
+  cancelPendingProjectCreation: () => void;
+  confirmPendingProjectCreation: (params: { name: string; code: string }) => Promise<boolean>;
+  submitArchiveInput: (params: { message: string; idempotencyKey?: string }) => Promise<void>;
 
   setGraphFilters: (patch: Partial<GraphFilters>) => Promise<void>;
   selectPerson: (personId: string | null) => Promise<void>;
   markPersonRead: (personId: string) => Promise<void>;
   markAllRead: () => Promise<void>;
 
+  selectProjectModule: (
+    moduleKey: ProjectModuleKey,
+    mode?: "structured" | "markdown",
+  ) => Promise<void>;
   selectVaultNote: (notePath: string, mode?: "structured" | "markdown") => Promise<void>;
   focusFactAnchor: (
     fact: DeterministicFactItem,
     anchor?: AnchoredEvidenceLocation,
   ) => Promise<void>;
-  focusEvidenceQuote: (quote: EvidenceQuote) => Promise<void>;
+  focusEvidenceQuote: (quote: EvidenceQuote, targetProjectId?: string) => Promise<void>;
 
   jumpToPerson: (personIdOrName: string) => Promise<void>;
-  jumpToVaultNote: (notePath: string, mode?: "structured" | "markdown") => Promise<void>;
+  jumpToVaultNote: (notePathOrModule: string, mode?: "structured" | "markdown") => Promise<void>;
 
   sendChatTurn: (input: {
     message: string;
     files?: File[];
     mode?: "auto" | "chat" | "ingest";
+    idempotencyKey?: string;
   }) => Promise<void>;
   cancelChatTurn: () => void;
 
@@ -238,7 +354,6 @@ interface WorkspaceState {
   runGlobalSearch: (q: string) => Promise<void>;
   clearGlobalSearch: () => void;
 
-  // Typed card selectors
   getTruthCard: () => { card: KnowledgeCardDTO; payload: TruthReconciliationPayload } | null;
   getStakeholderCard: () => { card: KnowledgeCardDTO; payload: StakeholderProtocolPayload } | null;
   getTechCard: () => { card: KnowledgeCardDTO; payload: TechBoundaryPayload } | null;
@@ -251,9 +366,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   error: null,
   health: null,
 
-  activeNav: "people",
+  activeNav: "chat",
   showSettingsModal: false,
+  showCreateProjectModal: false,
   llmOverride: loadSavedLlmOverride(),
+
+  projects: [],
+  activeProjectId: null,
+  projectSwitchSeq: 0,
+  projectAbortController: null,
+  peopleGraphAbortController: null,
+  noteAbortController: null,
+  personDetailAbortController: null,
+  jobStreamAbortController: null,
 
   project: null,
   materials: [],
@@ -268,11 +393,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     onlyAlert: false,
     q: "",
   },
-  selectedPersonId: "person-qiu-zhuren",
+  selectedPersonId: null,
   selectedPersonDetail: null,
   loadingPersonDetail: false,
 
   chatMessages: [],
+  archiveJobs: [],
+  archiveJobEventsByTask: {},
+  activeArchiveJobId: null,
+  submittingArchiveJob: false,
+  pendingProjectCreation: null,
   isStreamingChat: false,
   streamingText: "",
   streamingTrace: [],
@@ -282,11 +412,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   chatAbortController: null,
 
   vaultOverview: null,
-  selectedNotePath: PROJECT_NOTE_PATHS.background,
+  selectedModuleKey: "background",
+  selectedNotePath: null,
   selectedNoteDetail: null,
   loadingNoteDetail: false,
   projectViewMode: "structured",
-  selectedMaterialId: "mat-c-transcript",
+  selectedMaterialId: null,
   focusedAnchor: null,
 
   globalSearchQuery: "",
@@ -304,12 +435,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setActiveNav: (nav) => set({ activeNav: nav }),
   setShowSettingsModal: (open) => set({ showSettingsModal: open }),
+  setShowCreateProjectModal: (open) => set({ showCreateProjectModal: open }),
   setLlmOverride: (cfg) => {
     try {
       sessionStorage.setItem("cangting_llm_override", JSON.stringify(cfg));
-    } catch {
-      // ignore storage failure
-    }
+    } catch {}
     set({ llmOverride: cfg });
   },
   setProjectViewMode: (mode) => set({ projectViewMode: mode }),
@@ -323,73 +453,394 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         const data = await res.json();
         set({ health: data });
       }
-    } catch {
-      // ignore transient probe errors
-    }
+    } catch {}
   },
 
-  loadProject: async (projectId = DEFAULT_PROJECT_ID) => {
-    const res = await apiClient.api.projects[":projectId"].$get({
-      param: { projectId },
-    });
-    if (!res.ok) {
-      throw new Error(`加载项目失败 (${res.status})`);
-    }
-    const data = await res.json();
-    set({
-      project: data.project as ProjectDTO,
-      materials: data.materials as MaterialDTO[],
-      cards: data.cards as KnowledgeCardDTO[],
-      runHistory: data.runHistory as RunHistoryItemDTO[],
-    });
+  loadProjectsList: async () => {
+    const list = await fetchProjects();
+    set({ projects: list });
+    return list;
   },
 
-  loadPeopleGraph: async () => {
-    const filters = get().graphFilters;
-    const graph = await fetchPeopleGraph(filters);
-    set({ peopleGraph: graph });
-  },
-
-  loadVaultOverview: async (projectId = DEFAULT_PROJECT_ID) => {
-    const overview = (await fetchProjectVaultOverview(projectId)) as unknown as VaultOverviewDTO;
-    const currentMatId = get().selectedMaterialId;
-    const matExists = overview.materials.some((m) => m.id === currentMatId);
-    set({
-      vaultOverview: overview,
-      ...(matExists ? {} : { selectedMaterialId: overview.materials[0]?.id ?? "mat-c-card" }),
-    });
-  },
-
-  loadChatMessages: async (projectId = DEFAULT_PROJECT_ID) => {
-    const res = await fetchChatMessages(projectId);
-    set({ chatMessages: res.messages as ChatMessage[] });
-  },
-
-  loadWorkspaceAll: async (projectId = DEFAULT_PROJECT_ID) => {
-    const isInitial = !get().project;
-    if (isInitial) set({ loading: true, error: null });
+  bootstrapWorkspace: async () => {
+    set({ loading: true, error: null });
     try {
-      await Promise.all([
-        get().loadHealth(),
-        get().loadProject(projectId),
-        get().loadPeopleGraph(),
-        get().loadVaultOverview(projectId),
-        get().loadChatMessages(projectId),
-      ]);
+      await get().loadHealth();
+      const [projectList] = await Promise.all([get().loadProjectsList(), get().loadPeopleGraph()]);
+      if (projectList.length === 0) {
+        saveActiveProjectId(null);
+        set({
+          loading: false,
+          activeProjectId: null,
+          project: null,
+          materials: [],
+          cards: [],
+          runHistory: [],
+          chatMessages: [],
+          archiveJobs: [],
+          archiveJobEventsByTask: {},
+          activeArchiveJobId: null,
+          vaultOverview: null,
+          selectedNotePath: null,
+          selectedNoteDetail: null,
+          selectedMaterialId: null,
+          focusedAnchor: null,
+          selectedPersonId: null,
+          selectedPersonDetail: null,
+          activeNav: "chat",
+        });
+        return;
+      }
 
-      const personId = get().selectedPersonId;
-      const notePath = get().selectedNotePath;
-      await Promise.all([
-        personId ? get().selectPerson(personId) : Promise.resolve(),
-        notePath ? get().selectVaultNote(notePath, get().projectViewMode) : Promise.resolve(),
-      ]);
-
+      const savedId = readSavedProjectId();
+      const targetId =
+        savedId && projectList.some((p) => p.id === savedId)
+          ? savedId
+          : (projectList[0]?.id ?? null);
+      await get().switchProject(targetId);
       set({ loading: false, error: null });
     } catch (err) {
       set({
         loading: false,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  },
+
+  switchProject: async (projectId) => {
+    const prev = get();
+    prev.projectAbortController?.abort();
+    prev.noteAbortController?.abort();
+    prev.jobStreamAbortController?.abort();
+    prev.chatAbortController?.abort();
+
+    const nextSeq = prev.projectSwitchSeq + 1;
+    const controller = new AbortController();
+    saveActiveProjectId(projectId);
+
+    const nextProjectSummary = projectId
+      ? (prev.projects.find((p) => p.id === projectId) ?? null)
+      : null;
+
+    set({
+      activeProjectId: projectId,
+      projectSwitchSeq: nextSeq,
+      projectAbortController: controller,
+      noteAbortController: null,
+      jobStreamAbortController: null,
+      chatAbortController: null,
+      isStreamingChat: false,
+      streamingText: "",
+      streamingTrace: [],
+      streamingNotes: [],
+      streamingPeople: [],
+      chatError: null,
+      project: nextProjectSummary,
+      materials: [],
+      cards: [],
+      runHistory: [],
+      chatMessages: [],
+      archiveJobs: [],
+      archiveJobEventsByTask: {},
+      activeArchiveJobId: null,
+      vaultOverview: null,
+      selectedModuleKey: "background",
+      selectedNotePath: null,
+      selectedNoteDetail: null,
+      loadingNoteDetail: false,
+      projectViewMode: "structured",
+      selectedMaterialId: null,
+      focusedAnchor: null,
+      selectedPersonId: null,
+      selectedPersonDetail: null,
+      graphFilters: {
+        ...prev.graphFilters,
+        projectId: projectId ?? "",
+      },
+    });
+
+    if (!projectId) {
+      await get().loadPeopleGraph(nextSeq);
+      return;
+    }
+
+    try {
+      const [, , , jobs] = await Promise.all([
+        get().loadProject(projectId, nextSeq, controller.signal),
+        get().loadVaultOverview(projectId, nextSeq, controller.signal),
+        get().loadChatMessages(projectId, nextSeq, controller.signal),
+        get().loadArchiveJobs(projectId, nextSeq, controller.signal),
+        get().loadPeopleGraph(nextSeq),
+      ]);
+
+      if (get().projectSwitchSeq !== nextSeq || controller.signal.aborted) {
+        return;
+      }
+
+      const bgNote = findProjectModuleNote(get().vaultOverview?.notes, projectId, "background");
+      if (bgNote) {
+        await get().selectVaultNote(bgNote.path, "structured");
+      }
+
+      const activeJob = jobs.find((j) => RUNNING_JOB_STATUSES.has(j.status));
+      if (activeJob) {
+        set({ activeArchiveJobId: activeJob.id });
+        void get().subscribeArchiveJob(projectId, activeJob.id, nextSeq);
+      } else if (jobs[0]) {
+        set({ activeArchiveJobId: jobs[0].id });
+        const detail = await fetchArchiveJobDetail(projectId, jobs[0].id, 0, controller.signal);
+        if (get().projectSwitchSeq === nextSeq) {
+          set((s) => ({
+            archiveJobEventsByTask: {
+              ...s.archiveJobEventsByTask,
+              [jobs[0].id]: detail.events,
+            },
+          }));
+        }
+      }
+    } catch (err) {
+      if (!isAbortError(err) && get().projectSwitchSeq === nextSeq) {
+        set({ error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  },
+
+  createProject: async (input) => {
+    const created = await createProjectApi(input);
+    const list = await get().loadProjectsList();
+    set({ projects: list });
+    await get().switchProject(created.id);
+    get().pushToast(
+      "success",
+      `已创建项目「${created.name}${created.code ? ` ${created.code}` : ""}」`,
+    );
+    return created;
+  },
+
+  loadProject: async (projectId, seq, signal) => {
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    const data = await fetchProjectDetail(projectId, signal);
+    if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
+    set({
+      project: data.project,
+      materials: data.materials as MaterialDTO[],
+      cards: data.cards as KnowledgeCardDTO[],
+      runHistory: data.runHistory as RunHistoryItemDTO[],
+    });
+  },
+
+  loadPeopleGraph: async (seq) => {
+    const prevCtrl = get().peopleGraphAbortController;
+    prevCtrl?.abort();
+    const ctrl = new AbortController();
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    set({ peopleGraphAbortController: ctrl });
+    try {
+      const graph = await fetchPeopleGraph(get().graphFilters, ctrl.signal);
+      if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
+      set({ peopleGraph: graph });
+    } catch (err) {
+      if (!isAbortError(err)) {
+        throw err;
+      }
+    }
+  },
+
+  loadVaultOverview: async (projectId, seq, signal) => {
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    const raw = await fetchProjectVaultOverview(projectId, signal);
+    if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
+    const overview: VaultOverviewDTO = {
+      project: raw.project,
+      currentRevisionId: raw.currentRevisionId ?? null,
+      notes: raw.notes,
+      people: raw.people,
+      snapshots: raw.snapshots as RunHistoryItemDTO[],
+      deterministicFacts: raw.deterministicFacts as DeterministicFactItem[],
+      materials: raw.materials as MaterialDTO[],
+    };
+    const currentMatId = get().selectedMaterialId;
+    const matExists = Boolean(
+      currentMatId && overview.materials.some((m) => m.id === currentMatId),
+    );
+    set({
+      vaultOverview: overview,
+      ...(matExists ? {} : { selectedMaterialId: overview.materials[0]?.id ?? null }),
+    });
+  },
+
+  loadChatMessages: async (projectId, seq, signal) => {
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    const res = await fetchChatMessages(projectId, signal);
+    if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
+    set({ chatMessages: res.messages });
+  },
+
+  loadArchiveJobs: async (projectId, seq, signal) => {
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    const jobs = await fetchArchiveJobs(projectId, signal);
+    if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return [];
+    set({ archiveJobs: jobs });
+    return jobs;
+  },
+
+  subscribeArchiveJob: async (projectId, taskId, seq) => {
+    get().jobStreamAbortController?.abort();
+    const ctrl = new AbortController();
+    const expectedSeq = seq ?? get().projectSwitchSeq;
+    set({ jobStreamAbortController: ctrl, activeArchiveJobId: taskId });
+
+    const existingEvents = get().archiveJobEventsByTask[taskId] ?? [];
+    const lastSeq =
+      existingEvents.length > 0 ? (existingEvents[existingEvents.length - 1]?.seq ?? 0) : 0;
+
+    try {
+      await streamArchiveJobEvents({
+        projectId,
+        taskId,
+        afterSeq: lastSeq,
+        signal: ctrl.signal,
+        onEvent: (ev) => {
+          if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
+          set((s) => {
+            const prevList = s.archiveJobEventsByTask[taskId] ?? [];
+            if (prevList.some((item) => item.seq === ev.seq)) {
+              return s;
+            }
+            const merged = [...prevList, ev].sort((a, b) => a.seq - b.seq);
+            const nextStatus =
+              typeof ev.payload.status === "string"
+                ? (ev.payload.status as ArchiveJobItem["status"])
+                : undefined;
+            return {
+              archiveJobEventsByTask: {
+                ...s.archiveJobEventsByTask,
+                [taskId]: merged,
+              },
+              archiveJobs: nextStatus
+                ? s.archiveJobs.map((j) =>
+                    j.id === taskId
+                      ? {
+                          ...j,
+                          status: nextStatus,
+                          stageDetail:
+                            typeof ev.payload.message === "string"
+                              ? ev.payload.message
+                              : j.stageDetail,
+                          publishedRevisionId:
+                            typeof ev.payload.revisionId === "string"
+                              ? ev.payload.revisionId
+                              : j.publishedRevisionId,
+                        }
+                      : j,
+                  )
+                : s.archiveJobs,
+            };
+          });
+        },
+      });
+
+      if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
+      const [detail] = await Promise.all([
+        fetchArchiveJobDetail(projectId, taskId, 0, ctrl.signal),
+        get().loadProjectsList(),
+        get().loadProject(projectId, expectedSeq, ctrl.signal),
+        get().loadVaultOverview(projectId, expectedSeq, ctrl.signal),
+        get().loadChatMessages(projectId, expectedSeq, ctrl.signal),
+        get().loadArchiveJobs(projectId, expectedSeq, ctrl.signal),
+        get().loadPeopleGraph(expectedSeq),
+      ]);
+      if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
+      set((s) => ({
+        archiveJobEventsByTask: {
+          ...s.archiveJobEventsByTask,
+          [taskId]: detail.events,
+        },
+      }));
+      const selectedNotePath = get().selectedNotePath;
+      if (selectedNotePath) {
+        await get().selectVaultNote(selectedNotePath, get().projectViewMode);
+      }
+      const selectedPersonId = get().selectedPersonId;
+      if (selectedPersonId) {
+        await get().selectPerson(selectedPersonId);
+      }
+    } catch (err) {
+      if (!isAbortError(err) && get().projectSwitchSeq === expectedSeq) {
+        set({ chatError: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  },
+
+  requestProjectCreationFromChat: (message) => {
+    const trimmed = message.trim();
+    if (!trimmed) return;
+    const { suggestedName, suggestedCode } = inferProjectSuggestionFromText(trimmed);
+    set({
+      pendingProjectCreation: {
+        suggestedName,
+        suggestedCode,
+        originalMessage: trimmed,
+      },
+    });
+  },
+
+  cancelPendingProjectCreation: () => {
+    set({ pendingProjectCreation: null });
+  },
+
+  confirmPendingProjectCreation: async ({ name, code }) => {
+    const pending = get().pendingProjectCreation;
+    if (!pending) return false;
+    const trimmedName = name.trim();
+    if (!trimmedName) return false;
+    set({ pendingProjectCreation: null });
+    const created = await get().createProject({
+      name: trimmedName,
+      code: code.trim(),
+    });
+    await get().submitArchiveInput({
+      message: pending.originalMessage,
+    });
+    return Boolean(created.id);
+  },
+
+  submitArchiveInput: async ({ message, idempotencyKey }) => {
+    const { activeProjectId, llmOverride, projectSwitchSeq, submittingArchiveJob } = get();
+    if (!activeProjectId || !message.trim() || submittingArchiveJob) return;
+    const key = idempotencyKey ?? `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    set({ submittingArchiveJob: true, chatError: null });
+    try {
+      const res = await submitArchiveJobApi({
+        projectId: activeProjectId,
+        message,
+        idempotencyKey: key,
+        llmOverride,
+      });
+      if (get().projectSwitchSeq !== projectSwitchSeq) return;
+
+      set((s) => ({
+        activeArchiveJobId: res.taskId,
+        archiveJobs: [res.job, ...s.archiveJobs.filter((j) => j.id !== res.job.id)],
+        chatMessages:
+          res.userMessage && !s.chatMessages.some((m) => m.id === res.userMessage?.id)
+            ? [...s.chatMessages, res.userMessage]
+            : s.chatMessages,
+      }));
+
+      if (res.deduplicated) {
+        get().pushToast("info", `检测到重复原话，已复用原任务 ${res.taskId}`);
+      } else {
+        get().pushToast("info", `已接收原话，后台任务 ${res.taskId} 开始整理`);
+      }
+
+      void get().subscribeArchiveJob(activeProjectId, res.taskId, projectSwitchSeq);
+    } catch (err) {
+      if (get().projectSwitchSeq === projectSwitchSeq) {
+        set({ chatError: err instanceof Error ? err.message : String(err) });
+      }
+    } finally {
+      set({ submittingArchiveJob: false });
     }
   },
 
@@ -401,18 +852,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   selectPerson: async (personId) => {
+    get().personDetailAbortController?.abort();
     if (!personId) {
-      set({ selectedPersonId: null, selectedPersonDetail: null, loadingPersonDetail: false });
+      set({
+        selectedPersonId: null,
+        selectedPersonDetail: null,
+        loadingPersonDetail: false,
+        personDetailAbortController: null,
+      });
       return;
     }
-    set({ selectedPersonId: personId, loadingPersonDetail: true });
+    const ctrl = new AbortController();
+    set({
+      selectedPersonId: personId,
+      loadingPersonDetail: true,
+      personDetailAbortController: ctrl,
+    });
     try {
-      const detail = await fetchPersonDetail(personId);
-      if (get().selectedPersonId === personId) {
+      const detail = await fetchPersonDetail(personId, ctrl.signal);
+      if (get().selectedPersonId === personId && !ctrl.signal.aborted) {
         set({ selectedPersonDetail: detail, loadingPersonDetail: false });
       }
-    } catch {
-      if (get().selectedPersonId === personId) {
+    } catch (err) {
+      if (!isAbortError(err) && get().selectedPersonId === personId) {
         set({ loadingPersonDetail: false });
       }
     }
@@ -420,19 +882,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   markPersonRead: async (personId) => {
     const res = await postMarkPersonRead(personId);
+    const activeProjectId = get().activeProjectId;
     await Promise.all([
       get().loadPeopleGraph(),
-      get().loadVaultOverview(get().project?.id ?? DEFAULT_PROJECT_ID),
+      activeProjectId ? get().loadVaultOverview(activeProjectId) : Promise.resolve(),
       get().selectedPersonId === personId ? get().selectPerson(personId) : Promise.resolve(),
     ]);
     get().pushToast("success", `已阅「${res.person.name}」新动态，已消除蓝点`);
   },
 
   markAllRead: async () => {
-    const res = await postMarkAllPeopleRead();
+    const projectFilter = get().graphFilters.projectId || undefined;
+    const res = await postMarkAllPeopleRead(projectFilter);
+    const activeProjectId = get().activeProjectId;
     await Promise.all([
       get().loadPeopleGraph(),
-      get().loadVaultOverview(get().project?.id ?? DEFAULT_PROJECT_ID),
+      activeProjectId ? get().loadVaultOverview(activeProjectId) : Promise.resolve(),
       get().selectedPersonId ? get().selectPerson(get().selectedPersonId) : Promise.resolve(),
     ]);
     if (res.clearedCount > 0) {
@@ -440,21 +905,51 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  selectProjectModule: async (moduleKey, mode = "structured") => {
+    const { activeProjectId, vaultOverview } = get();
+    set({ selectedModuleKey: moduleKey, projectViewMode: mode });
+    const note = findProjectModuleNote(vaultOverview?.notes, activeProjectId, moduleKey);
+    if (note) {
+      await get().selectVaultNote(note.path, mode);
+    } else {
+      get().noteAbortController?.abort();
+      set({
+        selectedNotePath: null,
+        selectedNoteDetail: null,
+        loadingNoteDetail: false,
+        noteAbortController: null,
+      });
+    }
+  },
+
   selectVaultNote: async (notePath, mode) => {
-    const resolvedMode = mode ?? (isStructuredProjectNote(notePath) ? "structured" : "markdown");
+    get().noteAbortController?.abort();
+    const ctrl = new AbortController();
+    const expectedSeq = get().projectSwitchSeq;
+    const matchedMeta = get().vaultOverview?.notes.find((n) => n.path === notePath);
+    const moduleKey = matchedMeta ? resolveNoteModuleKey(matchedMeta) : null;
+    const resolvedMode = mode ?? (moduleKey ? "structured" : "markdown");
+
     set({
       selectedNotePath: notePath,
+      ...(moduleKey ? { selectedModuleKey: moduleKey } : {}),
       projectViewMode: resolvedMode,
       loadingNoteDetail: true,
+      noteAbortController: ctrl,
     });
+
     try {
-      const detail = await fetchVaultNote(notePath);
-      if (get().selectedNotePath === notePath) {
+      const detail = await fetchVaultNote(notePath, ctrl.signal);
+      if (
+        get().projectSwitchSeq === expectedSeq &&
+        get().selectedNotePath === notePath &&
+        !ctrl.signal.aborted
+      ) {
         set({ selectedNoteDetail: detail, loadingNoteDetail: false });
       }
-    } catch {
-      if (get().selectedNotePath === notePath) {
-        set({ loadingNoteDetail: false });
+    } catch (err) {
+      if (!isAbortError(err) && get().selectedNotePath === notePath) {
+        set({ loadingNoteDetail: false, selectedNoteDetail: null });
       }
     }
   },
@@ -475,14 +970,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         lineStart: targetAnchor.lineStart,
       },
     });
-    if (get().selectedNotePath !== PROJECT_NOTE_PATHS.facts) {
-      await get().selectVaultNote(PROJECT_NOTE_PATHS.facts, "structured");
-    } else {
-      set({ projectViewMode: "structured" });
-    }
+    await get().selectProjectModule("facts", "structured");
   },
 
-  focusEvidenceQuote: async (quote) => {
+  focusEvidenceQuote: async (quote, targetProjectId) => {
+    if (targetProjectId && targetProjectId !== get().activeProjectId) {
+      await get().switchProject(targetProjectId);
+    }
     const facts = get().vaultOverview?.deterministicFacts ?? [];
     for (const f of facts) {
       const matched = f.anchors.find(
@@ -521,12 +1015,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         lineStart,
       },
     });
-    await get().selectVaultNote(PROJECT_NOTE_PATHS.facts, "structured");
+    await get().selectProjectModule("facts", "structured");
   },
 
   jumpToPerson: async (personIdOrName) => {
     const normalized = personIdOrName.replace(/\[\[|\]\]/g, "").trim();
-    const candidates = get().peopleGraph?.people ?? get().vaultOverview?.people ?? [];
+    const candidates = [
+      ...(get().peopleGraph?.people ?? []),
+      ...(get().vaultOverview?.people ?? []),
+    ];
     const matched = candidates.find(
       (p) =>
         p.id === normalized ||
@@ -539,12 +1036,28 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().selectPerson(matched?.id ?? normalized);
   },
 
-  jumpToVaultNote: async (notePath, mode) => {
-    const clean = notePath.replace(/\[\[|\]\]/g, "").trim();
+  jumpToVaultNote: async (notePathOrModule, mode) => {
+    const clean = notePathOrModule.replace(/\[\[|\]\]/g, "").trim();
+    if (clean === "background" || clean === "progress" || clean === "people" || clean === "facts") {
+      set({ activeNav: "projects" });
+      await get().selectProjectModule(clean, mode ?? "structured");
+      return;
+    }
+
+    const matchedProject = get().projects.find(
+      (p) => p.id === clean || (p.code && p.code === clean) || p.name === clean,
+    );
+    if (matchedProject) {
+      if (matchedProject.id !== get().activeProjectId) {
+        await get().switchProject(matchedProject.id);
+      }
+      set({ activeNav: "projects" });
+      await get().selectProjectModule("background", mode ?? "structured");
+      return;
+    }
+
     let targetPath = clean;
-    if (clean === "CT-26114" || clean.includes("砚湖")) {
-      targetPath = PROJECT_NOTE_PATHS.background;
-    } else if (!clean.endsWith(".md")) {
+    if (!clean.endsWith(".md")) {
       const allNotes = get().vaultOverview?.notes ?? [];
       const found = allNotes.find((n) => n.path.includes(clean) || n.title.includes(clean));
       if (found) targetPath = found.path;
@@ -553,10 +1066,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().selectVaultNote(targetPath, mode);
   },
 
-  sendChatTurn: async ({ message, files, mode = "auto" }) => {
-    const { project, isStreamingChat, llmOverride } = get();
+  sendChatTurn: async ({ message, files, mode = "auto", idempotencyKey }) => {
+    const { project, isStreamingChat, llmOverride, projectSwitchSeq } = get();
     if (!project || isStreamingChat) return;
     if (!message.trim() && (!files || files.length === 0)) return;
+
+    if ((!files || files.length === 0) && (mode === "ingest" || mode === "auto")) {
+      await get().submitArchiveInput({ message, idempotencyKey });
+      return;
+    }
 
     const controller = new AbortController();
     set({
@@ -575,10 +1093,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         projectId: project.id,
         message,
         mode,
+        idempotencyKey,
         files,
         llmOverride,
         signal: controller.signal,
         onEvent: (ev) => {
+          if (get().projectSwitchSeq !== projectSwitchSeq) return;
           if (ev.type === "trace") {
             set((s) => ({ streamingTrace: [...s.streamingTrace, ev.event] }));
           } else if (ev.type === "text_delta") {
@@ -609,22 +1129,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         },
       });
 
+      if (get().projectSwitchSeq !== projectSwitchSeq) return;
       if (sawVaultUpdate || mode === "ingest" || (files && files.length > 0)) {
         await Promise.all([
-          get().loadProject(project.id),
-          get().loadPeopleGraph(),
-          get().loadVaultOverview(project.id),
-          get().loadChatMessages(project.id),
+          get().loadProject(project.id, projectSwitchSeq),
+          get().loadPeopleGraph(projectSwitchSeq),
+          get().loadVaultOverview(project.id, projectSwitchSeq),
+          get().loadChatMessages(project.id, projectSwitchSeq),
         ]);
         const personId = get().selectedPersonId;
         if (personId) await get().selectPerson(personId);
         const notePath = get().selectedNotePath;
         if (notePath) await get().selectVaultNote(notePath, get().projectViewMode);
       } else {
-        await get().loadChatMessages(project.id);
+        await get().loadChatMessages(project.id, projectSwitchSeq);
       }
     } catch (err) {
-      if ((err as Error).name !== "AbortError") {
+      if (!isAbortError(err) && get().projectSwitchSeq === projectSwitchSeq) {
         set({ chatError: err instanceof Error ? err.message : String(err) });
       }
     } finally {
@@ -656,28 +1177,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   resetDemoProject: async () => {
-    const projectId = get().project?.id ?? DEFAULT_PROJECT_ID;
+    const projectId = get().project?.id;
+    if (projectId !== "scene-c-yanhu") return;
     const res = await apiClient.api.projects[":projectId"].reset.$post({
       param: { projectId },
     });
     if (!res.ok) return;
-    set({
-      focusedAnchor: null,
-      chatError: null,
-      streamingText: "",
-      streamingTrace: [],
-      selectedNotePath: PROJECT_NOTE_PATHS.background,
-      projectViewMode: "structured",
-      selectedPersonId: "person-qiu-zhuren",
-      graphFilters: {
-        projectId: "",
-        roleType: "",
-        onlyUnread: false,
-        onlyAlert: false,
-        q: "",
-      },
-    });
-    await get().loadWorkspaceAll(projectId);
+    await get().loadProjectsList();
+    await get().switchProject(projectId);
     get().pushToast("info", "已恢复场景 C 初始 Vault 与人物状态");
   },
 
@@ -692,7 +1199,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     try {
       const res = await searchVaultApi({
         q: trimmed,
-        projectId: get().project?.id ?? DEFAULT_PROJECT_ID,
+        projectId: get().activeProjectId ?? undefined,
       });
       if (get().globalSearchQuery === q) {
         set({ globalSearchHits: res.hits, isSearchingVault: false });

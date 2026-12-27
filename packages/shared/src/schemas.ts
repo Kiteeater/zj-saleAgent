@@ -242,16 +242,32 @@ export type AgentTraceEvent = z.infer<typeof AgentTraceEventSchema>;
 export const VaultFolderCategorySchema = z.enum(["rules", "people", "projects"]);
 export type VaultFolderCategory = z.infer<typeof VaultFolderCategorySchema>;
 
+export const VaultNoteModuleKeySchema = z.enum([
+  "background",
+  "progress",
+  "people",
+  "facts",
+  "person",
+  "rule",
+  "other",
+]);
+export type VaultNoteModuleKey = z.infer<typeof VaultNoteModuleKeySchema>;
+
 export const VaultNoteMetaSchema = z.object({
+  noteId: z.string().optional(),
   path: z.string(),
   projectId: z.string().nullable(),
   personId: z.string().nullable(),
   category: VaultFolderCategorySchema,
+  moduleKey: VaultNoteModuleKeySchema.optional(),
   title: z.string(),
   tags: z.array(z.string()),
   wikilinks: z.array(z.string()),
   manualOverride: z.boolean(),
   version: z.number(),
+  contentHash: z.string().nullable().optional(),
+  publishedRevisionId: z.string().nullable().optional(),
+  frozen: z.boolean().optional(),
   updatedAt: z.number(),
 });
 export type VaultNoteMeta = z.infer<typeof VaultNoteMetaSchema>;
@@ -358,6 +374,7 @@ export const AnchoredEvidenceLocationSchema = EvidenceQuoteSchema.extend({
 export type AnchoredEvidenceLocation = z.infer<typeof AnchoredEvidenceLocationSchema>;
 
 export const DeterministicFactCategorySchema = z.enum([
+  "confirmed_fact",
   "conflict_ruling",
   "redline_rule",
   "capability_boundary",
@@ -370,6 +387,11 @@ export type DeterministicFactCategory = z.infer<typeof DeterministicFactCategory
 export const DeterministicFactItemSchema = z.object({
   id: z.string(),
   category: DeterministicFactCategorySchema,
+  subject: z.string().optional(),
+  predicate: z.string().optional(),
+  value: z.string().optional(),
+  status: z.enum(["verified", "inferred", "pending", "disputed"]).optional(),
+  revisionId: z.string().nullable().optional(),
   title: z.string(),
   statement: z.string(),
   severity: z.enum(["critical", "high", "medium", "normal"]),
@@ -448,6 +470,18 @@ export const ChatStreamEventSchema = z.discriminatedUnion("type", [
     timestamp: z.number(),
   }),
   z.object({
+    type: z.literal("archive_job"),
+    taskId: z.string(),
+    seq: z.number(),
+    status: z.string(),
+    eventType: z.string(),
+    materialId: z.string().optional(),
+    revisionId: z.string().nullable().optional(),
+    message: z.string().optional(),
+    deduplicated: z.boolean().optional(),
+    timestamp: z.number(),
+  }),
+  z.object({
     type: z.literal("done"),
     userMessage: ChatMessageSchema,
     assistantMessage: ChatMessageSchema,
@@ -460,3 +494,143 @@ export const ChatStreamEventSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;
+
+export const ProjectCreateInputSchema = z.object({
+  name: z.string().trim().min(1, "项目名称不能为空").max(120),
+  code: z.string().trim().max(40).optional().default(""),
+  sceneTag: z.string().trim().max(60).optional().default(""),
+  ownerOrg: z.string().trim().max(120).optional().default(""),
+  channelOrg: z.string().trim().max(120).nullable().optional().default(null),
+  salesRep: z.string().trim().max(80).optional().default(""),
+  companyBackground: z.string().max(4000).optional().default(""),
+  currentStage: z.string().trim().max(120).optional().default(""),
+  estimatedAmount: z.string().trim().max(80).optional().default(""),
+});
+export type ProjectCreateInput = z.infer<typeof ProjectCreateInputSchema>;
+
+export const ArchiveJobStatusSchema = z.enum([
+  "queued",
+  "parsing",
+  "planning",
+  "validating",
+  "publishing",
+  "waiting",
+  "succeeded",
+  "failed",
+  "cancelled",
+]);
+export type ArchiveJobStatus = z.infer<typeof ArchiveJobStatusSchema>;
+
+export const ArchiveJobEventTypeSchema = z.enum([
+  "queued",
+  "stage",
+  "tool_call",
+  "tool_result",
+  "policy_check",
+  "vault_updated",
+  "succeeded",
+  "waiting",
+  "failed",
+]);
+export type ArchiveJobEventType = z.infer<typeof ArchiveJobEventTypeSchema>;
+
+export const ArchiveJobResultSummarySchema = z.object({
+  materialId: z.string(),
+  revisionId: z.string().nullable(),
+  factIds: z.array(z.string()),
+  personIds: z.array(z.string()),
+  updatedNotes: z.array(ChatNoteChangeSchema),
+  affectedPeople: z.array(ChatPersonAlertChangeSchema),
+  assistantMessageId: z.string().nullable(),
+  summaryText: z.string(),
+});
+export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
+
+export const ArchiveJobItemSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  idempotencyKey: z.string().nullable(),
+  contentHash: z.string(),
+  materialId: z.string(),
+  userMessageId: z.string(),
+  assistantMessageId: z.string().nullable(),
+  status: ArchiveJobStatusSchema,
+  stageDetail: z.string(),
+  baseRevisionId: z.string().nullable(),
+  publishedRevisionId: z.string().nullable(),
+  modelName: z.string().nullable(),
+  modelCalls: z.number(),
+  attempts: z.number(),
+  errorMessage: z.string().nullable(),
+  resultSummary: ArchiveJobResultSummarySchema.nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  completedAt: z.number().nullable(),
+});
+export type ArchiveJobItem = z.infer<typeof ArchiveJobItemSchema>;
+
+export const ArchiveJobEventItemSchema = z.object({
+  id: z.number(),
+  taskId: z.string(),
+  seq: z.number(),
+  eventType: ArchiveJobEventTypeSchema,
+  payload: z.record(z.unknown()),
+  createdAt: z.number(),
+});
+export type ArchiveJobEventItem = z.infer<typeof ArchiveJobEventItemSchema>;
+
+export const PublishManifestFileSchema = z.object({
+  noteId: z.string(),
+  logicalPath: z.string(),
+  relFilePath: z.string(),
+  sha256: z.string(),
+  byteSize: z.number(),
+  category: VaultFolderCategorySchema,
+  moduleKey: VaultNoteModuleKeySchema,
+  title: z.string(),
+  projectId: z.string().nullable(),
+  personId: z.string().nullable(),
+  baseVersion: z.number(),
+  nextVersion: z.number(),
+  baseHash: z.string().nullable(),
+});
+export type PublishManifestFile = z.infer<typeof PublishManifestFileSchema>;
+
+export const ExtractedArchiveFactSchema = z.object({
+  subject: z.string().min(1),
+  predicate: z.string().min(1),
+  value: z.string().min(1),
+  category: DeterministicFactCategorySchema.default("confirmed_fact"),
+  status: z.enum(["verified", "inferred", "pending", "disputed"]).default("verified"),
+  title: z.string().min(1),
+  statement: z.string().min(1),
+  severity: z.enum(["critical", "high", "medium", "normal"]).default("normal"),
+  relatedPeople: z.array(z.string()).default([]),
+  evidence: z.array(EvidenceQuoteSchema).min(1),
+});
+export type ExtractedArchiveFact = z.infer<typeof ExtractedArchiveFactSchema>;
+
+export const ExtractedArchivePersonSchema = z.object({
+  name: z.string().min(1),
+  aliases: z.array(z.string()).default([]),
+  org: z.string().default(""),
+  roleType: PersonRoleTypeSchema.default("owner_ops"),
+  relationLabel: z.string().default("现场联系人"),
+  stance: z.string().default(""),
+  coreConcerns: z.array(z.string()).default([]),
+  redlines: z.array(z.string()).default([]),
+  mustNotMention: z.array(z.string()).default([]),
+  evidence: z.array(EvidenceQuoteSchema).min(1),
+});
+export type ExtractedArchivePerson = z.infer<typeof ExtractedArchivePersonSchema>;
+
+export const ArchiveExtractionOutputSchema = z.object({
+  confidence: z.enum(["high", "medium", "low"]),
+  reason: z.string().default(""),
+  projectSummary: z.string().optional(),
+  projectStage: z.string().optional(),
+  people: z.array(ExtractedArchivePersonSchema).default([]),
+  facts: z.array(ExtractedArchiveFactSchema).default([]),
+  drafts: z.array(IsolatedDraftItemSchema).default([]),
+});
+export type ArchiveExtractionOutput = z.infer<typeof ArchiveExtractionOutputSchema>;

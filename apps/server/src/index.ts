@@ -5,15 +5,27 @@ import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import dotenv from "dotenv";
 import { app } from "./app.js";
+import { ensureTables } from "./db/index.js";
 import { seedSceneC } from "./db/seed.js";
+import { scheduleArchiveWorker } from "./vault/archive-jobs.js";
+import { cleanupOrphanRawFiles, recoverPendingPublications } from "./vault/publish-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 dotenv.config({ path: path.join(repoRoot, ".env") });
 dotenv.config();
 
-// Auto-initialize SQLite tables and Scene C seed data on boot
-seedSceneC(false);
+ensureTables();
+recoverPendingPublications();
+cleanupOrphanRawFiles();
+
+if (process.env.ENABLE_DEMO_SEED === "1" || process.env.ENABLE_DEMO_SEED === "true") {
+  seedSceneC(false);
+}
+
+if (process.env.ARCHIVE_WORKER_AUTOSTART !== "0") {
+  scheduleArchiveWorker();
+}
 
 // Serve production Vite build when present (single-container deployment)
 const webDistDir = path.resolve(repoRoot, "apps/web/dist");

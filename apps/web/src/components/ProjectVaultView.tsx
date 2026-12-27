@@ -12,9 +12,11 @@ import {
   FileCode2,
   FileText,
   FolderOpen,
+  FolderPlus,
   History,
   LayoutList,
   MapPin,
+  MessageSquareText,
   Save,
   ShieldAlert,
   ShieldCheck,
@@ -25,14 +27,16 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type CheckRedlinesResponse, checkDraftRedlines, patchVaultNote } from "../lib/api";
 import {
-  DEFAULT_PROJECT_ID,
-  PROJECT_NOTE_PATHS,
+  type ProjectModuleKey,
+  findProjectModuleNote,
+  resolveNoteModuleKey,
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
 import { WikilinkText } from "./WikilinkText";
 
 const FACT_CATEGORY_LABELS: Record<DeterministicFactCategory | "all", string> = {
   all: "全部",
+  confirmed_fact: "核实事实",
   conflict_ruling: "冲突裁决",
   redline_rule: "口径红线",
   capability_boundary: "能力边界",
@@ -48,14 +52,12 @@ const BOUNDARY_LABELS: Record<string, { label: string; cls: string }> = {
   out_of_scope: { label: "超范围", cls: "badge-danger" },
 };
 
-const PROJECT_MODULES = [
-  { path: PROJECT_NOTE_PATHS.background, label: "项目背景与边界" },
-  { path: PROJECT_NOTE_PATHS.progress, label: "当前进展与历史快照" },
-  { path: PROJECT_NOTE_PATHS.people, label: "涉及人员与红线" },
-  { path: PROJECT_NOTE_PATHS.facts, label: "对话历史与确定性事实" },
-] as const;
-
-const STRUCTURED_NOTE_SET = new Set<string>(Object.values(PROJECT_NOTE_PATHS));
+const PROJECT_MODULES: Array<{ key: ProjectModuleKey; label: string }> = [
+  { key: "background", label: "项目背景与能力边界" },
+  { key: "progress", label: "当前进展与历史快照" },
+  { key: "people", label: "涉及人员与口径红线" },
+  { key: "facts", label: "对话历史与事实索引" },
+];
 
 function formatDateTime(ms: number): string {
   return new Date(ms).toLocaleString("zh-CN", {
@@ -68,8 +70,15 @@ function formatDateTime(ms: number): string {
 }
 
 function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
-  const { project, loadVaultOverview, loadProject, selectVaultNote, selectedNotePath, pushToast } =
-    useWorkspaceStore();
+  const {
+    project,
+    vaultOverview,
+    loadVaultOverview,
+    loadProject,
+    selectVaultNote,
+    selectedNotePath,
+    pushToast,
+  } = useWorkspaceStore();
   const [selectedDraftId, setSelectedDraftId] = useState(drafts[0]?.id ?? "");
   const activeDraft = drafts.find((d) => d.id === selectedDraftId) ?? drafts[0];
 
@@ -91,13 +100,13 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
   }, [activeDraftId, activeDraftContent]);
 
   useEffect(() => {
-    if (!activeDraft) return;
+    if (!activeDraft || !project) return;
     let cancelled = false;
     setChecking(true);
     const timer = window.setTimeout(async () => {
       try {
         const res = await checkDraftRedlines({
-          projectId: project?.id ?? DEFAULT_PROJECT_ID,
+          projectId: project.id,
           audienceType: activeDraft.audienceType,
           recipient: activeDraft.recipient,
           title: activeDraft.title,
@@ -115,10 +124,13 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [draftText, activeDraft, project?.id]);
+  }, [draftText, activeDraft, project]);
 
-  if (!activeDraft) return <p className="muted-copy">暂无沟通草稿。</p>;
+  if (!activeDraft || !project) return <p className="muted-copy">暂无沟通草稿。</p>;
 
+  const progressNotePath =
+    findProjectModuleNote(vaultOverview?.notes, project.id, "progress")?.path ??
+    `projects/${project.id}/02-当前进展与历史快照.md`;
   const violatesPolicy = checkResult ? !checkResult.passed : false;
   const saveBlocked = violatesPolicy && activeDraft.audienceType === "owner";
 
@@ -127,8 +139,8 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
     setSaveFeedback(null);
     try {
       const res = await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
-        path: PROJECT_NOTE_PATHS.progress,
+        projectId: project.id,
+        path: progressNotePath,
         structuredPatch: {
           updateDraft: {
             draftIdOrRecipient: activeDraft.id,
@@ -147,10 +159,10 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
         setSaveFeedback({ kind: "ok", text: "已保存修订至 Vault 与知识卡片" });
         pushToast("success", `已保存「${activeDraft.title}」修订`);
         await Promise.all([
-          loadProject(project?.id ?? DEFAULT_PROJECT_ID),
-          loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
-          selectedNotePath === PROJECT_NOTE_PATHS.progress
-            ? selectVaultNote(PROJECT_NOTE_PATHS.progress, "structured")
+          loadProject(project.id),
+          loadVaultOverview(project.id),
+          selectedNotePath === progressNotePath
+            ? selectVaultNote(progressNotePath, "structured")
             : Promise.resolve(),
         ]);
       }
@@ -170,9 +182,7 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
       setCopied(true);
       pushToast("info", "草稿已复制到剪贴板");
       window.setTimeout(() => setCopied(false), 1600);
-    } catch {
-      // ignore clipboard errors
-    }
+    } catch {}
   };
 
   return (
@@ -200,18 +210,20 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
             <p className="muted-copy">{activeDraft.purpose}</p>
           </div>
           <div className="draft-quick-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() =>
-                setDraftText(
-                  `${draftText.trim()}\n（另外贺工之前提的16万打包清干净方案我们也一起报给您）`,
-                )
-              }
-            >
-              <Zap size={13} aria-hidden="true" />
-              试填违禁词验证护栏
-            </button>
+            {project.id === "scene-c-yanhu" && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  setDraftText(
+                    `${draftText.trim()}\n（另外贺工之前提的16万打包清干净方案我们也一起报给您）`,
+                  )
+                }
+              >
+                <Zap size={13} aria-hidden="true" />
+                试填违禁词验证护栏
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -343,31 +355,46 @@ function FactsAnchorSplitView() {
     return () => window.cancelAnimationFrame(raf);
   }, [focusedAnchor, activeMaterial]);
 
+  if (facts.length === 0 && materials.length === 0) {
+    return (
+      <div className="empty-module-card pad-lg">
+        <h2 className="doc-h2">暂无对话历史与确定性事实</h2>
+        <p className="muted-copy">
+          在聊天室粘贴现场原话或导入原始记录后，系统会自动建立逐字可溯源的事实索引与原话高亮锚点。
+        </p>
+      </div>
+    );
+  }
+
   const renderAnchoredContent = () => {
     if (!activeMaterial) return <p className="muted-copy">暂无原始材料。</p>;
     const content = activeMaterial.content;
 
-    if (
-      focusedAnchor &&
-      focusedAnchor.materialId === activeMaterial.id &&
-      focusedAnchor.startOffset !== null &&
-      focusedAnchor.endOffset !== null &&
-      focusedAnchor.startOffset >= 0 &&
-      focusedAnchor.endOffset <= content.length &&
-      focusedAnchor.endOffset > focusedAnchor.startOffset
-    ) {
-      const before = content.slice(0, focusedAnchor.startOffset);
-      const hit = content.slice(focusedAnchor.startOffset, focusedAnchor.endOffset);
-      const after = content.slice(focusedAnchor.endOffset);
-      return (
-        <pre className="raw-dialogue-pre">
-          {before}
-          <mark id="vault-active-anchor" className="fact-anchor-mark">
-            {hit}
-          </mark>
-          {after}
-        </pre>
-      );
+    if (focusedAnchor && focusedAnchor.materialId === activeMaterial.id) {
+      let start = focusedAnchor.startOffset;
+      let end = focusedAnchor.endOffset;
+      if (start === null || end === null || start < 0 || end > content.length || end <= start) {
+        const needle = focusedAnchor.quote.trim();
+        const foundIdx = needle ? content.indexOf(needle) : -1;
+        if (foundIdx !== -1) {
+          start = foundIdx;
+          end = foundIdx + needle.length;
+        }
+      }
+      if (start !== null && end !== null && start >= 0 && end <= content.length && end > start) {
+        const before = content.slice(0, start);
+        const hit = content.slice(start, end);
+        const after = content.slice(end);
+        return (
+          <pre className="raw-dialogue-pre">
+            {before}
+            <mark id="vault-active-anchor" className="fact-anchor-mark">
+              {hit}
+            </mark>
+            {after}
+          </pre>
+        );
+      }
     }
 
     return <pre className="raw-dialogue-pre">{content}</pre>;
@@ -381,7 +408,7 @@ function FactsAnchorSplitView() {
             type="search"
             className="input"
             aria-label="搜索确定性事实"
-            placeholder="筛选确定性结论、冲突、红线、人物…"
+            placeholder="筛选确定性事实、冲突、红线、人物…"
             value={factQuery}
             onChange={(e) => setFactQuery(e.target.value)}
           />
@@ -414,7 +441,7 @@ function FactsAnchorSplitView() {
                         : "badge-neutral"
                     }`}
                   >
-                    {FACT_CATEGORY_LABELS[fact.category]}
+                    {FACT_CATEGORY_LABELS[fact.category] ?? fact.category}
                   </span>
                   <h4 className="fact-card-title">{fact.title}</h4>
                 </div>
@@ -437,6 +464,7 @@ function FactsAnchorSplitView() {
                         {anchor.materialTitle}
                         {anchor.lineStart ? ` · L${anchor.lineStart}` : ""}
                         {anchor.speaker ? ` · ${anchor.speaker}` : ""}
+                        {anchor.timestamp ? ` · ${anchor.timestamp}` : ""}
                       </span>
                     </button>
                   ))}
@@ -500,18 +528,23 @@ export function ProjectVaultView() {
   const {
     project,
     vaultOverview,
+    selectedModuleKey,
     selectedNotePath,
     selectedNoteDetail,
     loadingNoteDetail,
     projectViewMode,
+    selectProjectModule,
     selectVaultNote,
     setProjectViewMode,
+    setShowCreateProjectModal,
+    setActiveNav,
     getTruthCard,
     getStakeholderCard,
     getTechCard,
     getRoadmapCard,
     getDraftsCard,
     toggleActionItem,
+    focusFactAnchor,
     focusEvidenceQuote,
     jumpToPerson,
     loadProject,
@@ -544,6 +577,7 @@ export function ProjectVaultView() {
   const notes = vaultOverview?.notes ?? [];
   const people = vaultOverview?.people ?? [];
   const snapshots = vaultOverview?.snapshots ?? [];
+  const deterministicFacts = vaultOverview?.deterministicFacts ?? [];
 
   const groupedNotes = useMemo(() => {
     const projectNotes: VaultNoteMeta[] = [];
@@ -565,7 +599,44 @@ export function ProjectVaultView() {
     return map;
   }, [people]);
 
-  const canShowStructured = STRUCTURED_NOTE_SET.has(selectedNotePath);
+  if (!project) {
+    return (
+      <div className="center-state">
+        <div className="empty-module-card">
+          <h2 className="doc-h2">当前工作区还没有项目</h2>
+          <p className="muted-copy">
+            新建一个空白项目，或去聊天室直接粘贴现场原话自动引导建项并归档。
+          </p>
+          <div className="inline-row">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setShowCreateProjectModal(true)}
+            >
+              <FolderPlus size={14} aria-hidden="true" />
+              新建项目
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setActiveNav("chat")}
+            >
+              <MessageSquareText size={14} aria-hidden="true" />
+              去聊天室粘贴原话
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const selectedMeta = selectedNotePath
+    ? (notes.find((n) => n.path === selectedNotePath) ?? null)
+    : null;
+  const viewingProjectModule = !selectedMeta || resolveNoteModuleKey(selectedMeta) !== null;
+  const activeModule: ProjectModuleKey =
+    (selectedMeta ? resolveNoteModuleKey(selectedMeta) : null) ?? selectedModuleKey;
+  const activeModuleNote = findProjectModuleNote(notes, project.id, activeModule);
 
   const handleSaveRawMarkdown = async () => {
     if (!selectedNoteDetail) return;
@@ -573,7 +644,7 @@ export function ProjectVaultView() {
     setRawFeedback(null);
     try {
       const res = await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        projectId: project.id,
         path: selectedNoteDetail.path,
         operation: "overwrite_full",
         newText: rawContent,
@@ -590,7 +661,7 @@ export function ProjectVaultView() {
         pushToast("success", "Markdown 笔记已保存至 Vault");
         await Promise.all([
           selectVaultNote(selectedNoteDetail.path, "markdown"),
-          loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
+          loadVaultOverview(project.id),
         ]);
       }
     } catch (err) {
@@ -604,17 +675,20 @@ export function ProjectVaultView() {
   };
 
   const handleResolveMissing = async (paramName: string) => {
+    const bgNotePath =
+      findProjectModuleNote(notes, project.id, "background")?.path ??
+      `projects/${project.id}/01-项目背景与能力边界.md`;
     await patchVaultNote({
-      projectId: project?.id ?? DEFAULT_PROJECT_ID,
-      path: PROJECT_NOTE_PATHS.background,
+      projectId: project.id,
+      path: bgNotePath,
       structuredPatch: { resolveMissingParam: paramName },
       reason: `标记关键参数「${paramName}」已确认`,
     });
     pushToast("success", `已将缺失参数「${paramName}」标为已确认`);
     await Promise.all([
-      loadProject(project?.id ?? DEFAULT_PROJECT_ID),
-      loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
-      selectVaultNote(PROJECT_NOTE_PATHS.background, "structured"),
+      loadProject(project.id),
+      loadVaultOverview(project.id),
+      selectProjectModule("background", "structured"),
     ]);
   };
 
@@ -630,58 +704,151 @@ export function ProjectVaultView() {
         <FolderOpen size={13} aria-hidden="true" />
         <span>{title}</span>
       </div>
-      {items.map((item) => {
-        const active = selectedNotePath === item.path;
-        const isUnread = item.personId ? Boolean(personUnreadById.get(item.personId)) : false;
-        const shortName = item.path.split("/").pop() ?? item.path;
-        return (
-          <button
-            key={item.path}
-            type="button"
-            className={`tree-file-btn ${active ? "active" : ""}`}
-            onClick={() => {
-              setMobileTreeOpen(false);
-              void selectVaultNote(item.path);
-            }}
-          >
-            <FileText size={13} className="tree-file-icon" aria-hidden="true" />
-            <span className="tree-file-name">{shortName}</span>
-            {isUnread && <span className="dot-indicator dot-blue" aria-label="人物有新动态" />}
-            <span className="tree-file-ver num-tabular">v{item.version}</span>
-          </button>
-        );
-      })}
+      {items.length === 0 ? (
+        <p className="muted-copy tree-empty-hint">暂无已发布笔记</p>
+      ) : (
+        items.map((item) => {
+          const active = selectedNotePath === item.path;
+          const isUnread = item.personId ? Boolean(personUnreadById.get(item.personId)) : false;
+          const shortName = item.path.split("/").pop() ?? item.path;
+          return (
+            <button
+              key={item.path}
+              type="button"
+              className={`tree-file-btn ${active ? "active" : ""}`}
+              onClick={() => {
+                setMobileTreeOpen(false);
+                void selectVaultNote(item.path);
+              }}
+            >
+              <FileText size={13} className="tree-file-icon" aria-hidden="true" />
+              <span className="tree-file-name">{shortName}</span>
+              {isUnread && <span className="dot-indicator dot-blue" aria-label="人物有新动态" />}
+              <span className="tree-file-ver num-tabular">v{item.version}</span>
+            </button>
+          );
+        })
+      )}
     </div>
   );
 
   const renderStructuredBody = () => {
-    if (selectedNotePath === PROJECT_NOTE_PATHS.background) {
+    if (activeModule === "background") {
+      if (!truth && !tech && deterministicFacts.length === 0 && people.length === 0) {
+        return (
+          <div className="empty-module-card">
+            <h2 className="doc-h2">项目背景与核实事实尚未归档</h2>
+            <p className="muted-copy">
+              当前项目刚建立，尚无已发布事实或背景记录。去聊天室粘贴现场原话，系统将自动提取事实并回链原句。
+            </p>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setActiveNav("chat")}
+            >
+              <MessageSquareText size={14} aria-hidden="true" />
+              去聊天室导入原话
+            </button>
+          </div>
+        );
+      }
+
       return (
         <div className="doc-content-stack">
-          {truth && (
+          <section className="doc-section">
+            <h2 className="doc-h2">项目概览与当前真相</h2>
+            <p className="body-copy">
+              {truth?.summary ??
+                `项目「${project.name}${project.code ? ` (${project.code})` : ""}」已归档 ${deterministicFacts.length} 条可溯源事实与 ${people.length} 位相关人物。`}
+            </p>
+            <div className="kpi-grid-4">
+              <div className="kpi-tile">
+                <span className="kpi-tile-label">当前阶段</span>
+                <span className="kpi-tile-value">
+                  {truth?.projectStage ?? (project.currentStage || "新建待跟进")}
+                </span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-tile-label">预算口径</span>
+                <span className="kpi-tile-value">
+                  {truth?.budgetStatus ?? (project.estimatedAmount || "待补充")}
+                </span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-tile-label">已归档事实 / 材料</span>
+                <span className="kpi-tile-value num-tabular">
+                  {deterministicFacts.length} 条 / {vaultOverview?.materials.length ?? 0} 份
+                </span>
+              </div>
+              <div className="kpi-tile">
+                <span className="kpi-tile-label">业主 / 渠道</span>
+                <span className="kpi-tile-value">
+                  {project.ownerOrg || "待补充"}
+                  {project.channelOrg ? ` · ${project.channelOrg}` : ""}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {!truth && deterministicFacts.length > 0 && (
             <section className="doc-section">
-              <h2 className="doc-h2">项目概览与当前真相</h2>
-              <p className="body-copy">{truth.summary}</p>
-              <div className="kpi-grid-4">
-                <div className="kpi-tile">
-                  <span className="kpi-tile-label">当前阶段</span>
-                  <span className="kpi-tile-value">{truth.projectStage}</span>
-                </div>
-                <div className="kpi-tile">
-                  <span className="kpi-tile-label">预算口径</span>
-                  <span className="kpi-tile-value">{truth.budgetStatus}</span>
-                </div>
-                <div className="kpi-tile">
-                  <span className="kpi-tile-label">时间节点</span>
-                  <span className="kpi-tile-value">{truth.timelineOverview}</span>
-                </div>
-                <div className="kpi-tile">
-                  <span className="kpi-tile-label">业主 / 渠道</span>
-                  <span className="kpi-tile-value">
-                    {project?.ownerOrg}
-                    {project?.channelOrg ? ` · ${project.channelOrg}` : ""}
-                  </span>
-                </div>
+              <h2 className="doc-h2">已归档核实事实（点击溯源原句）</h2>
+              <div className="stack-list">
+                {deterministicFacts.map((fact) => (
+                  <article key={fact.id} className="fact-card">
+                    <div className="fact-card-head">
+                      <span className="badge badge-neutral">
+                        {FACT_CATEGORY_LABELS[fact.category] ?? fact.category}
+                      </span>
+                      <h4 className="fact-card-title">{fact.title}</h4>
+                    </div>
+                    <p className="fact-card-statement">{fact.statement}</p>
+                    {fact.relatedPeople.length > 0 && (
+                      <div className="fact-people-row">
+                        <WikilinkText text={fact.relatedPeople.map((p) => `[[${p}]]`).join(" ")} />
+                      </div>
+                    )}
+                    <div className="fact-anchors-row">
+                      {fact.anchors.map((anchor, idx) => (
+                        <button
+                          key={`${fact.id}-bg-${idx}`}
+                          type="button"
+                          className="anchor-jump-btn"
+                          onClick={() => void focusFactAnchor(fact, anchor)}
+                        >
+                          <MapPin size={12} aria-hidden="true" />
+                          <span>
+                            定位原话：{anchor.speaker ? `${anchor.speaker} · ` : ""}
+                            {anchor.timestamp || anchor.materialTitle}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {!truth && people.length > 0 && (
+            <section className="doc-section">
+              <h2 className="doc-h2">项目已识别人物</h2>
+              <div className="chip-wrap">
+                {people.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="effect-chip is-person"
+                    onClick={() => void jumpToPerson(p.id)}
+                  >
+                    {p.hasUnreadUpdate && (
+                      <span className="dot-indicator dot-blue" aria-hidden="true" />
+                    )}
+                    <span>
+                      [[{p.name}]]{p.org ? ` · ${p.org}` : ""}
+                    </span>
+                  </button>
+                ))}
               </div>
             </section>
           )}
@@ -728,7 +895,7 @@ export function ProjectVaultView() {
 
           {tech && (
             <section className="doc-section">
-              <h2 className="doc-h2">汐眼 S2 技术转译与能力边界</h2>
+              <h2 className="doc-h2">技术转译与能力边界</h2>
               <div className="table-scroll">
                 <table className="vault-table">
                   <thead>
@@ -825,7 +992,16 @@ export function ProjectVaultView() {
       );
     }
 
-    if (selectedNotePath === PROJECT_NOTE_PATHS.progress) {
+    if (activeModule === "progress") {
+      if (!roadmap && !drafts && snapshots.length === 0) {
+        return (
+          <div className="empty-module-card">
+            <h2 className="doc-h2">当前进展与历史快照为空</h2>
+            <p className="muted-copy">当前项目尚未生成推进路线、沟通草稿或历史版本快照。</p>
+          </div>
+        );
+      }
+
       return (
         <div className="doc-content-stack">
           {roadmap && (
@@ -873,105 +1049,120 @@ export function ProjectVaultView() {
             </section>
           )}
 
-          <section className="doc-section">
-            <h2 className="doc-h2">
-              <History size={16} aria-hidden="true" />
-              过往进度快照时间轴
-            </h2>
-            <div className="snapshot-timeline">
-              {snapshots.map((snap) => {
-                const expanded = expandedSnapId === snap.id;
-                return (
-                  <article key={snap.id} className="snapshot-item">
-                    <button
-                      type="button"
-                      className="snapshot-head"
-                      aria-expanded={expanded}
-                      onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
-                    >
-                      <div className="snapshot-head-left">
-                        <span className="num-tabular snapshot-time">
-                          {formatDateTime(snap.createdAt)}
-                        </span>
-                        <strong>{snap.triggerReason}</strong>
-                      </div>
-                      <div className="snapshot-head-right">
-                        <span className="badge badge-neutral">{snap.modelName}</span>
-                        {snap.policyViolationsIntercepted > 0 && (
-                          <span className="badge badge-warn num-tabular">
-                            拦截 {snap.policyViolationsIntercepted} 次
+          {snapshots.length > 0 && (
+            <section className="doc-section">
+              <h2 className="doc-h2">
+                <History size={16} aria-hidden="true" />
+                过往进度快照时间轴
+              </h2>
+              <div className="snapshot-timeline">
+                {snapshots.map((snap) => {
+                  const expanded = expandedSnapId === snap.id;
+                  return (
+                    <article key={snap.id} className="snapshot-item">
+                      <button
+                        type="button"
+                        className="snapshot-head"
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
+                      >
+                        <div className="snapshot-head-left">
+                          <span className="num-tabular snapshot-time">
+                            {formatDateTime(snap.createdAt)}
                           </span>
-                        )}
-                      </div>
-                    </button>
-                    {expanded && (
-                      <div className="snapshot-diff-body">
-                        {snap.diffSummary.length > 0 ? (
-                          snap.diffSummary.map((d) => (
-                            <div key={d.cardType} className="snapshot-diff-row">
-                              <span
-                                className={`badge ${
-                                  d.changeType === "unchanged" ? "badge-neutral" : "badge-brand"
-                                }`}
-                              >
-                                {d.changeType}
-                              </span>
-                              <span>
-                                <strong>{d.cardTitle}</strong>：{d.summary}
-                              </span>
-                            </div>
-                          ))
-                        ) : (
-                          <p className="muted-copy">初始基线快照（无上一版本差异）。</p>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          </section>
+                          <strong>{snap.triggerReason}</strong>
+                        </div>
+                        <div className="snapshot-head-right">
+                          <span className="badge badge-neutral">{snap.modelName}</span>
+                          {snap.policyViolationsIntercepted > 0 && (
+                            <span className="badge badge-warn num-tabular">
+                              拦截 {snap.policyViolationsIntercepted} 次
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      {expanded && (
+                        <div className="snapshot-diff-body">
+                          {snap.diffSummary.length > 0 ? (
+                            snap.diffSummary.map((d) => (
+                              <div key={d.cardType} className="snapshot-diff-row">
+                                <span
+                                  className={`badge ${
+                                    d.changeType === "unchanged" ? "badge-neutral" : "badge-brand"
+                                  }`}
+                                >
+                                  {d.changeType}
+                                </span>
+                                <span>
+                                  <strong>{d.cardTitle}</strong>：{d.summary}
+                                </span>
+                              </div>
+                            ))
+                          ) : (
+                            <p className="muted-copy">初始基线快照（无上一版本差异）。</p>
+                          )}
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
         </div>
       );
     }
 
-    if (selectedNotePath === PROJECT_NOTE_PATHS.people) {
+    if (activeModule === "people") {
+      if (people.length === 0 && !stakeholder) {
+        return (
+          <div className="empty-module-card">
+            <h2 className="doc-h2">涉及人员与口径红线为空</h2>
+            <p className="muted-copy">当前项目尚未识别相关人物或沟通口径红线。</p>
+          </div>
+        );
+      }
+
       return (
         <div className="doc-content-stack">
           <section className="doc-section">
             <h2 className="doc-h2">本项目涉及人员</h2>
-            <div className="people-cards-grid">
-              {people.map((person) => (
-                <article
-                  key={person.id}
-                  className={`person-summary-card ${person.hasRedlineAlert ? "has-alert" : ""}`}
-                >
-                  <div className="person-summary-head">
-                    <div>
-                      <h3 className="person-summary-name">{person.name}</h3>
-                      <span className="muted-copy">{person.org}</span>
-                    </div>
-                    <div className="chip-wrap">
-                      {person.hasUnreadUpdate && (
-                        <span className="micro-tag micro-tag-blue">新动态</span>
-                      )}
-                      {person.hasRedlineAlert && (
-                        <span className="micro-tag micro-tag-red">红线</span>
-                      )}
-                    </div>
-                  </div>
-                  <p className="body-copy">{person.stance}</p>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void jumpToPerson(person.id)}
+            {people.length === 0 ? (
+              <p className="muted-copy">暂无涉及人员。</p>
+            ) : (
+              <div className="people-cards-grid">
+                {people.map((person) => (
+                  <article
+                    key={person.id}
+                    className={`person-summary-card ${person.hasRedlineAlert ? "has-alert" : ""}`}
                   >
-                    <Users size={13} aria-hidden="true" />
-                    在人物组织网中打开
-                  </button>
-                </article>
-              ))}
-            </div>
+                    <div className="person-summary-head">
+                      <div>
+                        <h3 className="person-summary-name">{person.name}</h3>
+                        <span className="muted-copy">{person.org}</span>
+                      </div>
+                      <div className="chip-wrap">
+                        {person.hasUnreadUpdate && (
+                          <span className="micro-tag micro-tag-blue">新动态</span>
+                        )}
+                        {person.hasRedlineAlert && (
+                          <span className="micro-tag micro-tag-red">红线</span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="body-copy">{person.stance}</p>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void jumpToPerson(person.id)}
+                    >
+                      <Users size={13} aria-hidden="true" />
+                      在人物组织网中打开
+                    </button>
+                  </article>
+                ))}
+              </div>
+            )}
           </section>
 
           {stakeholder && (
@@ -1018,11 +1209,9 @@ export function ProjectVaultView() {
       >
         <div className="vault-tree-head">
           <div>
-            <span className="project-code num-tabular">{project?.code ?? "CT-26114"}</span>
-            <h2 className="tree-project-title">{project?.name ?? "砚湖水库"}</h2>
-            {project?.currentStage && (
-              <div className="tree-project-sub">{project.currentStage}</div>
-            )}
+            {project.code && <span className="project-code num-tabular">{project.code}</span>}
+            <h2 className="tree-project-title">{project.name}</h2>
+            {project.currentStage && <div className="tree-project-sub">{project.currentStage}</div>}
           </div>
           <button
             type="button"
@@ -1035,9 +1224,10 @@ export function ProjectVaultView() {
         </div>
 
         <div className="vault-tree-scroll">
-          {renderTreeGroup("projects/CT-26114-yanhu", groupedNotes.projectNotes)}
-          {renderTreeGroup("_rules", groupedNotes.ruleNotes)}
-          {renderTreeGroup("people", groupedNotes.peopleNotes)}
+          {renderTreeGroup(`projects/${project.code || project.id}`, groupedNotes.projectNotes)}
+          {groupedNotes.ruleNotes.length > 0 && renderTreeGroup("_rules", groupedNotes.ruleNotes)}
+          {groupedNotes.peopleNotes.length > 0 &&
+            renderTreeGroup("people", groupedNotes.peopleNotes)}
         </div>
       </aside>
 
@@ -1052,7 +1242,10 @@ export function ProjectVaultView() {
               <FolderOpen size={14} aria-hidden="true" />
               目录
             </button>
-            <span className="doc-path-text">{selectedNotePath}</span>
+            <span className="doc-path-text">
+              {selectedNotePath ??
+                `projects/${project.code || project.id}/${PROJECT_MODULES.find((m) => m.key === activeModule)?.label ?? ""}`}
+            </span>
             {selectedNoteDetail && (
               <span className="badge badge-neutral num-tabular">v{selectedNoteDetail.version}</span>
             )}
@@ -1061,7 +1254,7 @@ export function ProjectVaultView() {
             )}
           </div>
 
-          {canShowStructured && (
+          {viewingProjectModule && (
             <fieldset className="seg-group fieldset-bare" aria-label="笔记显示模式">
               <button
                 type="button"
@@ -1076,6 +1269,7 @@ export function ProjectVaultView() {
                 type="button"
                 className={`seg-tab ${projectViewMode === "markdown" ? "seg-tab--active" : ""}`}
                 aria-pressed={projectViewMode === "markdown"}
+                disabled={!activeModuleNote && !selectedNoteDetail}
                 onClick={() => setProjectViewMode("markdown")}
               >
                 <FileCode2 size={13} aria-hidden="true" />
@@ -1085,14 +1279,14 @@ export function ProjectVaultView() {
           )}
         </header>
 
-        {canShowStructured && (
+        {viewingProjectModule && (
           <nav className="vault-module-bar" aria-label="项目详情四大模块">
             {PROJECT_MODULES.map((mod) => (
               <button
-                key={mod.path}
+                key={mod.key}
                 type="button"
-                className={`vault-module-tab ${selectedNotePath === mod.path ? "active" : ""}`}
-                onClick={() => void selectVaultNote(mod.path, projectViewMode)}
+                className={`vault-module-tab ${activeModule === mod.key ? "active" : ""}`}
+                onClick={() => void selectProjectModule(mod.key, projectViewMode)}
               >
                 {mod.label}
               </button>
@@ -1102,17 +1296,20 @@ export function ProjectVaultView() {
 
         <div
           className={`vault-doc-scroller ${
-            canShowStructured &&
-            projectViewMode === "structured" &&
-            selectedNotePath === PROJECT_NOTE_PATHS.facts
+            viewingProjectModule && projectViewMode === "structured" && activeModule === "facts"
               ? "is-facts-split"
               : ""
           }`}
         >
           {loadingNoteDetail && !selectedNoteDetail ? (
             <p className="muted-copy pad-lg">正在读取笔记…</p>
-          ) : canShowStructured && projectViewMode === "structured" ? (
+          ) : viewingProjectModule && projectViewMode === "structured" ? (
             renderStructuredBody()
+          ) : !selectedNoteDetail ? (
+            <div className="empty-module-card pad-lg">
+              <h2 className="doc-h2">该模块尚未生成 Markdown 文件</h2>
+              <p className="muted-copy">归档新材料后将自动发布该模块的只读发布版本。</p>
+            </div>
           ) : (
             <div className="markdown-editor-shell">
               <div className="markdown-editor-bar">

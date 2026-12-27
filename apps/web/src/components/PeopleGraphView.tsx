@@ -4,6 +4,8 @@ import {
   CheckCheck,
   FileCode2,
   FolderKanban,
+  MapPin,
+  MessageSquareText,
   Minus,
   Plus,
   RotateCcw,
@@ -13,13 +15,15 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
-import { patchVaultNote } from "../lib/api";
 import {
-  DEFAULT_PROJECT_ID,
-  PROJECT_NOTE_PATHS,
-  useWorkspaceStore,
-} from "../store/useWorkspaceStore";
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { patchVaultNote } from "../lib/api";
+import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { WikilinkText } from "./WikilinkText";
 
 interface NodePos {
@@ -27,7 +31,7 @@ interface NodePos {
   y: number;
 }
 
-const DEFAULT_POSITIONS: Record<string, NodePos> = {
+const PRESET_POSITIONS: Record<string, NodePos> = {
   "proj:scene-c-yanhu": { x: 34, y: 54 },
   "proj:cross-ct-26110": { x: 78, y: 48 },
   "person-qiu-zhuren": { x: 18, y: 20 },
@@ -43,16 +47,6 @@ const ROLE_LABELS: Record<PersonRoleType, string> = {
   internal: "内部协同",
   sales: "沧汀销售",
 };
-
-function getInitialPos(id: string, fallbackIdx: number): NodePos {
-  const preset = DEFAULT_POSITIONS[id];
-  if (preset) return preset;
-  const angle = (fallbackIdx * 1.1 + 0.6) % (Math.PI * 2);
-  return {
-    x: Math.min(88, Math.max(14, Math.round(50 + Math.cos(angle) * 34))),
-    y: Math.min(84, Math.max(16, Math.round(50 + Math.sin(angle) * 32))),
-  };
-}
 
 function getInitials(name: string): string {
   const cleaned = name.replace(/[（(][^）)]*[）)]/g, "").trim();
@@ -70,6 +64,8 @@ function roleBadgeClass(roleType: PersonRoleType): string {
 
 export function PeopleGraphView() {
   const {
+    projects,
+    project,
     peopleGraph,
     graphFilters,
     selectedPersonId,
@@ -80,12 +76,13 @@ export function PeopleGraphView() {
     markPersonRead,
     markAllRead,
     jumpToVaultNote,
+    focusEvidenceQuote,
+    setActiveNav,
     pushToast,
-    project,
   } = useWorkspaceStore();
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const [nodePositions, setNodePositions] = useState<Record<string, NodePos>>(DEFAULT_POSITIONS);
+  const [customPositions, setCustomPositions] = useState<Record<string, NodePos>>({});
   const [zoom, setZoom] = useState<number>(1);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
@@ -121,7 +118,55 @@ export function PeopleGraphView() {
   const edges = peopleGraph?.edges ?? [];
   const stats = peopleGraph?.stats ?? { totalPeople: 0, unreadCount: 0, redlineAlertCount: 0 };
 
-  const resolvePos = (id: string, idx = 0): NodePos => nodePositions[id] ?? getInitialPos(id, idx);
+  const filterProjects = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>();
+    for (const p of projects) {
+      map.set(p.id, { id: p.id, label: p.code ? `${p.code} ${p.name}` : p.name });
+    }
+    for (const pn of projectNodes) {
+      if (!map.has(pn.projectId)) {
+        map.set(pn.projectId, {
+          id: pn.projectId,
+          label: pn.code ? `${pn.code} ${pn.name}` : pn.name,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [projects, projectNodes]);
+
+  const computedPositions = useMemo(() => {
+    const map: Record<string, NodePos> = {};
+    projectNodes.forEach((pn, idx) => {
+      if (PRESET_POSITIONS[pn.id]) {
+        map[pn.id] = PRESET_POSITIONS[pn.id];
+      } else {
+        const count = Math.max(1, projectNodes.length);
+        const x = count === 1 ? 36 : Math.round(24 + (idx / (count - 1)) * 52);
+        const y = count === 1 ? 50 : idx % 2 === 0 ? 44 : 58;
+        map[pn.id] = { x, y };
+      }
+    });
+    people.forEach((person, idx) => {
+      if (PRESET_POSITIONS[person.id]) {
+        map[person.id] = PRESET_POSITIONS[person.id];
+      } else {
+        const count = Math.max(1, people.length);
+        if (count === 1) {
+          map[person.id] = { x: 66, y: 50 };
+        } else {
+          const angle = (idx / count) * Math.PI * 2 - Math.PI / 3;
+          map[person.id] = {
+            x: Math.min(86, Math.max(14, Math.round(52 + Math.cos(angle) * 30))),
+            y: Math.min(82, Math.max(18, Math.round(50 + Math.sin(angle) * 30))),
+          };
+        }
+      }
+    });
+    return map;
+  }, [projectNodes, people]);
+
+  const resolvePos = (id: string): NodePos =>
+    customPositions[id] ?? computedPositions[id] ?? { x: 50, y: 50 };
 
   const focusNodeId = hoveredNodeId ?? selectedPersonId;
   const connectedNodeIds = new Set<string>();
@@ -149,21 +194,19 @@ export function PeopleGraphView() {
       x: Math.min(91, Math.max(9, xPct)),
       y: Math.min(86, Math.max(12, yPct)),
     };
-    const prev = nodePositions[id] ?? getInitialPos(id, 0);
+    const prev = resolvePos(id);
     if (Math.hypot(clamped.x - prev.x, clamped.y - prev.y) > 0.7) {
       dragMovedRef.current = true;
     }
-    setNodePositions((curr) => ({ ...curr, [id]: clamped }));
+    setCustomPositions((curr) => ({ ...curr, [id]: clamped }));
   };
 
   const handlePointerUp = (id: string, isProject: boolean, projectId?: string) => {
     const moved = dragMovedRef.current;
     setDraggingId(null);
     if (!moved) {
-      if (isProject && projectId === DEFAULT_PROJECT_ID) {
-        void jumpToVaultNote(PROJECT_NOTE_PATHS.background, "structured");
-      } else if (isProject) {
-        void jumpToVaultNote(PROJECT_NOTE_PATHS.background, "structured");
+      if (isProject && projectId) {
+        void jumpToVaultNote(projectId, "structured");
       } else {
         void selectPerson(id);
       }
@@ -172,7 +215,8 @@ export function PeopleGraphView() {
 
   const handleAppendMemo = async () => {
     const person = selectedPersonDetail?.person;
-    if (!person || !memoInput.trim()) return;
+    const targetProjectId = project?.id ?? person?.linkedProjects[0]?.projectId;
+    if (!person || !targetProjectId || !memoInput.trim()) return;
     setSavingMemo(true);
     setMemoStatus(null);
     try {
@@ -184,7 +228,7 @@ export function PeopleGraphView() {
         hour12: false,
       });
       const res = await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        projectId: targetProjectId,
         path: person.notePath,
         operation: "append_section",
         heading: "手动补充批注",
@@ -208,6 +252,14 @@ export function PeopleGraphView() {
   };
 
   const selectedPerson: PersonProfile | null = selectedPersonDetail?.person ?? null;
+  const recentMentions = selectedPersonDetail?.recentMentions ?? [];
+  const hasActiveFilters = Boolean(
+    graphFilters.projectId ||
+      graphFilters.roleType ||
+      graphFilters.onlyUnread ||
+      graphFilters.onlyAlert ||
+      graphFilters.q.trim(),
+  );
 
   return (
     <div className="people-view">
@@ -222,20 +274,16 @@ export function PeopleGraphView() {
               >
                 全部项目
               </button>
-              <button
-                type="button"
-                className={`chip ${graphFilters.projectId === "scene-c-yanhu" ? "active" : ""}`}
-                onClick={() => void setGraphFilters({ projectId: "scene-c-yanhu" })}
-              >
-                CT-26114 砚湖水库
-              </button>
-              <button
-                type="button"
-                className={`chip ${graphFilters.projectId === "cross-ct-26110" ? "active" : ""}`}
-                onClick={() => void setGraphFilters({ projectId: "cross-ct-26110" })}
-              >
-                CT-26110 望桐桥
-              </button>
+              {filterProjects.map((fp) => (
+                <button
+                  key={fp.id}
+                  type="button"
+                  className={`chip ${graphFilters.projectId === fp.id ? "active" : ""}`}
+                  onClick={() => void setGraphFilters({ projectId: fp.id })}
+                >
+                  {fp.label}
+                </button>
+              ))}
             </fieldset>
 
             <select
@@ -250,6 +298,7 @@ export function PeopleGraphView() {
               <option value="owner_decision">业主决策</option>
               <option value="owner_ops">一线运行</option>
               <option value="channel_partner">渠道代理</option>
+              <option value="internal">内部协同</option>
               <option value="sales">沧汀销售</option>
             </select>
 
@@ -327,7 +376,7 @@ export function PeopleGraphView() {
               className="btn btn-ghost btn-sm"
               title="重置节点位置与缩放"
               onClick={() => {
-                setNodePositions(DEFAULT_POSITIONS);
+                setCustomPositions({});
                 setZoom(1);
               }}
             >
@@ -373,7 +422,6 @@ export function PeopleGraphView() {
                 })}
               </svg>
 
-              {/* Edge Labels rendered as crisp HTML pills at Bezier midpoints */}
               {edges.map((edge) => {
                 const s = resolvePos(edge.source);
                 const t = resolvePos(edge.target);
@@ -396,9 +444,8 @@ export function PeopleGraphView() {
                 );
               })}
 
-              {/* Project Hub Nodes */}
-              {projectNodes.map((pn, idx) => {
-                const pos = resolvePos(pn.id, idx + 4);
+              {projectNodes.map((pn) => {
+                const pos = resolvePos(pn.id);
                 return (
                   <button
                     key={pn.id}
@@ -413,7 +460,7 @@ export function PeopleGraphView() {
                   >
                     <span className="project-node-top">
                       <FolderKanban size={13} aria-hidden="true" />
-                      <span className="project-node-code num-tabular">{pn.code}</span>
+                      {pn.code && <span className="project-node-code num-tabular">{pn.code}</span>}
                       {pn.isCrossProject && (
                         <span className="micro-tag micro-tag-warn">跨项目隔离</span>
                       )}
@@ -423,9 +470,8 @@ export function PeopleGraphView() {
                 );
               })}
 
-              {/* Person Circular Nodes */}
-              {people.map((person, idx) => {
-                const pos = resolvePos(person.id, idx);
+              {people.map((person) => {
+                const pos = resolvePos(person.id);
                 const isSelected = selectedPersonId === person.id;
                 const isDimmed = Boolean(hoveredNodeId && !connectedNodeIds.has(person.id));
 
@@ -482,22 +528,37 @@ export function PeopleGraphView() {
 
               {people.length === 0 && (
                 <div className="graph-empty">
-                  <p className="muted-copy">当前筛选条件下没有匹配的人物节点。</p>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() =>
-                      void setGraphFilters({
-                        projectId: "",
-                        roleType: "",
-                        onlyUnread: false,
-                        onlyAlert: false,
-                        q: "",
-                      })
-                    }
-                  >
-                    清空筛选条件
-                  </button>
+                  <p className="muted-copy">
+                    {hasActiveFilters
+                      ? "当前筛选条件下没有匹配的人物节点。"
+                      : "当前工作区尚无人物档案，在聊天室粘贴包含现场人员的原话后将自动建档并点亮蓝点。"}
+                  </p>
+                  {hasActiveFilters ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        void setGraphFilters({
+                          projectId: "",
+                          roleType: "",
+                          onlyUnread: false,
+                          onlyAlert: false,
+                          q: "",
+                        })
+                      }
+                    >
+                      清空筛选条件
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => setActiveNav("chat")}
+                    >
+                      <MessageSquareText size={14} aria-hidden="true" />
+                      去聊天室导入原话
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -523,7 +584,6 @@ export function PeopleGraphView() {
         </div>
       </div>
 
-      {/* Right Obsidian Person Inspector Drawer (write-solver drawer skeleton) */}
       {selectedPersonId && (
         <aside className="person-drawer" aria-label="人物知识卡片">
           <div className="drawer-header">
@@ -622,6 +682,42 @@ export function PeopleGraphView() {
                     </div>
                   )}
 
+                  {recentMentions.length > 0 && (
+                    <section className="drawer-section">
+                      <h3 className="drawer-section-title">最近原话提及与溯源</h3>
+                      <div className="stack-list">
+                        {recentMentions.map((mention, idx) => (
+                          <div key={`${mention.materialId}-${idx}`} className="recent-mention-item">
+                            <div className="recent-mention-meta">
+                              <span className="num-tabular">{mention.timestamp || "原话"}</span>
+                              <span>{mention.materialTitle}</span>
+                            </div>
+                            <p className="recent-mention-quote">{mention.quote}</p>
+                            <button
+                              type="button"
+                              className="anchor-jump-btn"
+                              onClick={() =>
+                                void focusEvidenceQuote(
+                                  {
+                                    materialId: mention.materialId,
+                                    materialTitle: mention.materialTitle,
+                                    quote: mention.quote,
+                                    speaker: mention.speaker,
+                                    timestamp: mention.timestamp,
+                                  },
+                                  mention.projectId,
+                                )
+                              }
+                            >
+                              <MapPin size={12} aria-hidden="true" />
+                              <span>跳转到原文高亮</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
                   <section className="drawer-section">
                     <h3 className="drawer-section-title">立场与核心诉求</h3>
                     <p className="body-copy">{selectedPerson.stance}</p>
@@ -668,12 +764,12 @@ export function PeopleGraphView() {
                           key={lp.projectId}
                           type="button"
                           className={`linked-project-row ${lp.isCrossProject ? "is-cross" : ""}`}
-                          onClick={() =>
-                            void jumpToVaultNote(PROJECT_NOTE_PATHS.background, "structured")
-                          }
+                          onClick={() => void jumpToVaultNote(lp.projectId, "structured")}
                         >
                           <div className="linked-project-main">
-                            <span className="project-code num-tabular">[[{lp.projectCode}]]</span>
+                            {lp.projectCode && (
+                              <span className="project-code num-tabular">[[{lp.projectCode}]]</span>
+                            )}
                             <span className="linked-project-name">{lp.projectName}</span>
                           </div>
                           <span className="linked-project-rel">
@@ -693,9 +789,7 @@ export function PeopleGraphView() {
                           <button
                             type="button"
                             className="btn btn-sm btn-ghost"
-                            onClick={() =>
-                              void jumpToVaultNote(PROJECT_NOTE_PATHS.progress, "structured")
-                            }
+                            onClick={() => void jumpToVaultNote("progress", "structured")}
                           >
                             编辑草稿
                           </button>

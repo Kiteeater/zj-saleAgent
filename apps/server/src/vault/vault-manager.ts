@@ -34,13 +34,24 @@ import {
   type VaultRevisionRow,
   agentRuns,
   peopleProfiles,
+  personProjectMemberships,
   projects,
   sourceMaterials,
+  structuredFacts,
   vaultNotes,
   vaultRevisions,
 } from "../db/schema.js";
 import { persistVaultCards } from "../db/seed.js";
 import { inferMaterialMetadata } from "./file-parser.js";
+import {
+  assertNoSymlinkEscape,
+  assertSafeVaultRelativePath,
+  inferModuleKeyFromPath,
+  isReservedInternalVaultPath,
+  readVerifiedPublishedNoteContent,
+  sha256Hex,
+  stableNoteIdForPath,
+} from "./publish-service.js";
 
 const MANUAL_ANNOTATION_MARKER = "## 手动补充批注";
 
@@ -90,15 +101,7 @@ export interface ApplyVaultPatchResult {
 }
 
 export function normalizeVaultPath(relPath: string): string {
-  const cleaned = relPath.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-  if (!cleaned) {
-    throw new Error("Vault 文件路径不能为空");
-  }
-  const segments = cleaned.split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
-    throw new Error(`非法 Vault 文件路径：${relPath}`);
-  }
-  const normalized = segments.join("/");
+  const normalized = assertSafeVaultRelativePath(relPath);
   return normalized.endsWith(".md") ? normalized : `${normalized}.md`;
 }
 
@@ -106,9 +109,7 @@ export function resolveDiskVaultPath(relPath: string): string {
   const normalized = normalizeVaultPath(relPath);
   const vaultRoot = path.resolve(getVaultDir());
   const fullPath = path.resolve(vaultRoot, normalized);
-  if (!fullPath.startsWith(vaultRoot + path.sep)) {
-    throw new Error(`禁止越界访问 Vault 目录之外的文件：${relPath}`);
-  }
+  assertNoSymlinkEscape(vaultRoot, fullPath);
   return fullPath;
 }
 
@@ -755,6 +756,7 @@ function renderProjectFactsNote(
   facts: DeterministicFactItem[],
 ): string {
   const categoryName = {
+    confirmed_fact: "核实事实",
     conflict_ruling: "冲突裁决",
     redline_rule: "口径红线",
     capability_boundary: "能力边界",
@@ -896,14 +898,25 @@ function upsertVaultNote(params: {
   const now = Date.now();
 
   if (!existing) {
+    const moduleKey = inferModuleKeyFromPath(normalizedPath, params.category);
+    const noteId = stableNoteIdForPath(
+      normalizedPath,
+      params.category,
+      params.projectId,
+      params.personId,
+    );
+    const contentHash = sha256Hex(finalContent);
     db.insert(vaultNotes)
       .values({
         path: normalizedPath,
+        noteId,
         projectId: params.projectId,
         personId: params.personId,
         category: params.category,
+        moduleKey,
         title: params.title,
         content: finalContent,
+        contentHash,
         tags: params.tags,
         wikilinks,
         manualOverride: params.manualOverride ?? false,
@@ -919,6 +932,7 @@ function upsertVaultNote(params: {
         projectId: params.projectId,
         source: params.source,
         summary: params.summary,
+        contentHash,
         beforeExcerpt: "",
         afterExcerpt: finalContent.slice(0, 260),
         createdAt: now,
@@ -928,7 +942,6 @@ function upsertVaultNote(params: {
   }
 
   if (existing.content === finalContent && existing.title === params.title) {
-    // Still ensure physical disk file is present (e.g. fresh container / cleaned folder)
     const fullPath = resolveDiskVaultPath(normalizedPath);
     if (!fs.existsSync(fullPath)) {
       writeDiskNote(normalizedPath, finalContent);
@@ -937,13 +950,16 @@ function upsertVaultNote(params: {
   }
 
   const nextVersion = existing.version + 1;
+  const contentHash = sha256Hex(finalContent);
   db.update(vaultNotes)
     .set({
       projectId: params.projectId,
       personId: params.personId,
       category: params.category,
+      moduleKey: existing.moduleKey ?? inferModuleKeyFromPath(normalizedPath, params.category),
       title: params.title,
       content: finalContent,
+      contentHash,
       tags: params.tags,
       wikilinks,
       manualOverride: params.manualOverride ?? false,
@@ -961,6 +977,7 @@ function upsertVaultNote(params: {
       projectId: params.projectId,
       source: params.source,
       summary: params.summary,
+      contentHash,
       beforeExcerpt: existing.content.slice(0, 260),
       afterExcerpt: finalContent.slice(0, 260),
       createdAt: now,
@@ -1243,10 +1260,33 @@ export function syncObsidianVaultFromRun(params: {
   const vaultRoot = getVaultDir();
 
   if (resetVault) {
-    db.delete(vaultNotes).run();
-    db.delete(vaultRevisions).run();
-    db.delete(peopleProfiles).run();
-    fs.rmSync(vaultRoot, { recursive: true, force: true });
+    const projectNotes = db
+      .select()
+      .from(vaultNotes)
+      .where(eq(vaultNotes.projectId, project.id))
+      .all();
+    for (const n of projectNotes) {
+      db.delete(vaultNotes).where(eq(vaultNotes.path, n.path)).run();
+    }
+    db.delete(vaultRevisions).where(eq(vaultRevisions.projectId, project.id)).run();
+    const allPeople = db.select().from(peopleProfiles).all();
+    for (const p of allPeople) {
+      const onlyThisProject = p.linkedProjects.every(
+        (lp) => lp.projectId === project.id || lp.isCrossProject,
+      );
+      if (onlyThisProject) {
+        db.delete(peopleProfiles).where(eq(peopleProfiles.id, p.id)).run();
+        db.delete(vaultNotes).where(eq(vaultNotes.path, p.notePath)).run();
+        const diskFile = path.resolve(vaultRoot, p.notePath);
+        if (fs.existsSync(diskFile)) {
+          fs.rmSync(diskFile, { force: true });
+        }
+      }
+    }
+    const projDiskDir = path.resolve(vaultRoot, projectVaultFolder(project));
+    if (fs.existsSync(projDiskDir)) {
+      fs.rmSync(projDiskDir, { recursive: true, force: true });
+    }
     fs.mkdirSync(vaultRoot, { recursive: true });
   }
 
@@ -1493,21 +1533,66 @@ export function getLatestCompletedVault(projectId: string): KnowledgeVault | nul
   return latestRun?.vaultSnapshot ?? null;
 }
 
-export function getVaultTree(projectId?: string): VaultNoteMeta[] {
-  const rows = db.select().from(vaultNotes).orderBy(asc(vaultNotes.path)).all();
-  const filtered = projectId
-    ? rows.filter(
-        (r) => r.projectId === null || r.projectId === projectId || r.category === "people",
-      )
-    : rows;
-  return filtered.map(({ content: _c, ...meta }) => meta);
+function toNoteMeta(row: VaultNoteRow): VaultNoteMeta {
+  const { content: _c, releaseFilePath: _r, ...rest } = row;
+  return {
+    ...rest,
+    noteId: row.noteId ?? stableNoteIdForPath(row.path, row.category, row.projectId, row.personId),
+    moduleKey: row.moduleKey ?? inferModuleKeyFromPath(row.path, row.category),
+    contentHash: row.contentHash ?? null,
+    publishedRevisionId: row.publishedRevisionId ?? null,
+    frozen: Boolean(row.frozen),
+  };
 }
 
-export function getVaultNote(relPath: string): VaultNoteDetail | null {
-  const normalized = normalizeVaultPath(relPath);
-  const row = db.select().from(vaultNotes).where(eq(vaultNotes.path, normalized)).get();
+export function getVaultTree(projectId?: string): VaultNoteMeta[] {
+  const rows = db
+    .select()
+    .from(vaultNotes)
+    .orderBy(asc(vaultNotes.path))
+    .all()
+    .filter((r) => !isReservedInternalVaultPath(r.path));
+
+  if (!projectId) {
+    return rows.map(toNoteMeta);
+  }
+
+  const linkedPersonIds = new Set(
+    db
+      .select()
+      .from(peopleProfiles)
+      .all()
+      .filter((p) =>
+        p.linkedProjects.some((lp) => lp.projectId === projectId || lp.projectCode === projectId),
+      )
+      .map((p) => p.id),
+  );
+
+  const filtered = rows.filter((r) => {
+    if (r.category === "rules") return r.projectId === null;
+    if (r.category === "projects") return r.projectId === projectId;
+    if (r.category === "people") {
+      return Boolean(r.personId && linkedPersonIds.has(r.personId));
+    }
+    return r.projectId === projectId;
+  });
+  return filtered.map(toNoteMeta);
+}
+
+export function getVaultNote(relPathOrId: string): VaultNoteDetail | null {
+  let row: VaultNoteRow | undefined;
+  if (relPathOrId.startsWith("note-") && !relPathOrId.includes("/")) {
+    row = db.select().from(vaultNotes).where(eq(vaultNotes.noteId, relPathOrId)).get();
+  } else {
+    const normalized = normalizeVaultPath(relPathOrId);
+    row = db.select().from(vaultNotes).where(eq(vaultNotes.path, normalized)).get();
+  }
   if (!row) return null;
-  return row;
+  const content = readVerifiedPublishedNoteContent(row);
+  return {
+    ...toNoteMeta(row),
+    content,
+  };
 }
 
 export function getPeopleGraph(filters?: {
@@ -1561,6 +1646,14 @@ export function getPeopleGraph(filters?: {
 
   for (const person of filtered) {
     for (const lp of person.linkedProjects) {
+      if (
+        filters?.projectId &&
+        lp.projectId !== filters.projectId &&
+        lp.projectCode !== filters.projectId &&
+        !lp.isCrossProject
+      ) {
+        continue;
+      }
       const nodeId = `proj:${lp.projectId}`;
       if (!projectNodeMap.has(nodeId)) {
         projectNodeMap.set(nodeId, {
@@ -1630,6 +1723,17 @@ export function getPersonDetail(personIdOrSlug: string): {
   note: VaultNoteDetail | null;
   relatedDrafts: IsolatedDraftItem[];
   recentRevisions: VaultRevisionItem[];
+  recentMentions: Array<{
+    projectId: string;
+    materialId: string;
+    materialTitle: string;
+    quote: string;
+    speaker?: string;
+    timestamp?: string;
+    lineStart: number | null;
+    startOffset: number | null;
+    endOffset: number | null;
+  }>;
 } | null {
   const person = findPersonRow(personIdOrSlug);
   if (!person) return null;
@@ -1645,10 +1749,83 @@ export function getPersonDetail(personIdOrSlug: string): {
     .limit(10)
     .all();
 
-  return { person, note, relatedDrafts, recentRevisions };
+  const memberships = db
+    .select()
+    .from(personProjectMemberships)
+    .where(eq(personProjectMemberships.personId, person.id))
+    .orderBy(desc(personProjectMemberships.updatedAt))
+    .all();
+
+  const recentMentions: Array<{
+    projectId: string;
+    materialId: string;
+    materialTitle: string;
+    quote: string;
+    speaker?: string;
+    timestamp?: string;
+    lineStart: number | null;
+    startOffset: number | null;
+    endOffset: number | null;
+  }> = [];
+  const seenMentionKey = new Set<string>();
+  for (const mem of memberships) {
+    for (const ev of mem.evidenceJson) {
+      const k = `${mem.projectId}:${ev.materialId}:${ev.quote}`;
+      if (seenMentionKey.has(k)) continue;
+      seenMentionKey.add(k);
+      recentMentions.push({
+        projectId: mem.projectId,
+        materialId: ev.materialId,
+        materialTitle: ev.materialTitle,
+        quote: ev.quote,
+        speaker: ev.speaker,
+        timestamp: ev.timestamp,
+        lineStart: ev.lineStart,
+        startOffset: ev.startOffset,
+        endOffset: ev.endOffset,
+      });
+    }
+  }
+  const linkedProjectIds = new Set(person.linkedProjects.map((lp) => lp.projectId));
+  const personFacts = db
+    .select()
+    .from(structuredFacts)
+    .orderBy(desc(structuredFacts.createdAt))
+    .all()
+    .filter(
+      (f) =>
+        linkedProjectIds.has(f.projectId) &&
+        (f.relatedPeople.includes(person.name) ||
+          person.aliases.some((a) => f.relatedPeople.includes(a))),
+    );
+  for (const fact of personFacts) {
+    for (const ev of fact.evidenceJson) {
+      const k = `${fact.projectId}:${ev.materialId}:${ev.quote}`;
+      if (seenMentionKey.has(k)) continue;
+      seenMentionKey.add(k);
+      recentMentions.push({
+        projectId: fact.projectId,
+        materialId: ev.materialId,
+        materialTitle: ev.materialTitle,
+        quote: ev.quote,
+        speaker: ev.speaker,
+        timestamp: ev.timestamp,
+        lineStart: ev.lineStart,
+        startOffset: ev.startOffset,
+        endOffset: ev.endOffset,
+      });
+    }
+  }
+
+  return { person, note, relatedDrafts, recentRevisions, recentMentions };
 }
 
-function setPersonReadState(person: PersonProfileRow, unread: boolean, summary: string | null) {
+function setPersonReadState(
+  person: PersonProfileRow,
+  unread: boolean,
+  summary: string | null,
+  projectId?: string,
+) {
   const now = Date.now();
   db.update(peopleProfiles)
     .set({
@@ -1659,8 +1836,33 @@ function setPersonReadState(person: PersonProfileRow, unread: boolean, summary: 
     .where(eq(peopleProfiles.id, person.id))
     .run();
 
+  if (projectId) {
+    db.update(personProjectMemberships)
+      .set({
+        hasUnreadUpdate: unread,
+        unreadSummary: summary,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(personProjectMemberships.personId, person.id),
+          eq(personProjectMemberships.projectId, projectId),
+        ),
+      )
+      .run();
+  } else {
+    db.update(personProjectMemberships)
+      .set({
+        hasUnreadUpdate: unread,
+        unreadSummary: summary,
+        updatedAt: now,
+      })
+      .where(eq(personProjectMemberships.personId, person.id))
+      .run();
+  }
+
   const note = db.select().from(vaultNotes).where(eq(vaultNotes.path, person.notePath)).get();
-  if (note) {
+  if (note && !note.releaseFilePath) {
     const nextContent = note.content
       .replace(/^unread:\s*(true|false)$/m, `unread: ${unread}`)
       .replace(/- \*\*状态标记\*\*：.*/, (line) =>
@@ -1696,7 +1898,7 @@ export function markAllPeopleRead(projectId?: string): { clearedCount: number } 
     ) {
       continue;
     }
-    setPersonReadState(p, false, null);
+    setPersonReadState(p, false, null, projectId);
     clearedCount++;
   }
   return { clearedCount };
@@ -1746,18 +1948,41 @@ export function searchVault(params: {
   const hits: VaultSearchHit[] = [];
 
   if (category === "all" || category === "notes") {
-    const notes = db.select().from(vaultNotes).all();
+    const linkedPersonIds = params.projectId
+      ? new Set(
+          db
+            .select()
+            .from(peopleProfiles)
+            .all()
+            .filter((p) =>
+              p.linkedProjects.some(
+                (lp) => lp.projectId === params.projectId || lp.projectCode === params.projectId,
+              ),
+            )
+            .map((p) => p.id),
+        )
+      : null;
+
+    const notes = db
+      .select()
+      .from(vaultNotes)
+      .all()
+      .filter((n) => !isReservedInternalVaultPath(n.path) && !n.frozen);
     for (const note of notes) {
-      if (
-        params.projectId &&
-        note.projectId !== null &&
-        note.projectId !== params.projectId &&
-        note.category !== "people"
-      ) {
+      if (params.projectId) {
+        if (note.category === "projects" && note.projectId !== params.projectId) continue;
+        if (note.category === "people" && (!note.personId || !linkedPersonIds?.has(note.personId)))
+          continue;
+        if (note.category === "rules" && note.projectId !== null) continue;
+      }
+      let noteContent = note.content;
+      try {
+        noteContent = readVerifiedPublishedNoteContent(note);
+      } catch {
         continue;
       }
       const titleLower = note.title.toLowerCase();
-      const contentLower = note.content.toLowerCase();
+      const contentLower = noteContent.toLowerCase();
       let score = 0;
       let firstLineIdx = -1;
       for (const term of lowerTerms) {
@@ -1765,7 +1990,7 @@ export function searchVault(params: {
         const pos = contentLower.indexOf(term);
         if (pos !== -1) {
           score += 3;
-          const lineIdx = lineNumberAtOffset(note.content, pos) - 1;
+          const lineIdx = lineNumberAtOffset(noteContent, pos) - 1;
           if (firstLineIdx === -1 || lineIdx < firstLineIdx) firstLineIdx = lineIdx;
         }
       }
@@ -1777,7 +2002,7 @@ export function searchVault(params: {
           projectId: note.projectId,
           title: note.title,
           lineStart: Math.max(1, (firstLineIdx >= 0 ? firstLineIdx : 0) + 1),
-          snippet: buildSnippet(note.content, firstLineIdx >= 0 ? firstLineIdx : 0),
+          snippet: buildSnippet(noteContent, firstLineIdx >= 0 ? firstLineIdx : 0),
           score,
         });
       }
@@ -1822,7 +2047,14 @@ export function searchVault(params: {
   }
 
   if (category === "all" || category === "people") {
-    const people = db.select().from(peopleProfiles).all();
+    const allPeople = db.select().from(peopleProfiles).all();
+    const people = params.projectId
+      ? allPeople.filter((p) =>
+          p.linkedProjects.some(
+            (lp) => lp.projectId === params.projectId || lp.projectCode === params.projectId,
+          ),
+        )
+      : allPeople;
     for (const person of people) {
       const blob = `${person.name} ${person.aliases.join(" ")} ${person.org} ${person.stance} ${person.coreConcerns.join(" ")} ${person.redlines.join(" ")}`;
       const blobLower = blob.toLowerCase();
@@ -2236,10 +2468,12 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
 
   const revision: VaultRevisionRow = {
     id: `rev-${crypto.randomUUID().slice(0, 10)}`,
+    revisionId: null,
     notePath: normalizedPath,
     projectId: baseNote.projectId,
     source: params.source,
     summary: params.reason,
+    contentHash: sha256Hex(nextContent),
     beforeExcerpt: (params.oldText ?? baseNote.content).slice(0, 260),
     afterExcerpt: (params.newText ?? nextContent).slice(0, 260),
     createdAt: now,

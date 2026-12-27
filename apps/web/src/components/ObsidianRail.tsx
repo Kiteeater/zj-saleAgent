@@ -12,13 +12,16 @@ const NAV_ITEMS: Array<{
   { id: "projects", label: "项目", desc: "项目文件库、过往进度与原话溯源", icon: FolderTree },
 ];
 
+const ACTIVE_JOB_STATUSES = new Set(["queued", "parsing", "planning", "validating", "publishing"]);
+
 export function ObsidianRail() {
-  const { activeNav, setActiveNav, peopleGraph, isStreamingChat, vaultOverview } =
+  const { activeNav, setActiveNav, peopleGraph, isStreamingChat, archiveJobs, vaultOverview } =
     useWorkspaceStore();
 
   const unreadCount = peopleGraph?.stats.unreadCount ?? 0;
   const redlineCount = peopleGraph?.stats.redlineAlertCount ?? 0;
   const fileCount = vaultOverview?.notes.length ?? 0;
+  const hasRunningJob = archiveJobs.some((job) => ACTIVE_JOB_STATUSES.has(job.status));
 
   return (
     <nav className="obsidian-rail" aria-label="主视图导航">
@@ -49,7 +52,7 @@ export function ObsidianRail() {
                     aria-label={`${redlineCount} 位人物涉红线告警`}
                   />
                 )}
-                {item.id === "chat" && isStreamingChat && (
+                {item.id === "chat" && (isStreamingChat || hasRunningJob) && (
                   <span className="rail-dot-live" aria-label="Agent 正在处理" />
                 )}
               </span>
