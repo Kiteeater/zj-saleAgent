@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { DailyBriefing } from "./DailyBriefing";
 import { WikilinkText } from "./WikilinkText";
 
 const ACCEPTED_EXT = ".docx,.xlsx,.xls,.csv,.txt,.md";
@@ -705,6 +706,7 @@ export function AgentChatView() {
             </button>
           ))}
         </fieldset>
+        <DailyBriefing />
       </header>
 
       {(stagedFiles.length > 0 || mode === "ingest") && (

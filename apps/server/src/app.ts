@@ -26,6 +26,7 @@ import {
   runKnowledgeVaultAgent,
 } from "./agent/harness-runner.js";
 import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
+import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
 import { db, ensureTables } from "./db/index.js";
 import {
   type MaterialRow,
@@ -236,6 +237,10 @@ const apiRoutes = new Hono()
       demoSeedEnabled: isDemoSeedEnabled(),
       harness: "@deepseek-ai/dsh-agent-loop@0.3.0-rc.5 (sandbox-free)",
     });
+  })
+  .get("/daily-briefing", zValidator("query", briefingWindow), (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(dailyBriefing(c.req.valid("query")));
   })
   .get("/projects", (c) => {
     const list = db
