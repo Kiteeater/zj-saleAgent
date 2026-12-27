@@ -762,6 +762,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         savedId && projectList.some((p) => p.id === savedId)
           ? savedId
           : (projectList[0]?.id ?? null);
+      set({ activeNav: "todos" });
       await get().switchProject(targetId);
       set({ loading: false, error: null });
     } catch (err) {

@@ -44,3 +44,84 @@ export function resting(a: SalesAction, now = Date.now()) {
       (actionTime(a.deadline) ?? Number.POSITIVE_INFINITY) > now)
   );
 }
+
+export function priority(a: SalesAction, peers: SalesAction[], now: number) {
+  const state = followState(a, now);
+  const hard = actionTime(a.deadline);
+  const due =
+    a.follow?.at === undefined ? hard : Math.min(hard ?? Number.POSITIVE_INFINITY, a.follow.at);
+  const waiting = state === "等待中";
+  const deadlineToday = hard !== null && localDay(hard) === localDay(now);
+  const overdue = hard !== null && hard < now && !a.completed && state !== "已终止";
+  const reasons: { label: string; points: number }[] = [];
+  const add = (label: string, points: number) => reasons.push({ label, points });
+  if (a.confirmed && a.side === "我方" && !a.follow?.contactedAt) add("我方承诺未履行", 30);
+  if (state === "到期跟进" || deadlineToday)
+    add(state === "到期跟进" ? "已到复查时间" : "今天到期", 25);
+  if (
+    a.evidence.some(
+      (e) =>
+        /(客户|业主|采购方).{0,18}(会议|决策|立项|定标|拍板|评审)/.test(e.quote) &&
+        !/取消|暂缓|未定/.test(e.quote),
+    )
+  )
+    add("影响客户决策", 20);
+  if (
+    peers.some(
+      (p) =>
+        p.id !== a.id &&
+        !p.completed &&
+        p.follow?.phase !== "终止" &&
+        (p.dependsOn === a.id || p.dependsOn === a.title),
+    ) ||
+    a.evidence.some((e) => /否则[无法不能]|卡住|阻塞|缺.{1,10}无法/.test(e.quote))
+  )
+    add("可解除阻碍", 15);
+  if (
+    !a.confirmed ||
+    a.reviewReason ||
+    ["部分回复", "完整回复", "已联系"].includes(state) ||
+    /^(林可|本人|我)$/.test(a.owner)
+  )
+    add("需要你处理", 10);
+  const score = reasons.reduce((sum, r) => sum + r.points, 0);
+  const next = a.reviewReason
+    ? "复核条件"
+    : state === "部分回复"
+      ? "核对剩余事项"
+      : state === "完整回复"
+        ? "确认是否解决"
+        : state === "到期跟进"
+          ? "查看跟进稿"
+          : waiting
+            ? "同步等待进度"
+            : !a.confirmed
+              ? "核对承诺"
+              : a.binding
+                ? "查看清单"
+                : "记录进展";
+  const actionable =
+    !a.completed &&
+    state !== "已终止" &&
+    a.category !== "cross_project" &&
+    (!resting(a, now) || (deadlineToday && a.side === "我方")) &&
+    (overdue || score > 0);
+  return { score, reasons, overdue, due, state, next, actionable };
+}
+export function comparePriority(
+  a: { action: SalesAction; rank: ReturnType<typeof priority> },
+  b: { action: SalesAction; rank: ReturnType<typeof priority> },
+) {
+  return (
+    Number(b.rank.overdue) - Number(a.rank.overdue) ||
+    b.rank.score - a.rank.score ||
+    (a.rank.due ?? Number.POSITIVE_INFINITY) - (b.rank.due ?? Number.POSITIVE_INFINITY) ||
+    a.action.id.localeCompare(b.action.id)
+  );
+}
+export function firstAction(actions: SalesAction[], now = Date.now()) {
+  return actions
+    .map((action) => ({ action, rank: priority(action, actions, now) }))
+    .filter((i) => i.rank.actionable)
+    .sort(comparePriority)[0]?.action;
+}

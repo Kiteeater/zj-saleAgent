@@ -29,7 +29,67 @@ export async function run(port, projectId, jobId) {
         'window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>window.copies.push(text)}})',
       );
       await page.goto("http://127.0.0.1:19378");
+      const nav = (name) => page.locator(".rail-item").filter({ hasText: name }).click();
+      if (jobId === "SA-07") {
+        const rows = page.locator(".todo-row");
+        await page.getByText("另有 1 件逾期").click();
+        await rows.nth(3).waitFor();
+        assert.equal(await rows.count(), 4);
+        await page.getByText("返回今日").click();
+        await rows.nth(3).waitFor({ state: "detached" });
+        assert.equal(await rows.count(), 3);
+        const row = rows.first();
+        const key = await row.getAttribute("data-action");
+        await row.locator("summary").first().click();
+        await row.locator('[name="note"]').fill("维修框架清单");
+        await row.locator('[name="at"]').fill("2035-12-25T10:00");
+        const saved = page.waitForResponse(
+          (r) => r.request().method() === "PATCH" && r.url().includes("/actions/"),
+        );
+        await row.getByText("确认记录").click();
+        assert.equal((await saved).status(), 200);
+        await page
+          .locator(`[data-action="${key}"]`)
+          .getByText(/跟进 · 等待中/)
+          .waitFor();
+        await page.reload();
+        await page
+          .getByText(/等待中 1/)
+          .first()
+          .waitFor();
+        await page.setViewportSize({ width: 390, height: 820 });
+        await page.getByText("全部待办", { exact: true }).click();
+        await page.getByRole("tab", { name: "等待中" }).click();
+        await page.locator(`[data-action="${key}"]`).waitFor();
+        assert.equal(await rows.count(), 1);
+        assert(
+          await page.locator(".sales-todos").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        );
+        await rows.first().getByText("进项目").click();
+        await page
+          .getByText(/跟进 · 等待中/)
+          .first()
+          .waitFor({ state: "attached" });
+        await nav("Agent");
+        await page
+          .getByText(/记录跟进 ·/)
+          .first()
+          .click();
+        await page
+          .getByText(/跟进 · 等待中/)
+          .first()
+          .waitFor();
+        await page.route("**/api/today", (route) => route.abort());
+        await nav("今日");
+        await page.getByRole("alert").filter({ hasText: "读取失败" }).waitFor();
+        await page.unroute("**/api/today");
+        await page.getByRole("button", { name: "重试", exact: true }).click();
+        await page.getByText("另有 1 件逾期").waitFor();
+        console.log("SA-07 browser passed");
+        return;
+      }
       if (projectId) {
+        await nav("Agent");
         const thread = page.getByLabel("会话", { exact: true });
         const project = page.getByLabel("选择当前项目");
         await project.selectOption(projectId);
@@ -45,6 +105,7 @@ export async function run(port, projectId, jobId) {
         await thread.selectOption("default");
         await card.waitFor();
         await page.reload();
+        await nav("Agent");
         for (const width of [1280, 390]) {
           await page.setViewportSize({ width, height: 820 });
           await card.waitFor();
@@ -53,12 +114,12 @@ export async function run(port, projectId, jobId) {
           await card.locator("summary").first().click();
           await card.getByRole("button", { name: "回到原句" }).first().click();
           await page.locator(".fact-anchor-mark").filter({ hasText: "180" }).first().waitFor();
-          if (width === 1280) await page.locator(".rail-item").nth(1).click();
+          if (width === 1280) await nav("Agent");
         }
         console.log("SA-05 browser passed");
         return;
       }
-      await page.locator(".rail-item").first().click();
+      await nav("项目");
       await page.locator(".project-dir-card").filter({ hasText: "SA3泵站" }).click();
       await page.locator(".vault-module-tab").filter({ hasText: "边界" }).click();
       const confirm = page.getByRole("button", { name: "确认", exact: true });

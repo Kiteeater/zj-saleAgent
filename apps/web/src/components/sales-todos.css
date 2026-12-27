@@ -237,3 +237,40 @@
 .sales-todos [role="alert"] {
   color: var(--status-danger);
 }
+
+.sales-todos .todo-header,
+.sales-todos .todo-kpis,
+.sales-todos .seg-group,
+.sales-todos .todo-row-top {
+  flex-wrap: wrap;
+}
+.sales-todos .todo-header-left {
+  flex: 1;
+}
+.sales-todos .todo-editor-form textarea {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  padding: 8px;
+}
+.sales-todos .daily-brief {
+  margin-top: 20px;
+}
+.todo-evidence-details input,
+.todo-evidence-details select {
+  max-width: 100%;
+  min-width: 0;
+}
+@media (max-width: 540px) {
+  .sales-todos-shell {
+    padding-inline: 12px;
+  }
+  .sales-todos .todo-header-left {
+    flex-basis: 100%;
+  }
+  .sales-todos .todo-row {
+    padding-inline: 10px;
+  }
+}

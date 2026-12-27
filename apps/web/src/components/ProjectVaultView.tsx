@@ -1,3 +1,4 @@
+import { firstAction } from "@cangting/shared";
 import type {
   ActionRoadmapPayload,
   EvidenceQuote,
@@ -1555,10 +1556,7 @@ export function ProjectVaultView() {
 
     const pendingActions = actions.filter((a) => !a.completed);
     const completedActions = actions.filter((a) => a.completed);
-    const urgencyRank = { urgent: 0, high: 1, normal: 2 } as const;
-    const topAction = [...pendingActions].sort(
-      (a, b) => (urgencyRank[a.urgency] ?? 2) - (urgencyRank[b.urgency] ?? 2),
-    )[0];
+    const topAction = firstAction(actions);
     const remainingPendingActions = topAction
       ? pendingActions.filter((a) => a.id !== topAction.id)
       : pendingActions;
@@ -1650,7 +1648,7 @@ export function ProjectVaultView() {
           <section className="next-action-hero" aria-label="当前最急">
             <div className="next-action-hero-head">
               <div className="next-action-hero-badges">
-                <span className="badge badge-danger">最急</span>
+                <span className="badge badge-danger">优先处理</span>
                 <span className="badge badge-neutral">
                   <CalendarClock size={11} aria-hidden="true" />
                   {topAction.deadline}

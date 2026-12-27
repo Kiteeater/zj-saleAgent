@@ -44,7 +44,7 @@ function shortProj(name: string): string {
   return name.length > 8 ? `${name.slice(0, 8)}…` : name;
 }
 
-export function DailyBriefing() {
+export function DailyBriefing({ changesOnly = false }: { changesOnly?: boolean } = {}) {
   const [open, setOpen] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [revision, refresh] = useState(0);
@@ -122,8 +122,8 @@ export function DailyBriefing() {
     }
   }
 
-  const scopedItems = (data?.items ?? []).filter((item) =>
-    projects.some((p) => p.id === item.projectId),
+  const scopedItems = (data?.items ?? []).filter(
+    (item) => (!changesOnly || !item.actionId) && projects.some((p) => p.id === item.projectId),
   );
   const urgentCount = scopedItems.filter((i) => i.kind === "urgent").length;
   const followCount = scopedItems.filter((i) => i.kind === "follow").length;

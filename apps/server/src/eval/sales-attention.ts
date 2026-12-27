@@ -181,6 +181,90 @@ try {
     }
   }
   console.log("SA-01 passed");
+  if (process.argv[2] === "SA-07") {
+    const { priority, localDay, actionTime, comparePriority } = await import("@cangting/shared");
+    const { readRoadmap } = await import("../vault/sales-actions.js");
+    const jobs = await create("SA7");
+    const id = jobs.split("/")[1];
+    process.env.SALES_ATTENTION_SCOPE = id;
+    const board = async () => {
+      const r = await app.request("/api/today");
+      assert.equal(r.status, 200);
+      return (await r.json()) as ReturnType<typeof import("../today.js").todayBoard>;
+    };
+    assert.equal((await board()).top.length, 0);
+    for (const name of ["核对资料", "确认尺寸", "发送清单", "回复报价"])
+      await paste(jobs, `王工承诺周五${name}。`);
+    const actions = readRoadmap(id).actions;
+    assert.equal(actions.length, 4);
+    const now = Date.parse("2026-12-25T10:00:00+08:00");
+    const raw = {
+      ...actions[0],
+      owner: "王工",
+      confirmed: true,
+      deadline: "周五",
+      side: "内部" as const,
+    };
+    const rank = (patch: Partial<(typeof actions)[number]>) =>
+      priority({ ...raw, ...patch }, [], now);
+    assert.equal(rank({}).score, 0);
+    assert.equal(rank({ side: "我方" }).score, 30);
+    assert.equal(rank({ deadline: "2026-12-25" }).score, 25);
+    assert.equal(rank({ evidence: [{ ...raw.evidence[0], quote: "影响客户立项" }] }).score, 20);
+    assert.equal(rank({ evidence: [{ ...raw.evidence[0], quote: "否则无法报价" }] }).score, 15);
+    assert.equal(rank({ owner: "林可" }).score, 10);
+    assert.equal(
+      rank({
+        side: "我方",
+        deadline: "2026-12-25",
+        owner: "林可",
+        evidence: [{ ...raw.evidence[0], quote: "否则无法报价" }],
+      }).score,
+      80,
+    );
+    assert.equal(rank({ deadline: "2026-12-25 09:59" }).overdue, true);
+    assert(!rank({ deadline: "2026-12-25" }).overdue);
+    assert.equal(actionTime("周五"), null);
+    assert.equal(localDay(Date.parse("2026-12-31T16:00:00Z")), "2027-01-01");
+    for (const a of actions) {
+      const r = await app.request(`/api/projects/${id}/actions/${a.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ expectedVersion: 0, deadline: "2020-01-01", targetParty: "贺工" }),
+      });
+      assert.equal(r.status, 200);
+    }
+    const data = await board();
+    assert.equal(data.overdue, 4);
+    assert.equal(data.top.length, 3);
+    assert.equal(data.items.length, 4);
+    assert.deepEqual(
+      data.top,
+      data.items.slice(0, 3).map((i) => [id, i.action.id]),
+    );
+    assert.deepEqual([...data.items].reverse().sort(comparePriority), data.items);
+    assert.equal(
+      (await app.request("/api/today", { headers: { "x-operator-id": "unauthorized" } })).status,
+      403,
+    );
+    if (process.argv.includes("--browser")) {
+      const { serve } = await import("@hono/node-server");
+      const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+      try {
+        await new Promise<void>((resolve) => server.once("listening", resolve));
+        const address = server.address();
+        assert(address && typeof address !== "string");
+        const driver = await import(
+          new URL("../../../web/eval/draft-review.mjs", import.meta.url).href
+        );
+        await driver.run(address.port, id, "SA-07");
+      } finally {
+        server.close();
+      }
+    }
+
+    console.log("SA-07 passed");
+  }
   if (process.argv[2] === "SA-06") {
     const jobs = await create("SA6");
     const id = jobs.split("/")[1];

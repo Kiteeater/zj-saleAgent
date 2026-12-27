@@ -9,9 +9,9 @@ const NAV_ITEMS: Array<{
   desc: string;
   icon: typeof FolderKanban;
 }> = [
-  { id: "projects", label: "项目", desc: "项目进度、能力边界与沟通草稿", icon: FolderKanban },
+  { id: "todos", label: "今日", desc: "销售待办与承诺跟进", icon: ListChecks },
   { id: "chat", label: "Agent", desc: "导入材料、问进度与改草稿", icon: Sparkles },
-  { id: "todos", label: "待办", desc: "销售待办与承诺跟进", icon: ListChecks },
+  { id: "projects", label: "项目", desc: "项目进度、能力边界与沟通草稿", icon: FolderKanban },
   { id: "people", label: "人物", desc: "相关人员关系网、新动态与沟通红线", icon: Users },
 ];
 

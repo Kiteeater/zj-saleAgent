@@ -22,6 +22,7 @@ import {
   PersonRoleTypeSchema,
   ProjectCreateInputSchema,
   SourceMaterialTypeSchema,
+  firstAction,
 } from "@cangting/shared";
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
@@ -62,6 +63,7 @@ import {
   vaultRevisions,
 } from "./db/schema.js";
 import { seedSceneC } from "./db/seed.js";
+import { todayBoard } from "./today.js";
 import {
   cancelArchiveJob,
   confirmArchiveJob,
@@ -366,9 +368,16 @@ const apiRoutes = new Hono()
   })
   .get("/daily-briefing", zValidator("query", briefingWindow), (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json(dailyBriefing(c.req.valid("query")));
+    const op = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!op.ok) return c.json({ error: "无权访问" }, 403);
+    const q = c.req.valid("query");
+    return c.json(
+      dailyBriefing({ ...q, scope: q.scope.filter((id) => op.context.allowedProjectIds.has(id)) }),
+    );
   })
   .get("/projects", (c) => {
+    const operator = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!operator.ok) return c.json({ error: "无权访问" }, 403);
     const list = db
       .select()
       .from(projects)
@@ -393,7 +402,7 @@ const apiRoutes = new Hono()
     }
 
     const enriched = list
-      .filter((p) => allowed(p.id))
+      .filter((p) => allowed(p.id) && operator.context.allowedProjectIds.has(p.id))
       .map((p) => {
         const pCards = cardsByProject.get(p.id) ?? [];
         const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
@@ -412,11 +421,7 @@ const apiRoutes = new Hono()
           : 0;
         const materialCount = materialCountByProject.get(p.id) ?? 0;
 
-        const urgencyRank = { urgent: 0, high: 1, normal: 2 } as const;
-        const topPending = [...pendingActions].sort(
-          (a, b) => (urgencyRank[a.urgency] ?? 2) - (urgencyRank[b.urgency] ?? 2),
-        )[0];
-
+        const topPending = firstAction(actions);
         const stageText = truth?.projectStage || p.currentStage;
         const pipeline = computeProjectPipelineMeta({
           stageText,
@@ -657,6 +662,12 @@ const apiRoutes = new Hono()
     }
     seedSceneC(true);
     return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
+  })
+  .get("/today", (c) => {
+    const op = resolveOperatorContext(c.req.header("x-operator-id"));
+    if (!op.ok) return c.json({ error: "无权访问" }, 403);
+    c.header("Cache-Control", "no-store");
+    return c.json(todayBoard(op.context.allowedProjectIds));
   })
   .get("/actions", (c) => {
     const op = resolveOperatorContext(c.req.header("x-operator-id"));
