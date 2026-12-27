@@ -27,7 +27,7 @@ import {
 } from "./agent/harness-runner.js";
 import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
 import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
-import { db, ensureTables } from "./db/index.js";
+import { db, ensureTables, sqlite } from "./db/index.js";
 import {
   type MaterialRow,
   agentRuns,
@@ -54,6 +54,7 @@ import { prepareContact } from "./vault/contact-prep.js";
 import { decisionRoutes } from "./vault/decision-chain.js";
 import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
+import { attentionEnabled } from "./vault/impact-planner.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import { decideBusiness } from "./vault/publish-service.js";
 import {
@@ -120,6 +121,7 @@ const askBodySchema = z.object({
 
 const patchActionBodySchema = z
   .object({
+    expectedVersion: z.number().int().nonnegative().optional(),
     completed: z.boolean().optional(),
     confirmed: z.boolean().optional(),
     title: z.string().trim().min(1).max(500).optional(),
@@ -130,7 +132,7 @@ const patchActionBodySchema = z
     side: ActionSideSchema.optional(),
   })
   .strict()
-  .refine((value) => Object.keys(value).length > 0);
+  .refine((value) => Object.keys(value).some((key) => key !== "expectedVersion"));
 
 const patchVaultNoteBodySchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -580,37 +582,80 @@ const apiRoutes = new Hono()
     zValidator("json", patchActionBodySchema),
     (c) => {
       const { projectId, actionId } = c.req.param();
-      const patch = c.req.valid("json");
-      const card = db
-        .select()
-        .from(knowledgeCards)
-        .where(
-          and(
-            eq(knowledgeCards.projectId, projectId),
-            eq(knowledgeCards.cardType, "action_roadmap"),
-          ),
-        )
-        .get();
-      if (!card) {
-        return c.json({ error: "推进路线卡不存在" }, 404);
-      }
+      const { expectedVersion, ...patch } = c.req.valid("json");
+      return sqlite
+        .transaction(() => {
+          const card = db
+            .select()
+            .from(knowledgeCards)
+            .where(
+              and(
+                eq(knowledgeCards.projectId, projectId),
+                eq(knowledgeCards.cardType, "action_roadmap"),
+              ),
+            )
+            .get();
+          if (!card) {
+            return c.json({ error: "推进路线卡不存在" }, 404);
+          }
 
-      const payload = card.payload as unknown as ActionRoadmapPayload;
-      if (!payload.actions.some((a) => a.id === actionId))
-        return c.json({ error: "待办不存在" }, 404);
-      const updatedActions = payload.actions.map((a) =>
-        a.id === actionId ? { ...a, ...patch, manual: true } : a,
-      );
-      const nextPayload = { ...payload, actions: updatedActions };
-      db.update(knowledgeCards)
-        .set({
-          payload: nextPayload as unknown as Record<string, unknown>,
-          updatedAt: Date.now(),
+          const payload = card.payload as unknown as ActionRoadmapPayload;
+          const current = payload.actions.find((a) => a.id === actionId);
+          if (!current) return c.json({ error: "待办不存在" }, 404);
+          const enabled = attentionEnabled(projectId);
+          if (
+            current.manual &&
+            Object.entries(patch).every(([k, v]) => current[k as keyof typeof current] === v)
+          )
+            return c.json({ ok: true, actions: payload.actions });
+          if (enabled && (expectedVersion ?? 0) !== (current.actionVersion ?? 0))
+            return c.json({ error: "行动版本已变化，请刷新后重新比较" }, 409);
+          const updatedActions = payload.actions.map((a) =>
+            a.id === actionId
+              ? {
+                  ...a,
+                  ...patch,
+                  manual: true,
+                  ...(enabled ? { actionVersion: (a.actionVersion ?? 0) + 1 } : {}),
+                }
+              : a,
+          );
+          const nextPayload = { ...payload, actions: updatedActions };
+          let runId = card.runId;
+          if (enabled) {
+            const previous = db
+              .select()
+              .from(agentRuns)
+              .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
+              .orderBy(desc(agentRuns.createdAt))
+              .get();
+            if (!previous?.vaultSnapshot) return c.json({ error: "缺少行动基线" }, 409);
+            runId = crypto.randomUUID();
+            db.insert(agentRuns)
+              .values({
+                ...previous,
+                id: runId,
+                modelName: "local-user",
+                triggerReason: `人工修订行动 ${actionId}`,
+                traceEvents: [],
+                diffSummary: [],
+                vaultSnapshot: { ...previous.vaultSnapshot, actionRoadmap: nextPayload },
+                createdAt: Math.max(Date.now(), previous.createdAt + 1),
+              })
+              .run();
+          }
+          db.update(knowledgeCards)
+            .set({
+              runId,
+              payload: nextPayload as unknown as Record<string, unknown>,
+              updatedAt: Date.now(),
+            })
+            .where(eq(knowledgeCards.id, card.id))
+            .run();
+
+          return c.json({ ok: true as const, actions: updatedActions });
         })
-        .where(eq(knowledgeCards.id, card.id))
-        .run();
-
-      return c.json({ ok: true, actions: updatedActions });
+        .immediate();
     },
   )
   .post("/projects/:projectId/agent/run", zValidator("json", runAgentBodySchema), (c) => {

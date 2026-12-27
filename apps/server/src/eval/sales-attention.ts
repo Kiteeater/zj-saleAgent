@@ -164,6 +164,42 @@ try {
       ["出水口水深范围"],
     );
     assert(latest()?.actionRoadmap.actions.some((a) => a.title.includes("缠绕")));
+    const brief = async () => {
+      const day = "2026-12-27";
+      const today = Date.parse(day);
+      const result = await app.request(
+        `/api/daily-briefing?${new URLSearchParams({ day, today: String(today), yesterday: String(today - 86400000), scope: JSON.stringify([projectId]) })}`,
+      );
+      assert.equal(result.status, 200);
+      return (await result.json()).items as { title: string }[];
+    };
+    const rows = await brief();
+    assert(!rows.some((r) => r.title === "进水口水深范围"));
+    assert(rows.some((r) => r.title === "出水口水深范围"));
+    assert(rows.some((r) => r.title.includes("缠绕")));
+    const action = scope?.[0];
+    assert(action);
+    const update = async (completed: boolean, expectedVersion: number) =>
+      app.request(`/api/projects/${projectId}/actions/${action.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targetParty: "吕师傅", completed, expectedVersion }),
+      });
+    assert.equal((await update(true, action.actionVersion ?? 0)).status, 200);
+    assert.equal((await update(true, action.actionVersion ?? 0)).status, 200);
+    assert.equal((await update(false, action.actionVersion ?? 0)).status, 409);
+    const memberId = latest()?.stakeholderProtocol.stakeholders.find(
+      (s) => s.name === "吕师傅",
+    )?.id;
+    assert(memberId);
+    const person = await app.request(`/api/people/${memberId}`);
+    assert.equal(person.status, 200);
+    assert(
+      (await person.json()).relatedActions.some(
+        (a: { id: string; completed: boolean }) => a.id === action.id && a.completed,
+      ),
+    );
+    assert(!(await brief()).some((r) => r.title === action.title));
     const patch = async (structuredPatch: unknown) => {
       const n = note("background");
       const r = await app.request("/api/vault/note", {

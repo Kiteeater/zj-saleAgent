@@ -104,7 +104,7 @@ export function SalesTodos({ modelReady }: { modelReady: boolean }) {
     try {
       const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
         param: { projectId: row.projectId, actionId: row.action.id },
-        json: patch,
+        json: { ...patch, expectedVersion: row.action.actionVersion ?? 0 },
       });
       if (!res.ok) throw new Error();
       const { actions } = await res.json();

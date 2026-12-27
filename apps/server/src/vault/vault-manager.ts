@@ -2006,8 +2006,9 @@ export function getPersonDetail(personIdOrSlug: string): {
       const hay = `${act.targetParty} ${act.title} ${act.owner}`;
       const matched =
         nameTokens.some((tok) => hay.includes(tok)) ||
-        (person.roleType === "owner_decision" && act.category === "owner_delivery") ||
-        (person.roleType === "channel_partner" && act.category === "channel_sync");
+        (!attentionEnabled(lp.projectId) &&
+          ((person.roleType === "owner_decision" && act.category === "owner_delivery") ||
+            (person.roleType === "channel_partner" && act.category === "channel_sync")));
       if (!matched) continue;
       const aKey = `${lp.projectId}:${act.id}`;
       if (seenActionIds.has(aKey)) continue;

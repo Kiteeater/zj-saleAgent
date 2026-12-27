@@ -1742,9 +1742,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!project) return;
     const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
       param: { projectId: project.id, actionId },
-      json: { completed },
+      json: {
+        completed,
+        expectedVersion:
+          get()
+            .getRoadmapCard()
+            ?.payload.actions.find((a) => a.id === actionId)?.actionVersion ?? 0,
+      },
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      if (res.status === 409 && get().project?.id === project.id) {
+        get().pushToast("warn", "行动已变化，请重新核对");
+        await get().loadProject(project.id);
+      }
+      return;
+    }
     const data = await res.json();
     set((s) => ({
       cards:
@@ -1756,6 +1768,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 : c,
             ),
     }));
+    const personId = get().selectedPersonId;
+    if (personId && get().project?.id === project.id) await get().selectPerson(personId);
     void get().loadProjectsList();
   },
 

@@ -159,8 +159,10 @@ export function applyScopeChanges(
   for (const f of facts) {
     if (f.predicate === "业务原话/清理范围") {
       for (const a of roadmap.actions)
-        if (!a.completed && !a.manual && a.title.includes("清理") && !a.details.includes("暂缓"))
+        if (!a.completed && !a.manual && a.title.includes("清理") && !a.details.includes("暂缓")) {
           a.details += " · 清理暂缓，原承诺仍计到期，请协商复核";
+          a.actionVersion = (a.actionVersion ?? 0) + 1;
+        }
     }
     const title =
       f.predicate === "业务原话/查坝范围"

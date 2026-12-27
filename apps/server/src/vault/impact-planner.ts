@@ -15,6 +15,7 @@ import { db } from "../db/index.js";
 import {
   type MaterialRow,
   type ProjectRow,
+  knowledgeCards,
   peopleProfiles,
   personProjectMemberships,
   projects,
@@ -982,6 +983,12 @@ export function businessEvents(
         : undefined,
     };
   };
+  const currentBudget = db
+    .select()
+    .from(knowledgeCards)
+    .where(eq(knowledgeCards.projectId, projectId))
+    .all()
+    .find((c) => c.cardType === "truth_reconciliation")?.payload.budgetStatus;
   const estimates = facts.filter((f) => f.predicate === "业务原话/原估");
   return facts
     .filter((f) => ids.includes(f.id))
@@ -1026,6 +1033,7 @@ export function businessEvents(
               after,
               before,
               budget,
+              currentBudget,
               decision,
               progress?.content.match(/^预算口径：.*$/m)?.[0],
               progress?.manualOverride,

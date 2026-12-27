@@ -134,6 +134,7 @@ export const ActionRoadmapPayloadSchema = z.object({
       title: z.string(),
       side: ActionSideSchema.optional(),
       confirmed: z.boolean().optional(),
+      actionVersion: z.number().int().nonnegative().optional(),
       manual: z.boolean().optional(),
       sourceKey: z.string().optional(),
       owner: z.string(),
