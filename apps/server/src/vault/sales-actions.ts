@@ -163,7 +163,7 @@ export function mergeActions(
 
 export function applyScopeChanges(
   roadmap: ActionRoadmapPayload,
-  facts: { id: string; predicate: string; evidence: Action["evidence"] }[],
+  facts: { id: string; predicate: string; value: string; evidence: Action["evidence"] }[],
 ) {
   for (const f of facts) {
     if (f.predicate === "业务原话/清理范围") {
@@ -185,7 +185,7 @@ export function applyScopeChanges(
         }
     }
     const title =
-      f.predicate === "业务原话/查坝范围"
+      f.predicate === "业务原话/查坝范围" && f.value === "独立推进"
         ? "单列查坝方案"
         : f.predicate === "业务原话/现场风险"
           ? "研发评估缠绕风险"

@@ -12,6 +12,7 @@ import {
   sourceMaterials,
   structuredFacts,
 } from "../db/schema.js";
+import { sourceLine } from "./message-source.js";
 import { listStructuredFactsForProject } from "./publish/queries.js";
 import { readRoadmap } from "./sales-actions.js";
 
@@ -279,61 +280,67 @@ export function readChain(projectId: string) {
           mat.content.slice(offset, offset + q.length) !== q
         )
           return [];
-        const topic = /查坝/.test(q)
-          ? "查坝"
-          : /清理/.test(q)
-            ? "清理"
-            : /验收/.test(q)
-              ? "验收"
-              : /方案/.test(q)
-                ? "方案"
-                : /范围/.test(q)
-                  ? "范围"
-                  : "";
-        if (!topic || !/确认|同意|暂停|暂缓|推进|提交|通过|取消|拒绝|验收/.test(q)) return [];
+        const source = sourceLine(mat.content, anchor);
+        const speaker = rows.filter((p) => p.name === source?.name);
+        const member = speaker.length === 1 ? speaker[0] : undefined;
         const line = mat.content.slice(
           mat.content.lastIndexOf("\n", offset - 1) + 1,
           offset + q.length,
         );
-        const speaker = rows.filter(
-          (p) => line.startsWith(`${p.name}：`) || line.startsWith(`${p.name}:`),
-        );
-        const member = speaker.length === 1 ? speaker[0] : undefined;
         const direct =
           (!speaker.length && /^(客户|业主)(同意|确认|已|：)/.test(line)) ||
           member?.role === "owner_decision" ||
           member?.role === "owner_ops";
-        const plan = /拟|计划|希望|打算|预计|将于|准备/.test(q);
-        const certain =
-          direct &&
-          f.status === "verified" &&
-          !/[\r\n]|如果|能否|是否|没|未|不|可能|转述|听说|请|需确认|待确认|再确认|[？?]/.test(
-            line,
-          ) &&
-          /同意|已提交|已验收|确认|验收通过|暂缓|取消/.test(q);
-        return [
-          {
-            eventId: `${projectId}:${f.id}`,
-            revisionId: f.revisionId,
-            topic,
-            anchor,
-            memberId: member?.id,
-            at: f.validFrom && q.includes(f.validFrom) ? f.validFrom : null,
-            status:
-              f.validUntil || f.supersededByFactId
-                ? "历史"
-                : f.status === "disputed"
-                  ? "冲突待核"
-                  : plan
-                    ? "计划"
-                    : certain
-                      ? "已确认"
-                      : "待确认",
-            paused: q
-              .split(/[，。；,;]+/)
-              .some((part) => part.includes(topic) && /暂停|暂缓|取消|拒绝/.test(part)),
-          },
-        ];
+        return [...q.matchAll(/[^，,。；;\n]+/g)].flatMap((match) => {
+          const clause = match[0];
+          const topic = /查坝/.test(clause)
+            ? "查坝"
+            : /清理/.test(clause)
+              ? "清理"
+              : /验收/.test(clause)
+                ? "验收"
+                : /方案/.test(clause)
+                  ? "方案"
+                  : /范围/.test(clause)
+                    ? "范围"
+                    : "";
+          if (!topic || !/确认|同意|暂停|暂缓|推进|继续|提交|通过|取消|拒绝|验收/.test(clause))
+            return [];
+          const context =
+            line
+              .slice(0, line.length - q.length + match.index + clause.length)
+              .split(/[。；;\n]/)
+              .at(-1) ?? clause;
+          const plan = /拟|计划|希望|打算|预计|将于|准备/.test(context);
+          const certain =
+            direct &&
+            f.status === "verified" &&
+            !/[\r\n]|如果|能否|是否|没|未|不|可能|转述|听说|请|需确认|待确认|再确认|[？?]/.test(
+              context,
+            ) &&
+            /同意|已提交|已验收|确认|验收通过|暂缓|取消|继续/.test(clause);
+          return [
+            {
+              eventId: `${projectId}:${f.id}:${topic}:${match.index}`,
+              revisionId: f.revisionId,
+              topic,
+              anchor,
+              memberId: member?.id,
+              at: source?.time ?? (f.validFrom && q.includes(f.validFrom) ? f.validFrom : null),
+              status:
+                f.validUntil || f.supersededByFactId
+                  ? "历史"
+                  : f.status === "disputed"
+                    ? "冲突待核"
+                    : plan
+                      ? "计划"
+                      : certain
+                        ? "已确认"
+                        : "待确认",
+              paused: /暂停|暂缓|取消|拒绝/.test(clause),
+            },
+          ];
+        });
       }),
     )
     .filter(
@@ -341,6 +348,7 @@ export function readChain(projectId: string) {
         a.findIndex(
           (x) =>
             x.anchor.materialId === n.anchor.materialId &&
+            x.topic === n.topic &&
             x.anchor.startOffset === n.anchor.startOffset,
         ) === i,
     );

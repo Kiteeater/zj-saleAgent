@@ -337,6 +337,17 @@ try {
   );
   assert.equal(roles.length, 1);
   assert.notEqual(roles[0].person, chen.id);
+  const nodes = snapshot.decisionProgress.nodes;
+  for (const topic of ["清理", "查坝"]) {
+    const matches = nodes.filter((n: { topic: string }) => n.topic === topic);
+    assert.equal(matches.length, 1, topic);
+    const node = matches[0];
+    assert.deepEqual(
+      [node.memberId, node.at, node.paused, node.status],
+      [chen.id, "10:02", topic === "清理", "已确认"],
+    );
+  }
+  assert.equal(actions.filter((a: { title: string }) => a.title.includes("查坝")).length, 1);
   console.log("青溪泵站增量归档回放通过");
 } finally {
   sqlite.close();

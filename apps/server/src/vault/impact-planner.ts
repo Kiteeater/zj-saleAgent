@@ -2330,6 +2330,8 @@ function splitStatements(projectId: string, facts: Statement[]) {
       if (request) add("客户请求", `${request[1]}回复 · 负责人未定`);
       if (/清理先?暂缓/.test(q)) add("清理范围", "暂缓");
       if (/查坝独立推进/.test(q)) add("查坝范围", "独立推进");
+      else if (/查坝继续/.test(q) && !/能否|可能|计划|请确认|[?？]|未确认/.test(q))
+        add("查坝范围", "继续");
       const depth = q.match(
         /([\u4e00-\u9fa5A-Za-z0-9-]{1,12}(?:口|段|点|区))水深\s*(\d+(?:\.\d+)?)\s*[–—至~-]\s*(\d+(?:\.\d+)?)\s*米/,
       );
