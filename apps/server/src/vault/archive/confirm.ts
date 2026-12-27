@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import type { ArchiveJobItem, ConfirmArchiveJobInput } from "@cangting/shared";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
-import { archiveJobAttachments, archiveJobs, projects } from "../../db/schema.js";
-import type { ConfirmationResolution } from "../impact-planner.js";
+import { archiveJobAttachments, archiveJobs, archivePlanItems, projects } from "../../db/schema.js";
+import {
+  type ConfirmationResolution,
+  refreshWaitingArchiveJobProjection,
+} from "../impact-planner.js";
 import { validateAndPlanPublishCandidate } from "../publish/candidate/plan.js";
 import { recordArchiveDecision } from "../publish/decisions.js";
 import { getProjectCurrentRevisionId } from "../publish/queries.js";
@@ -194,10 +197,23 @@ export function confirmArchiveJob(
     return { ok: false, status: 409, error: "缺少可确认的提取结果，请先重试任务" };
   }
 
+  const storedPlanItems = db
+    .select()
+    .from(archivePlanItems)
+    .where(eq(archivePlanItems.taskId, taskId))
+    .orderBy(asc(archivePlanItems.createdAt))
+    .all();
+  const refreshedWaiting = refreshWaitingArchiveJobProjection({ row: job, storedPlanItems });
+  const allowedCandidates =
+    refreshedWaiting?.pendingConfirmation.candidates ??
+    job.pendingConfirmationJson?.candidates ??
+    [];
+
   if (
     input.action === "select_candidate" &&
-    input.selectedCandidateId?.startsWith("override:") &&
-    !job.pendingConfirmationJson?.candidates.some((c) => c.id === input.selectedCandidateId)
+    (input.selectedCandidateId?.startsWith("override:") ||
+      input.selectedCandidateId?.startsWith("adopt:")) &&
+    !allowedCandidates.some((c) => c.id === input.selectedCandidateId)
   ) {
     return { ok: false, status: 409, error: "待替换的事实已变化，请重新核对" };
   }

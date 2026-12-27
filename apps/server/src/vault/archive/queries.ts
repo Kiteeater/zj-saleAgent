@@ -11,7 +11,7 @@ import {
   archiveJobs,
   peopleProfiles,
 } from "../../db/schema.js";
-import { businessEvents } from "../impact-planner.js";
+import { businessEvents, refreshWaitingArchiveJobProjection } from "../impact-planner.js";
 import { computeTaskGroupCounts } from "../publish/groups.js";
 
 function toAttachmentItem(row: ArchiveJobAttachmentRow): ArchiveJobAttachmentItem {
@@ -70,14 +70,16 @@ export function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     .orderBy(asc(archiveJobAttachments.ordinal))
     .all()
     .map(toAttachmentItem);
-  const planItems = db
+  const storedPlanItems = db
     .select()
     .from(archivePlanItems)
     .where(eq(archivePlanItems.taskId, row.id))
     .orderBy(asc(archivePlanItems.createdAt))
-    .all()
-    .map(toPlanItem);
-  const groupCounts = computeTaskGroupCounts(row.id);
+    .all();
+  const refreshedWaiting =
+    row.status === "waiting" ? refreshWaitingArchiveJobProjection({ row, storedPlanItems }) : null;
+  const planItems = (refreshedWaiting?.planItems ?? storedPlanItems).map(toPlanItem);
+  const groupCounts = refreshedWaiting?.groupCounts ?? computeTaskGroupCounts(row.id);
   const job: ArchiveJobItem = {
     id: row.id,
     projectId: row.projectId,
@@ -90,7 +92,7 @@ export function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     userMessageId: row.userMessageId,
     assistantMessageId: row.assistantMessageId,
     status: row.status,
-    stageDetail: row.stageDetail,
+    stageDetail: refreshedWaiting?.stageDetail ?? row.stageDetail,
     baseRevisionId: row.baseRevisionId,
     publishedRevisionId: row.publishedRevisionId,
     modelName: row.modelName,
@@ -111,8 +113,9 @@ export function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
             row.impactPlanJson?.decisions,
           )
         : [],
-    impactPlan: row.impactPlanJson ?? null,
-    pendingConfirmation: row.pendingConfirmationJson ?? null,
+    impactPlan: refreshedWaiting?.impactPlan ?? row.impactPlanJson ?? null,
+    pendingConfirmation:
+      refreshedWaiting?.pendingConfirmation ?? row.pendingConfirmationJson ?? null,
     planItems,
     groupCounts,
     errorMessage: row.errorMessage,

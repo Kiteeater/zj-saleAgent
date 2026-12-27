@@ -4,7 +4,7 @@ import { db } from "../../../db/index.js";
 import { agentRuns, knowledgeCards, structuredFacts } from "../../../db/schema.js";
 import { invalidateDrafts } from "../../draft-review.js";
 import { applyReplies } from "../../follow-up.js";
-import { attentionEnabled } from "../../impact-planner.js";
+import { attentionEnabled, moneyField } from "../../impact-planner.js";
 import { actionEvidence, applyScopeChanges, mergeActions } from "../../sales-actions.js";
 import type { CommitContext } from "./context.js";
 
@@ -17,11 +17,41 @@ export function commitSnapshot(
     .from(structuredFacts)
     .where(eq(structuredFacts.projectId, candidate.projectId))
     .all();
+  const activeVerifiedFacts = allProjectFacts.filter(
+    (f) => !f.supersededByFactId && !f.validUntil && f.status === "verified",
+  );
+  const activeLimitFact = [...activeVerifiedFacts].reverse().find((f) => moneyField(f) === "limit");
+  const activeEstimateFact = [...activeVerifiedFacts]
+    .reverse()
+    .find((f) => moneyField(f) === "estimate");
+  const primaryBudgetFact = activeLimitFact ?? activeEstimateFact;
+  const approvalFacts = activeVerifiedFacts.filter((f) =>
+    /审批|批复|批准|预算/.test(`${f.predicate} ${f.title} ${f.statement} ${f.value}`),
+  );
+  const hasExplicitApproved = approvalFacts.some((f) => {
+    const blob = `${f.value} ${f.statement}`;
+    return (
+      /(?:已|已经|正式|完成)(?:批复|批准|审批|获批)/.test(blob) &&
+      !/(?:还未|仍未|尚未|暂未|未|还没)(?:批复|批准|审批|获批)/.test(blob)
+    );
+  });
+  const isBudgetUnapproved =
+    !hasExplicitApproved &&
+    approvalFacts.some((f) =>
+      /(?:还未|仍未|尚未|暂未|未|还没)(?:批复|批准|审批|获批)/.test(`${f.value} ${f.statement}`),
+    );
+  const derivedBudgetStatus = primaryBudgetFact
+    ? `${primaryBudgetFact.value}${
+        isBudgetUnapproved && !/未批复|未批准|未审批/.test(primaryBudgetFact.value)
+          ? "（仍未批复）"
+          : ""
+      }`
+    : project.estimatedAmount || "待补充";
   const compatVault: KnowledgeVault = {
     truthReconciliation: {
       summary: candidate.projectSummary,
       projectStage: candidate.projectStage,
-      budgetStatus: project.estimatedAmount || "待补充",
+      budgetStatus: derivedBudgetStatus,
       timelineOverview: "已接入首条实测事实",
       conflicts: [],
       crossProjectNoise: [],

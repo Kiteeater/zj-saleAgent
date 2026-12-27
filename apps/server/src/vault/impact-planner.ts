@@ -14,10 +14,11 @@ import type {
   MaterialCoordinateMap,
   PendingConfirmation,
 } from "@cangting/shared";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getHarnessFeatureFlag } from "../agent/harness-flags.js";
 import { db } from "../db/index.js";
 import {
+  type ArchiveJobRow,
   type ArchivePlanItemRow,
   type MaterialRow,
   type ProjectRow,
@@ -26,6 +27,7 @@ import {
   personProjectMemberships,
   projects,
   rawMaterials,
+  sourceMaterials,
   structuredFacts,
   vaultNotes,
 } from "../db/schema.js";
@@ -1536,7 +1538,8 @@ export function planGroupedArchiveExtraction(params: {
     }
 
     validFactsForGrouping.push({ idx: fIdx, fact });
-    const spKey = `${normalizeFactValue(fact.subject)}::${normalizeFactValue(fact.predicate)}`;
+    const factMoneyField = moneyField(fact);
+    const spKey = `${normalizeFactValue(fact.subject)}::${normalizeFactValue(fact.predicate)}${factMoneyField ? `::${factMoneyField}` : ""}`;
     const valSet = batchFactValuesByKey.get(spKey) ?? new Set<string>();
     valSet.add(canonicalizeFactComparableValue(fact.value));
     batchFactValuesByKey.set(spKey, valSet);
@@ -1721,14 +1724,25 @@ export function planGroupedArchiveExtraction(params: {
         normalizeFactValue(af.predicate) === normalizeFactValue(fact.predicate),
     );
     const incomingCanonical = canonicalizeFactComparableValue(fact.value);
-    const exactOrSynonymMatch = sameSubjectPred.find(
-      (af) =>
-        normalizeFactValue(af.value) === normalizeFactValue(fact.value) ||
-        canonicalizeFactComparableValue(af.value) === incomingCanonical ||
-        fact.resolutionMode === "corroborate",
-    );
+    const incomingMoneyField = moneyField(fact);
+    const incomingWan = incomingMoneyField ? parseMoneyAmountWan(fact.value) : null;
+    const exactOrSynonymMatch =
+      sameSubjectPred.find(
+        (af) =>
+          normalizeFactValue(af.value) === normalizeFactValue(fact.value) ||
+          canonicalizeFactComparableValue(af.value) === incomingCanonical ||
+          fact.resolutionMode === "corroborate",
+      ) ??
+      (incomingMoneyField && incomingWan !== null && fact.status !== "disputed"
+        ? activeFacts.find(
+            (af) =>
+              af.status !== "disputed" &&
+              moneyField(af) === incomingMoneyField &&
+              parseMoneyAmountWan(af.value) === incomingWan,
+          )
+        : undefined);
 
-    const spKey = `${normalizeFactValue(fact.subject)}::${normalizeFactValue(fact.predicate)}`;
+    const spKey = `${normalizeFactValue(fact.subject)}::${normalizeFactValue(fact.predicate)}${incomingMoneyField ? `::${incomingMoneyField}` : ""}`;
     const intraBatchConflict = (batchFactValuesByKey.get(spKey)?.size ?? 0) > 1;
 
     if (exactOrSynonymMatch && !intraBatchConflict) {
@@ -1860,13 +1874,17 @@ export function planGroupedArchiveExtraction(params: {
     const conflictFact =
       sameSubjectPred.find((af) => moneyField(af) === field) ??
       (field ? activeFacts.find((af) => moneyField(af) === field) : undefined) ??
+      (field === "limit" ? activeFacts.find((af) => moneyField(af) === "estimate") : undefined) ??
       null;
 
     const projectEstClean = project.estimatedAmount?.trim() || "";
+    const projectEstWan = projectEstClean ? parseMoneyAmountWan(projectEstClean) : null;
     const differsFromProjectEstimate =
       field === "estimate" &&
       Boolean(projectEstClean) &&
-      canonicalizeFactComparableValue(projectEstClean) !== incomingCanonical;
+      (projectEstWan !== null && incomingWan !== null
+        ? projectEstWan !== incomingWan
+        : canonicalizeFactComparableValue(projectEstClean) !== incomingCanonical);
     const isBudgetModificationPhrase =
       isBudgetTopic &&
       (/改为|调整为|下调|上调|变更为|新上限/.test(
@@ -1895,8 +1913,10 @@ export function planGroupedArchiveExtraction(params: {
         confirmation &&
         (confirmation.action === "confirm" ||
           (confirmation.action === "select_candidate" &&
-            conflictFact &&
-            confirmation.selectedCandidateId === `override:${conflictFact.id}`));
+            ((conflictFact &&
+              (confirmation.selectedCandidateId === `override:${conflictFact.id}` ||
+                confirmation.selectedCandidateId === `override:${conflictFact.id}:${itemId}`)) ||
+              confirmation.selectedCandidateId === `adopt:${itemId}`)));
 
       if (!canAutoSupersedeMeasurement && !confirmedOverride) {
         const waitReason: ArchivePlanWaitReason = isBudgetTopic
@@ -1919,6 +1939,16 @@ export function planGroupedArchiveExtraction(params: {
               description: `将旧事实「${conflictFact.value}」标为已替代，保留双份证据与用户确认来源`,
               actionKind: "override_conflict",
               targetId: conflictFact.id,
+            },
+          ]);
+        } else {
+          conflictCandidatesByItemId.set(itemId, [
+            {
+              id: `adopt:${itemId}`,
+              label: `采纳新值「${fact.value}」`,
+              description: `确认写入「${fact.value}」作为当前有效事实`,
+              actionKind: "override_conflict",
+              targetId: itemId,
             },
           ]);
         }
@@ -2201,18 +2231,56 @@ export function planGroupedArchiveExtraction(params: {
       firstPending.waitReason === "promise_or_authority_change" ||
       firstPending.waitReason === "source_conflict"
     ) {
-      const cands = conflictCandidatesByItemId.get(firstPending.id) ?? [];
+      const conflictPendingItems = pendingItems.filter(
+        (item) =>
+          item.waitReason === "budget_change" ||
+          item.waitReason === "promise_or_authority_change" ||
+          item.waitReason === "source_conflict",
+      );
+      const overrideIdCounts = new Map<string, number>();
+      for (const item of conflictPendingItems) {
+        for (const cand of conflictCandidatesByItemId.get(item.id) ?? []) {
+          overrideIdCounts.set(cand.id, (overrideIdCounts.get(cand.id) ?? 0) + 1);
+        }
+      }
+      const aggregatedCandidates: DeferCandidateOption[] = [];
+      const seenCandidateIds = new Set<string>();
+      const aggregatedImpact: string[] = [];
+      const aggregatedQuotes: EvidenceQuote[] = [];
+      const seenQuoteKeys = new Set<string>();
+
+      for (const item of conflictPendingItems) {
+        aggregatedImpact.push(item.title);
+        aggregatedImpact.push(
+          item.beforeValue
+            ? `保留当前值：${item.beforeValue}（待确认新值：${item.afterValue ?? "—"}）`
+            : `待确认新值：${item.afterValue ?? "—"}`,
+        );
+        for (const q of item.evidenceJson) {
+          const qKey = `${q.materialId}:${q.quote}`;
+          if (!seenQuoteKeys.has(qKey) && aggregatedQuotes.length < 4) {
+            seenQuoteKeys.add(qKey);
+            aggregatedQuotes.push(q);
+          }
+        }
+        for (const cand of conflictCandidatesByItemId.get(item.id) ?? []) {
+          const nextId =
+            (overrideIdCounts.get(cand.id) ?? 0) > 1 && cand.id.startsWith("override:")
+              ? `${cand.id}:${item.id}`
+              : cand.id;
+          if (!seenCandidateIds.has(nextId)) {
+            seenCandidateIds.add(nextId);
+            aggregatedCandidates.push({ ...cand, id: nextId });
+          }
+        }
+      }
+
       pendingConfirmation = {
         kind: "source_conflict",
         prompt: firstPending.summary,
-        quotes: firstPending.evidenceJson.slice(0, 2),
-        impactSummary: [
-          firstPending.title,
-          firstPending.beforeValue
-            ? `保留当前值：${firstPending.beforeValue}（待确认新值：${firstPending.afterValue ?? "—"}）`
-            : `待确认冲突值：${firstPending.afterValue ?? "—"}`,
-        ],
-        candidates: cands,
+        quotes: aggregatedQuotes,
+        impactSummary: aggregatedImpact,
+        candidates: aggregatedCandidates,
         allowSplit: false,
       };
     } else {
@@ -2272,7 +2340,24 @@ export function attentionEnabled(projectId: string) {
   return process.env.SALES_ATTENTION_PROJECT?.split(",").includes(projectId) === true;
 }
 
-function moneyField(f: { subject: string; predicate: string; title: string; value: string }) {
+export function parseMoneyAmountWan(raw: string): number | null {
+  const clean = raw.replace(/[,，\s]/g, "");
+  const m = clean.match(/(\d+(?:\.\d+)?)(亿|万|千|元)/);
+  if (!m?.[1] || !m[2]) return null;
+  const n = Number.parseFloat(m[1]);
+  if (!Number.isFinite(n)) return null;
+  if (m[2] === "亿") return n * 10000;
+  if (m[2] === "万") return n;
+  if (m[2] === "千") return n / 10;
+  return n / 10000;
+}
+
+export function moneyField(f: {
+  subject: string;
+  predicate: string;
+  title: string;
+  value: string;
+}) {
   if (
     f.predicate.startsWith("业务原话/") ||
     !/(?:\d|[零一二三四五六七八九十百]+[百千万亿])/u.test(f.value)
@@ -2282,8 +2367,78 @@ function moneyField(f: { subject: string; predicate: string; title: string; valu
   if (/审批人|负责人|审批状态|是否通过|审批通过|尚未获批|审批进度/.test(f.predicate)) return null;
   if (/底价/.test(field)) return "floor";
   if (/报价/.test(field)) return "quote";
-  if (/上限/.test(field)) return "limit";
-  return /预算|总价/.test(field) ? "estimate" : null;
+  if (/上限|封顶|最高/.test(`${field} ${f.value}`) && !/^(?:原估|初估|估算)/.test(f.value.trim()))
+    return "limit";
+  return /预算|总价|原估|初估|估算/.test(`${field} ${f.value}`) ? "estimate" : null;
+}
+
+export function refreshWaitingArchiveJobProjection(params: {
+  row: ArchiveJobRow;
+  storedPlanItems: ArchivePlanItemRow[];
+}): {
+  pendingConfirmation: PendingConfirmation;
+  impactPlan: ArchiveImpactPlan;
+  planItems: ArchivePlanItemRow[];
+  groupCounts: ArchiveGroupCounts;
+  stageDetail: string;
+} | null {
+  const { row, storedPlanItems } = params;
+  if (row.status !== "waiting") return null;
+  const checkpoint = row.checkpointDataJson as { extracted?: ArchiveExtractionOutput } | null;
+  if (!checkpoint?.extracted) return null;
+  const project = db.select().from(projects).where(eq(projects.id, row.projectId)).get();
+  if (!project) return null;
+  const materials = db
+    .select()
+    .from(sourceMaterials)
+    .where(eq(sourceMaterials.projectId, row.projectId))
+    .orderBy(asc(sourceMaterials.sortOrder), asc(sourceMaterials.updatedAt))
+    .all();
+  const targetMaterialIds = row.materialIdsJson.length > 0 ? row.materialIdsJson : [row.materialId];
+  const replan = planGroupedArchiveExtraction({
+    taskId: row.id,
+    project,
+    materials,
+    targetMaterialIds,
+    extraction: checkpoint.extracted,
+    baseRevisionId: row.baseRevisionId,
+  });
+  const refreshedPending = replan.planItems.filter((i) => i.status === "pending_confirmation");
+  if (refreshedPending.length === 0 || !replan.pendingConfirmation) return null;
+
+  const preserved = storedPlanItems.filter(
+    (item) => item.status === "published" || item.status === "rejected",
+  );
+  const preservedHashes = new Set(preserved.map((item) => item.proposalHash));
+  const mergedPlanItems: ArchivePlanItemRow[] = [...preserved];
+  for (const item of replan.planItems) {
+    if (item.status === "pending_confirmation") {
+      mergedPlanItems.push(item);
+      continue;
+    }
+    if (preservedHashes.has(item.proposalHash)) continue;
+    mergedPlanItems.push(item);
+  }
+  const groupCounts: ArchiveGroupCounts = {
+    publishedCount: mergedPlanItems.filter(
+      (r) => r.status === "published" || r.status === "auto_approved",
+    ).length,
+    pendingCount: mergedPlanItems.filter((r) => r.status === "pending_confirmation").length,
+    failedCount: mergedPlanItems.filter((r) => r.status === "failed").length,
+    linkOnlyCount: mergedPlanItems.filter((r) => r.status === "link_only").length,
+    noOpCount: mergedPlanItems.filter((r) => r.status === "no_op").length,
+  };
+  const stageDetail = row.stageDetail.replace(
+    /其余\s*\d+\s*项待确认/,
+    `其余 ${groupCounts.pendingCount} 项待确认`,
+  );
+  return {
+    pendingConfirmation: replan.pendingConfirmation,
+    impactPlan: replan.impactPlan,
+    planItems: mergedPlanItems,
+    groupCounts,
+    stageDetail,
+  };
 }
 
 type Statement = ArchiveExtractionOutput["facts"][number];

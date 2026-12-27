@@ -148,13 +148,19 @@ export function validateChanges(
     const firstAnchor = evCheck.anchors[0];
     const validFrom = rawFact.validFrom || firstAnchor?.timestamp || null;
     const supersedesFactId = impact.supersededFactMap.get(factKey) ?? null;
+    const resolvedStatus =
+      confirmation &&
+      !rawFact.predicate.startsWith("业务原话/") &&
+      (rawFact.status === "pending" || rawFact.status === "disputed")
+        ? "verified"
+        : rawFact.status;
     validatedFacts.push({
       id: factId,
       category: rawFact.category,
       subject: rawFact.subject,
       predicate: rawFact.predicate,
       value: rawFact.value,
-      status: rawFact.status,
+      status: resolvedStatus,
       title: rawFact.title,
       statement: rawFact.statement,
       severity: rawFact.severity,
