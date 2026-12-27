@@ -8,6 +8,7 @@ import {
   sourceMaterials,
   vaultPublishRevisions,
 } from "../db/schema.js";
+import { delivery } from "./delivery.js";
 import { resolveStrictEvidenceQuote } from "./impact-planner.js";
 import { listStructuredFactsForProject } from "./publish/queries.js";
 
@@ -38,6 +39,10 @@ export function prepareContact(personId: string, projectId: string) {
   const members = db
     .select({
       id: peopleProfiles.id,
+      role: personProjectMemberships.roleType,
+      label: personProjectMemberships.relationLabel,
+      revision: personProjectMemberships.revisionId,
+      membership: personProjectMemberships.id,
       name: peopleProfiles.name,
       aliases: peopleProfiles.aliases,
       links: peopleProfiles.linkedProjects,
@@ -181,7 +186,15 @@ export function prepareContact(personId: string, projectId: string) {
         ? (b.anchor.startOffset ?? 0) - (a.anchor.startOffset ?? 0)
         : a.anchor.materialId.localeCompare(b.anchor.materialId)),
   );
-  return { personId, projectId, history, issues, alert: person.alert };
+  const prep = delivery(projectId, person, names, verify);
+  return {
+    personId,
+    projectId,
+    history,
+    issues: issues.filter((i) => !i.action || prep.actions.some((a) => a.id === i.id)),
+    alert: person.alert,
+    ...prep,
+  };
 }
 
 export type ContactPrep = NonNullable<ReturnType<typeof prepareContact>>;

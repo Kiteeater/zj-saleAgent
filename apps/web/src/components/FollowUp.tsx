@@ -6,7 +6,7 @@ import {
   localDay,
 } from "@cangting/shared";
 import { useState } from "react";
-import { apiClient, fetchProjectDetail } from "../lib/api";
+import { apiClient, fetchPeopleGraph, fetchProjectDetail } from "../lib/api";
 import { type MaterialDTO, useWorkspaceStore } from "../store/useWorkspaceStore";
 
 function suggestedTime(note: string) {
@@ -76,6 +76,33 @@ export function FollowUp({
         跟进 · {state}{" "}
         {f?.at && new Date(f.at).toLocaleString("zh-CN", { timeZone: "Asia/Taipei" })}
       </summary>
+      {!a.completed && state !== "已终止" && (
+        <button
+          className="btn btn-ghost btn-sm"
+          type="button"
+          onClick={async () => {
+            try {
+              const { people } = await fetchPeopleGraph({ projectId });
+              const match = people.filter(
+                (p) =>
+                  p.linkedProjects.some((l) => l.projectId === projectId && !l.isCrossProject) &&
+                  (a.binding
+                    ? p.id === a.binding.memberId
+                    : [p.name, ...p.aliases].includes(f?.person || a.targetParty)),
+              );
+              if (match.length !== 1) {
+                setError("请先核实本项目的联系人");
+                return;
+              }
+              await useWorkspaceStore.getState().selectPerson(match[0].id, projectId);
+            } catch {
+              setError("无法读取项目成员");
+            }
+          }}
+        >
+          沟通准备
+        </button>
+      )}
       {a.reviewReason && <p>{a.reviewReason}</p>}
       {f && (
         <p>

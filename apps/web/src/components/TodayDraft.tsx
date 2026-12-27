@@ -4,8 +4,14 @@ import { useDraftReview } from "../lib/useDraftReview";
 export function TodayDraft({
   draft,
   projectId,
+  onSave,
   projectName,
-}: { draft: IsolatedDraftItem; projectId: string; projectName: string }) {
+}: {
+  onSave?: (content: string, token: string) => Promise<void>;
+  draft: IsolatedDraftItem;
+  projectId: string;
+  projectName: string;
+}) {
   const [content, setContent] = useState(draft.content);
   const [feedback, setFeedback] = useState("");
   const { checking, credential, copy, retry, checkResult } = useDraftReview(
@@ -42,6 +48,24 @@ export function TodayDraft({
         >
           {checking ? "审核中" : "复制正文"}
         </button>
+        {onSave && (
+          <button
+            className="btn btn-ghost btn-sm"
+            type="button"
+            disabled={!credential || draft.content === content}
+            onClick={async () => {
+              if (!credential) return;
+              try {
+                await onSave(content, credential);
+              } catch {
+                setFeedback("保存失败，请重新核对依据");
+                retry();
+              }
+            }}
+          >
+            保存修订
+          </button>
+        )}
         {!checking && !credential && (
           <>
             <span>

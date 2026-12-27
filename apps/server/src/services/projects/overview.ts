@@ -15,11 +15,11 @@ import {
   getVaultTree,
 } from "../../vault/vault-manager.js";
 
-export function getVaultOverview(projectId: string) {
+export function getVaultOverview(projectId: string, scope?: ReadonlySet<string>) {
   const project = findProject(projectId);
   if (!project) return null;
   const notes = getVaultTree(projectId);
-  const people = getPeopleGraph({ projectId }).people;
+  const people = getPeopleGraph({ projectId, scope }).people;
 
   const materials = projectMaterialsByUpdate(projectId);
   const runs = recentRuns(projectId, 20);

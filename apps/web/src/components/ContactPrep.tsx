@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { TodayDraft } from "./TodayDraft";
 import "./contact-prep.css";
 
 type Source = Prep["history"][number];
@@ -164,11 +165,77 @@ function ProjectPrep({ personId, projectId }: { personId: string; projectId: str
         </button>
       </p>
     );
-  return data ? <Brief data={data} /> : <output className="muted-copy">加载中…</output>;
+  return data ? (
+    <>
+      <section>
+        <h3 className="drawer-section-title">{data.draft?.title ?? "准备沟通"}</h3>
+        <p>目标 · {data.goal}</p>
+        {data.actions.map((a) => (
+          <p key={a.id}>
+            {a.title} · {a.deadline}
+          </p>
+        ))}
+        <p>禁谈 · {data.forbidden.join("、")}</p>
+        {!!data.gaps.length && <p>待核实 · {data.gaps.join("、")}</p>}
+        {data.draft && (
+          <TodayDraft
+            key={data.draft.id}
+            projectId={projectId}
+            projectName="建议稿"
+            draft={data.draft}
+            onSave={async (content, credential) => {
+              const d = data.draft;
+              if (!d) return;
+              const res = await fetch(`/api/people/${encodeURIComponent(personId)}/contact-prep`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  projectId,
+                  draftId: d.id,
+                  recipient: d.recipient,
+                  title: d.title,
+                  audienceType: d.audienceType,
+                  content,
+                  credential,
+                }),
+              });
+              if (!res.ok) throw new Error();
+              setData(await res.json());
+            }}
+          />
+        )}
+        {!!data.versions.length && (
+          <details>
+            <summary>修订记录（{data.versions.length}）</summary>
+            {data.versions.map((v) => (
+              <p key={v.id}>
+                第 {v.id} 版 · {v.content}
+              </p>
+            ))}
+          </details>
+        )}
+        {!!data.basis.length && (
+          <details>
+            <summary>内部依据</summary>
+            {data.basis.map((a) => (
+              <Evidence
+                key={JSON.stringify(a)}
+                projectId={projectId}
+                source={{ anchor: a, recordedAt: "", time: "", direct: false, order: null }}
+              />
+            ))}
+          </details>
+        )}
+      </section>
+      <Brief data={data} />
+    </>
+  ) : (
+    <output className="muted-copy">加载中…</output>
+  );
 }
 
 export function ContactPrep({ person }: { person: PersonProfile }) {
-  const active = useWorkspaceStore((s) => s.project?.id);
+  const active = useWorkspaceStore((s) => s.prepProject ?? s.project?.id);
   const projects = person.linkedProjects.filter((p) => !p.isCrossProject);
   const [selection, select] = useState(active);
   const project =

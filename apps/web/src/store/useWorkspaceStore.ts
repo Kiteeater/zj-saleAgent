@@ -399,6 +399,7 @@ interface WorkspaceState {
   peopleGraph: PeopleGraphResponse | null;
   globalPeopleStats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
   graphFilters: GraphFilters;
+  prepProject?: string;
   selectedPersonId: string | null;
   selectedPersonDetail: PersonDetailResponse | null;
   loadingPersonDetail: boolean;
@@ -546,7 +547,7 @@ interface WorkspaceState {
 
   setGraphFilters: (patch: Partial<GraphFilters>) => Promise<void>;
   openPeopleGraphForProject: (projectId: string) => Promise<void>;
-  selectPerson: (personId: string | null) => Promise<void>;
+  selectPerson: (personId: string | null, prepProject?: string) => Promise<void>;
   markPersonRead: (personId: string) => Promise<void>;
   markAllRead: () => Promise<void>;
   completeOnboardingStep: (step: "inspectedProgress" | "resolvedParam" | "copiedSafeDraft") => void;
@@ -1643,8 +1644,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     return prompt;
   },
 
-  selectPerson: async (personId) => {
-    set({ localPersonFallback: null });
+  selectPerson: async (personId, prepProject) => {
+    set({ localPersonFallback: null, prepProject });
     get().personDetailAbortController?.abort();
     if (!personId) {
       set({

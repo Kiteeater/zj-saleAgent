@@ -8,7 +8,22 @@ import { asc } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { peopleProfiles } from "../../db/schema.js";
 
+export function scopePerson(p: PersonProfile, scope?: ReadonlySet<string>) {
+  const linkedProjects = p.linkedProjects.filter((l) => !scope || scope.has(l.projectId));
+  return linkedProjects.length === p.linkedProjects.length
+    ? p
+    : {
+        ...p,
+        linkedProjects,
+        stance: "",
+        coreConcerns: [],
+        redlines: [],
+        mustNotMention: [],
+        unreadSummary: null,
+      };
+}
 export function getPeopleGraph(filters?: {
+  scope?: ReadonlySet<string>;
   projectId?: string;
   roleType?: PersonRoleType;
   onlyUnread?: boolean;
@@ -22,18 +37,21 @@ export function getPeopleGraph(filters?: {
   stats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
 } {
   const allRows = db.select().from(peopleProfiles).orderBy(asc(peopleProfiles.id)).all();
-  const scopeRows = allRows.filter((p) => {
-    if (filters?.excludeSales && p.roleType === "sales") return false;
-    if (
-      filters?.projectId &&
-      !p.linkedProjects.some(
-        (lp) => lp.projectId === filters.projectId || lp.projectCode === filters.projectId,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
+  const scopeRows = allRows
+    .map((p) => scopePerson(p, filters?.scope))
+    .filter((p) => p.linkedProjects.length)
+    .filter((p) => {
+      if (filters?.excludeSales && p.roleType === "sales") return false;
+      if (
+        filters?.projectId &&
+        !p.linkedProjects.some(
+          (lp) => lp.projectId === filters.projectId || lp.projectCode === filters.projectId,
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
 
   const stats = {
     totalPeople: scopeRows.length,

@@ -65,6 +65,7 @@ function formatUpdateTime(ts: number): string {
 export function PersonDetailDrawer() {
   const {
     activeNav,
+    prepProject,
     selectedPersonId,
     selectedPersonDetail,
     localPersonFallback,
@@ -87,10 +88,10 @@ export function PersonDetailDrawer() {
 
   useEffect(() => {
     if (selectedPersonId === undefined) return;
-    setDrawerTab("overview");
+    setDrawerTab(prepProject ? "prep" : "overview");
     setMemoInput("");
     setMemoStatus(null);
-  }, [selectedPersonId]);
+  }, [selectedPersonId, prepProject]);
 
   const isLocalOnly = Boolean(selectedPersonId?.startsWith("local:") && localPersonFallback);
   const selectedPerson: PersonProfile | null =

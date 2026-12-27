@@ -132,18 +132,25 @@ export function setPersonReadState(
   }
 }
 
-export function markPersonRead(personIdOrSlug: string): PersonProfile | null {
+export function markPersonRead(
+  personIdOrSlug: string,
+  scope?: ReadonlySet<string>,
+): PersonProfile | null {
   const person = findPersonRow(personIdOrSlug);
-  if (!person) return null;
+  if (!person || person.linkedProjects.some((l) => scope && !scope.has(l.projectId))) return null;
   setPersonReadState(person, false, null);
   return db.select().from(peopleProfiles).where(eq(peopleProfiles.id, person.id)).get() ?? null;
 }
 
-export function markAllPeopleRead(projectId?: string): { clearedCount: number } {
+export function markAllPeopleRead(
+  projectId?: string,
+  scope?: ReadonlySet<string>,
+): { clearedCount: number } {
   const all = db.select().from(peopleProfiles).all();
   let clearedCount = 0;
   for (const p of all) {
-    if (!p.hasUnreadUpdate) continue;
+    if (!p.hasUnreadUpdate || p.linkedProjects.some((l) => scope && !scope.has(l.projectId)))
+      continue;
     if (
       projectId &&
       !p.linkedProjects.some((lp) => lp.projectId === projectId || lp.projectCode === projectId)

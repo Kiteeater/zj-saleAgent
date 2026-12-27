@@ -53,6 +53,16 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS contact_edits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      member TEXT NOT NULL,
+      role TEXT NOT NULL,
+      version TEXT NOT NULL,
+      actor TEXT NOT NULL,
+      content TEXT NOT NULL,
+      command TEXT NOT NULL UNIQUE
+    );
     CREATE TABLE IF NOT EXISTS decision_chain_reviews (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

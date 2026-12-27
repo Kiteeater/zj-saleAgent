@@ -42,7 +42,54 @@ export async function run(port, projectId, jobId) {
           assert(await progress.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         }
         await progress.getByRole("button", { name: /吕师傅/ }).click();
-        await page.getByText("沟通准备", { exact: true }).first().waitFor();
+        const prep = page.getByRole("tab", { name: "沟通准备" });
+        await prep.waitFor();
+        if (jobId === "SA-09") {
+          await prep.click();
+          const box = page.locator(".contact-prep textarea");
+          await box.waitFor();
+          const original = await box.inputValue();
+          assert.match(original, /点位|逐点/);
+          const copy = page.locator(".contact-prep").getByRole("button", { name: "复制正文" });
+          await copy.click();
+          await page.waitForFunction(() => window.copies.length === 1);
+          assert.deepEqual(await page.evaluate(() => window.copies), [original]);
+          await box.fill(`${original}保证清干净`);
+          await page.getByText(/包含报价、其他项目/).waitFor();
+          assert(await copy.isDisabled());
+          await page.setViewportSize({ width: 1280, height: 830 });
+          await box.fill(`${original}谢谢！`);
+          await page.getByRole("button", { name: "保存修订" }).click();
+          await page.getByText(/修订记录（1）/).waitFor();
+          assert.equal(await box.inputValue(), `${original}谢谢！`);
+          const close = page.getByRole("button", { name: "关闭人物卡片" });
+          await close.click();
+          const follow = page.locator(".next-action-hero .todo-evidence-details").first();
+          await follow.locator("summary").click();
+          await follow.getByRole("button", { name: "沟通准备" }).click();
+          await box.waitFor();
+          assert.equal(await box.inputValue(), `${original}谢谢！`);
+          await close.click();
+          await nav("人物");
+          for (const mode of ["图谱", "列表"]) {
+            await page.getByRole("button", { name: mode, exact: true }).click();
+            await page
+              .locator(mode === "图谱" ? ".svg-person-card" : ".directory-card-click")
+              .first()
+              .click();
+            await prep.click();
+            const projects = page.locator(".contact-prep select");
+            await projects.selectOption(projectId);
+            await box.waitFor();
+            assert.equal(await box.inputValue(), `${original}谢谢！`);
+            await projects.selectOption({ label: "SA2 · SA2泵站" });
+            await page.waitForFunction(() =>
+              document.querySelector(".contact-prep textarea")?.value.includes("6–7"),
+            );
+            assert.doesNotMatch(await box.inputValue(), /11–12|谢谢/);
+            await close.click();
+          }
+        }
         console.log(jobId, "browser passed");
         return;
       }

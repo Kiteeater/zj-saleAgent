@@ -8,9 +8,10 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "../../db/index.js";
 import { personProjectMemberships, structuredFacts, vaultRevisions } from "../../db/schema.js";
 import { getLatestCompletedVault } from "../cards.js";
-import { attentionEnabled } from "../impact-planner.js";
+import { reviewDraft } from "../draft-review.js";
 import { MANUAL_ANNOTATION_MARKER } from "../notes/markdown.js";
 import { getVaultNote } from "../notes/read.js";
+import { scopePerson } from "./graph.js";
 import { findPersonRow } from "./identity.js";
 import { getDraftsForPerson } from "./profiles.js";
 
@@ -38,7 +39,10 @@ function parseManualMemosFromMarkdown(
   return memos;
 }
 
-export function getPersonDetail(personIdOrSlug: string): {
+export function getPersonDetail(
+  personIdOrSlug: string,
+  scope?: ReadonlySet<string>,
+): {
   person: PersonProfile;
   note: VaultNoteDetail | null;
   relatedDrafts: Array<IsolatedDraftItem & { projectId?: string; projectCode?: string }>;
@@ -70,9 +74,12 @@ export function getPersonDetail(personIdOrSlug: string): {
     cellRef: string | null;
   }>;
 } | null {
-  const person = findPersonRow(personIdOrSlug);
-  if (!person) return null;
-  const note = getVaultNote(person.notePath);
+  const raw = findPersonRow(personIdOrSlug);
+  if (!raw) return null;
+  const person = scopePerson(raw, scope);
+  if (!person.linkedProjects.length) return null;
+  const partial = person !== raw;
+  const note = partial ? null : getVaultNote(person.notePath);
   const manualMemos = parseManualMemosFromMarkdown(note?.content);
 
   // Gather related drafts & actions across all linked projects
@@ -93,10 +100,10 @@ export function getPersonDetail(personIdOrSlug: string): {
   const nameTokens = [...new Set([person.name, ...person.aliases])].filter((t) => t.length >= 2);
 
   for (const lp of person.linkedProjects) {
+    if (lp.isCrossProject) continue;
     const v = getLatestCompletedVault(lp.projectId);
     if (!v) continue;
     if (
-      attentionEnabled(lp.projectId) &&
       !db
         .select()
         .from(personProjectMemberships)
@@ -111,7 +118,16 @@ export function getPersonDetail(personIdOrSlug: string): {
       continue;
     for (const d of getDraftsForPerson(v, person)) {
       if (
-        attentionEnabled(lp.projectId) &&
+        d.invalidReason ||
+        !d.policyCheck.passed ||
+        !reviewDraft(v, {
+          projectId: lp.projectId,
+          draftId: d.id,
+          recipient: d.recipient,
+          title: d.title,
+          content: d.content,
+          audienceType: d.audienceType,
+        }).passed ||
         (d.memberId
           ? d.memberId !== person.id
           : ![person.name, ...person.aliases].includes(d.recipient.split(/[（(]/)[0].trim()))
@@ -123,12 +139,9 @@ export function getPersonDetail(personIdOrSlug: string): {
       relatedDrafts.push({ ...d, projectId: lp.projectId, projectCode: lp.projectCode });
     }
     for (const act of v.actionRoadmap.actions) {
-      const hay = `${act.targetParty} ${act.title} ${act.owner}`;
-      const matched =
-        nameTokens.some((tok) => hay.includes(tok)) ||
-        (!attentionEnabled(lp.projectId) &&
-          ((person.roleType === "owner_decision" && act.category === "owner_delivery") ||
-            (person.roleType === "channel_partner" && act.category === "channel_sync")));
+      const matched = act.binding
+        ? act.binding.memberId === person.id
+        : nameTokens.includes(act.targetParty) || nameTokens.includes(act.follow?.person ?? "");
       if (!matched) continue;
       const aKey = `${lp.projectId}:${act.id}`;
       if (seenActionIds.has(aKey)) continue;
@@ -178,6 +191,7 @@ export function getPersonDetail(personIdOrSlug: string): {
   }> = [];
   const seenMentionKey = new Set<string>();
   for (const mem of memberships) {
+    if (scope && !scope.has(mem.projectId)) continue;
     for (const ev of mem.evidenceJson) {
       const k = `${mem.projectId}:${ev.materialId}:${ev.quote}`;
       if (seenMentionKey.has(k)) continue;
@@ -236,7 +250,7 @@ export function getPersonDetail(personIdOrSlug: string): {
     person,
     note,
     relatedDrafts,
-    recentRevisions,
+    recentRevisions: partial ? [] : recentRevisions,
     manualMemos,
     relatedActions,
     recentMentions,

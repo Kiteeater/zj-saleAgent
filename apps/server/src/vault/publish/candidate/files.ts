@@ -6,6 +6,7 @@ import {
   type MaterialRow,
   type PersonProfileRow,
   agentRuns,
+  projects,
   vaultNotes,
 } from "../../../db/schema.js";
 import { type GroupedArchivePlanResult, attentionEnabled } from "../../impact-planner.js";
@@ -414,7 +415,31 @@ export function buildCandidateFiles(
     vf.relatedPeople = vf.relatedPeople.filter((rp) => approvedPersonNames.has(rp));
   }
   for (const cf of candidateFiles) {
+    const linked = cf.meta.personId
+      ? existingPeopleAll.find((p) => p.id === cf.meta.personId)?.linkedProjects
+      : [];
     for (const wl of cf.wikilinks) {
+      if (
+        cf.meta.personId &&
+        linked?.some(
+          (l) =>
+            !l.isCrossProject &&
+            l.projectCode === wl &&
+            db
+              .select({ id: projects.id })
+              .from(personProjectMemberships)
+              .innerJoin(projects, eq(projects.id, personProjectMemberships.projectId))
+              .where(
+                and(
+                  eq(personProjectMemberships.personId, cf.meta.personId as string),
+                  eq(projects.id, l.projectId),
+                  eq(projects.code, wl),
+                ),
+              )
+              .get(),
+        )
+      )
+        continue;
       if (!validTargets.has(wl)) {
         errors.push(`发现未解析的双向链接 [[${wl}]] 于 ${cf.meta.logicalPath}`);
       }

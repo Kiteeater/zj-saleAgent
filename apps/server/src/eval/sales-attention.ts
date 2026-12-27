@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ArchiveJobItemSchema } from "@cangting/shared";
+import type { ContactPrep } from "../vault/contact-prep.js";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "sa-eval-"));
 Object.assign(process.env, {
   DATABASE_URL: path.join(root, "test.db"),
@@ -40,7 +41,7 @@ async function create(code: string) {
 async function read(base: string, id: string) {
   return ArchiveJobItemSchema.parse((await api(`${base}/${id}`)).job);
 }
-async function paste(base: string, message: string) {
+async function paste(base: string, message: string, link?: string) {
   const { taskId } = await api(base, { message }, 202);
   setArchiveExtractorForTest(async ({ material }) => ({
     modelName: "fixture",
@@ -85,6 +86,15 @@ async function paste(base: string, message: string) {
     },
   }));
   const job = await processArchiveJob(taskId);
+  if (link && job?.status === "waiting") {
+    await api(`${base}/${taskId}/confirm`, {
+      expectedBaseRevisionId: job.baseRevisionId ?? null,
+      action: "select_candidate",
+      selectedCandidateId: `link:${link}`,
+      reason: "已核对为同一人",
+    });
+    return read(base, taskId);
+  }
   assert.equal(job?.status, "succeeded", job?.errorMessage ?? job?.stageDetail);
   return read(base, taskId);
 }
@@ -211,6 +221,133 @@ try {
     const overview = await api(`/${id}/vault-overview`);
     assert.equal(overview.decisionProgress.contact.id, person.id);
     assert.deepEqual(overview.decisionProgress, (await chain()).progress);
+    if (process.argv[2] === "SA-09") {
+      await paste(jobs, "吕师傅：进水口水深 11–12 米，露出旧绳，有缠绕风险。");
+      await paste(jobs, "维修框架清单缺页，请核对。");
+      const path = `/api/people/${person.id}/contact-prep`;
+      const get = async () =>
+        (await (await app.request(`${path}?projectId=${id}`)).json()) as ContactPrep;
+      const post = async (url: string, body: unknown) =>
+        app.request(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      const review = "/api/vault/check-redlines";
+      const member = sqlite.prepare(
+        "update person_project_memberships set role_type=?,relation_label=? where person_id=? and project_id=?",
+      );
+      for (const [role, label, title] of [
+        ["owner_decision", "业主", "范围确认微信"],
+        ["channel_partner", "渠道", "清单追询"],
+        ["internal", "研发", "研发评估单"],
+        ["owner_ops", "现场", "点位核对单"],
+      ]) {
+        member.run(role, label, person.id, id);
+        const prep = await get();
+        const d = prep.draft;
+        assert(d, JSON.stringify(prep).slice(0, 240));
+        assert.equal(d.title, title);
+        assert.equal(prep.recommendedDraftId, d.id);
+        if (role === "internal" || role === "owner_ops") assert.match(d.content, /11–12 米/);
+        if (role === "internal") assert.match(d.content, /旧绳缠绕/);
+        const body = {
+          projectId: id,
+          draftId: d.id,
+          recipient: d.recipient,
+          title: d.title,
+          audienceType: d.audienceType,
+          content: d.content,
+        };
+        const result = await (await post(review, body)).json();
+        assert(result.credential, JSON.stringify(result));
+        for (const bad of ["16 万", "望桐桥", "保证清干净", "整套涉密照片"])
+          assert.equal(
+            (await (await post(review, { ...body, content: d.content + bad })).json()).passed,
+            false,
+          );
+        assert(!(await (await post(review, { ...body, recipient: "不同成员" })).json()).passed);
+        assert(
+          !(
+            await (
+              await post(review, {
+                ...body,
+                audienceType: role === "internal" ? "owner" : "internal_rd",
+              })
+            ).json()
+          ).passed,
+        );
+        assert.equal((await post(review, { ...body, projectId: base.split("/")[1] })).status, 403);
+        const copy = `/api/projects/${id}/drafts/${encodeURIComponent(d.id)}/prepare-copy`;
+        assert.equal((await post(copy, { ...body, credential: result.credential })).status, 200);
+        assert.equal((await post(copy, { ...body, credential: "0.expired" })).status, 422);
+        if (role === "internal") {
+          const edited = { ...body, content: `${d.content}谢谢！` };
+          const credential = (await (await post(review, edited)).json()).credential;
+          for (let i = 0; i < 2; i++)
+            assert.equal((await post(path, { ...edited, credential })).status, 200);
+          assert.equal((await get()).versions.length, 1);
+          assert.equal((await get()).draft?.content, edited.content);
+          assert.equal((await post(copy, { ...body, credential: result.credential })).status, 422);
+        }
+      }
+    }
+    if (process.argv[2] === "SA-09") {
+      const action = (await chain()).progress.action;
+      assert(action);
+      const change = await app.request(`/api/projects/${id}/actions/${action.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: action.actionVersion ?? 0,
+          targetParty: person.name,
+        }),
+      });
+      assert.equal(change.status, 200);
+      const second = other.split("/")[1];
+      process.env.SALES_ATTENTION_PROJECT = `${id},${second}`;
+      process.env.SALES_ATTENTION_SCOPE = `${id},${second}`;
+      await paste(other, "吕师傅：出水口水深 6–7 米，露出旧绳，有缠绕风险。", person.id);
+      const route = `/api/people/${person.id}/contact-prep?projectId=${second}`;
+      const otherPrep = await (await app.request(route)).json();
+      assert.match(otherPrep.draft.content, /6–7/);
+      assert.doesNotMatch(otherPrep.draft.content, /11–12/);
+      const d = otherPrep.draft;
+      const body = {
+        projectId: second,
+        recipient: d.recipient,
+        draftId: d.id,
+        content: d.content,
+        title: d.title,
+        audienceType: d.audienceType,
+      };
+      const post = async (url: string, input: unknown) =>
+        app.request(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+      const credential = (await (await post("/api/vault/check-redlines", body)).json()).credential;
+      assert(credential);
+      process.env.SALES_ATTENTION_SCOPE = id;
+      assert.equal((await app.request(route)).status, 403);
+      assert.equal(
+        (
+          await post(`/api/projects/${second}/drafts/${encodeURIComponent(d.id)}/prepare-copy`, {
+            ...body,
+            credential,
+          })
+        ).status,
+        403,
+      );
+      const scoped = await (await app.request(`/api/people/${person.id}`)).json();
+      assert.deepEqual(
+        scoped.person.linkedProjects.map((l: { projectId: string }) => l.projectId),
+        [id],
+      );
+      assert.equal(scoped.note, null);
+      process.env.SALES_ATTENTION_SCOPE = `${id},${second}`;
+    }
     if (process.argv.includes("--browser")) {
       const { serve } = await import("@hono/node-server");
       const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
@@ -227,14 +364,45 @@ try {
       }
     }
 
+    const prepPath = `/api/people/${person.id}/contact-prep?projectId=${id}`;
+    const prior = await (await app.request(prepPath)).json();
+    if (process.argv[2] === "SA-09") {
+      assert.equal(prior.actions.length, 1);
+      assert.equal(prior.actions[0].completed, false);
+    }
     await paste(jobs, "客户确认查坝暂停。");
+    if (process.argv[2] === "SA-09") {
+      assert.equal(
+        (await (await app.request(prepPath)).json()).recommendedDraftId,
+        prior.recommendedDraftId,
+      );
+      await paste(jobs, "东区水深 12–13 米。");
+      const updated = await (await app.request(prepPath)).json();
+      assert.notEqual(updated.recommendedDraftId, prior.recommendedDraftId);
+      assert.deepEqual(updated.versions, prior.versions);
+      const d = prior.draft;
+      const stale = await app.request("/api/vault/check-redlines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          projectId: id,
+          draftId: d.id,
+          recipient: d.recipient,
+          title: d.title,
+          audienceType: d.audienceType,
+          content: d.content,
+          recheck: true,
+        }),
+      });
+      assert.equal((await stale.json()).passed, false);
+    }
     assert.equal((await chain()).progress.nodes.filter((n) => n.status === "冲突待核").length, 2);
     const source = sqlite
       .prepare("select * from people_profiles where id=?")
       .get(person.id) as Record<string, unknown>;
     const link = sqlite
-      .prepare("select * from person_project_memberships where person_id=?")
-      .get(person.id) as Record<string, unknown>;
+      .prepare("select * from person_project_memberships where person_id=? and project_id=?")
+      .get(person.id, id) as Record<string, unknown>;
     function duplicate(table: string, row: Record<string, unknown>) {
       sqlite
         .prepare(
