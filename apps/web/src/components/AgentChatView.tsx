@@ -1040,6 +1040,7 @@ export function AgentChatView() {
       )}
       {project &&
         !compare &&
+        conversationAudience === "internal" &&
         !entity &&
         (!activeConversationId ||
           !conversations.find((c) => c.id === activeConversationId)?.isLegacyReadonly) &&

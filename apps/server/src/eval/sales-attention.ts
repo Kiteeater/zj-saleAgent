@@ -736,6 +736,44 @@ try {
     });
     const check = "/vault/check-redlines";
     const copy = `/projects/${projectId}/drafts/d2/prepare-copy`;
+    const pair = [dam, quote].map((d, i) => ({
+      id: d.id,
+      title: `发清单${i}`,
+      owner: "林可",
+      targetParty: "吕师傅",
+      side: "我方" as const,
+      confirmed: true,
+      deadline: "待确认",
+      category: "owner_delivery" as const,
+      urgency: "normal" as const,
+      details: "两项独立",
+      completed: false,
+      evidence: [],
+    }));
+    vault.actionRoadmap.actions.push(...pair);
+    persistVaultCards({ projectId, runId: run.id, vault });
+    const bind = async (i: number, draftId: string, expectedVersion: number, status = 200) => {
+      const r = await app.request(`/api/projects/${projectId}/actions/${pair[i].id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion,
+          followUp: { key: draftId, kind: "关联草稿", note: "核对关联", draftId },
+        }),
+      });
+      assert.equal(r.status, status);
+    };
+    await bind(0, dam.id, 0);
+    await bind(1, dam.id, 0, 409);
+    await bind(1, quote.id, 0);
+    const { todayBoard } = await import("../today.js");
+    const bound = () => todayBoard(new Set([projectId])).items.filter((r) => r.action.binding);
+    assert.deepEqual(
+      bound()
+        .map((r) => r.draft?.id)
+        .sort(),
+      ["d1", "d2"],
+    );
     const before = await request(check, input(quote));
     assert(before.credential);
     const verified = await request(check, input(dam));
@@ -760,6 +798,7 @@ try {
       422,
     );
     assert.deepEqual(await request(copy, body), { content: dam.content });
+    assert(bound().every((r) => !r.action.completed && !r.action.follow));
     await request(copy, { ...body, content: "另一个版本" }, 422);
     await request(copy, { ...body, recipient: "王工" }, 422);
     await request(copy, { ...body, projectId: "other" }, 409);
@@ -819,6 +858,7 @@ try {
     assert(allowed.credential);
     db.delete(personProjectMemberships).where(eq(personProjectMemberships.id, member.id)).run();
     await request(copy, { ...next, credential: allowed.credential }, 422);
+    assert(bound().every((r) => !r.draft));
     db.insert(personProjectMemberships).values(member).run();
     if (process.argv.includes("--browser")) {
       const { serve } = await import("@hono/node-server");

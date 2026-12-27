@@ -1,5 +1,8 @@
 import { type SalesAction, comparePriority, localDay, priority } from "@cangting/shared";
+import { eq } from "drizzle-orm";
 import { allowed } from "./attention.js";
+import { db } from "./db/index.js";
+import { personProjectMemberships } from "./db/schema.js";
 import { listArchiveJobs } from "./vault/archive-jobs.js";
 import { getLatestCompletedVault } from "./vault/cards.js";
 import { listSalesActions } from "./vault/sales-actions.js";
@@ -18,6 +21,14 @@ export function todayBoard(scope: ReadonlySet<string>, now = Date.now()) {
           j.attention?.actionId ? [[j.attention.actionId, j.attention] as const] : [],
         ),
       );
+      const members = new Set(
+        db
+          .select()
+          .from(personProjectMemberships)
+          .where(eq(personProjectMemberships.projectId, id))
+          .all()
+          .map((m) => m.personId),
+      );
       const drafts = peers.some((a) => a.binding)
         ? getLatestCompletedVault(id)?.isolatedDrafts.drafts
         : [];
@@ -30,7 +41,11 @@ export function todayBoard(scope: ReadonlySet<string>, now = Date.now()) {
           if (attention?.deferred && !rank.overdue && rank.state !== "到期跟进")
             rank.actionable = false;
           const draft = drafts?.find(
-            (d) => a.binding && d.id === a.binding.draftId && d.memberId === a.binding.memberId,
+            (d) =>
+              a.binding &&
+              members.has(a.binding.memberId) &&
+              d.id === a.binding.draftId &&
+              d.memberId === a.binding.memberId,
           );
           return { ...row, rank, attention, draft };
         });

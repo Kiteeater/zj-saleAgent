@@ -401,10 +401,12 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
                                   }
                                 }}
                               >
-                                {row.rank.next}
+                                {row.rank.next === "查看清单" && !row.draft
+                                  ? "记录进展"
+                                  : row.rank.next}
                               </button>
                             )}
-                            {row.draft && row.rank.next !== "查看清单" && (
+                            {row.draft && (full || row.rank.next !== "查看清单") && (
                               <button
                                 type="button"
                                 className="todo-link"

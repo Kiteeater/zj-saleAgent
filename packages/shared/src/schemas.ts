@@ -132,6 +132,8 @@ export const FollowCommandSchema = z
     key: z.string().min(1).max(128),
     kind: z.enum([
       "已联系",
+      "确认已交付",
+      "解除关联",
       "等待中",
       "部分回复",
       "完整回复",
@@ -159,6 +161,7 @@ const FollowStateSchema = z.object({
   note: z.string(),
   at: z.number().optional(),
   contactedAt: z.number(),
+  deliveredAt: z.number().optional(),
 });
 const FollowSnapshotSchema = z.object({
   follow: FollowStateSchema.optional(),

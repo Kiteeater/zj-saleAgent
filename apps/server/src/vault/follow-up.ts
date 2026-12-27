@@ -24,11 +24,34 @@ export function transition(
     next.follow = last.previous.follow;
     next.reviewReason = last.previous.reviewReason;
     next.completed = last.previous.completed;
+    if (
+      last.previous.binding &&
+      readRoadmap(projectId).actions.some(
+        (x) => x.id !== a.id && x.binding?.draftId === last.previous.binding?.draftId,
+      )
+    )
+      return null;
     next.binding = last.previous.binding;
   } else {
     if (completed || follow?.phase === "终止") return null;
     if (reviewReason && !["继续", "终止", "等待中"].includes(kind)) return null;
     switch (kind) {
+      case "解除关联":
+        if (!binding) return null;
+        next.binding = undefined;
+        break;
+      case "确认已交付":
+        if (
+          !follow ||
+          follow.deliveredAt ||
+          follow.person !== a.targetParty ||
+          a.targetParty === "待确认" ||
+          !/(发给|发出|发送|交付|提交|递交|交清单|发清单)/.test(a.title)
+        )
+          return null;
+        next.follow = { ...follow, deliveredAt: now };
+        if (follow.phase === "已联系") next.completed = true;
+        break;
       case "关联草稿": {
         const draft = getLatestCompletedVault(projectId)?.isolatedDrafts.drafts.find(
           (d) => d.id === draftId,
@@ -54,8 +77,12 @@ export function transition(
           .get();
         if (
           !member ||
-          !a.targetParty.includes(member.people_profiles.name) ||
-          !draft.recipient.includes(member.people_profiles.name)
+          ![member.people_profiles.name, ...member.people_profiles.aliases].includes(
+            a.targetParty.split(/[（(]/)[0].trim(),
+          ) ||
+          ![member.people_profiles.name, ...member.people_profiles.aliases].includes(
+            draft.recipient.split(/[（(]/)[0].trim(),
+          )
         )
           return null;
         next.binding = { draftId: draft.id, memberId: draft.memberId };
@@ -64,7 +91,15 @@ export function transition(
       case "已联系":
         if (!person || !channel || person === "待确认" || (at !== undefined && at <= now))
           return null;
-        next.follow = { phase: at ? "等待中" : kind, person, channel, contactedAt: now, note, at };
+        next.follow = {
+          deliveredAt: follow?.deliveredAt,
+          phase: at ? "等待中" : kind,
+          person,
+          channel,
+          contactedAt: now,
+          note,
+          at,
+        };
         break;
       case "等待中":
         if (!follow || !at || at <= now) return null;
@@ -73,7 +108,7 @@ export function transition(
         break;
       case "部分回复":
       case "完整回复": {
-        if (!follow || !materialId || !quote) return null;
+        if (!follow || !materialId || !quote || follow.phase === "完整回复") return null;
         const m = db
           .select()
           .from(sourceMaterials)
@@ -148,7 +183,12 @@ export function applyReplies(
 ) {
   for (const e of quotes) {
     const sender = e.speaker || e.quote.match(/^([^：:]{2,24})[：:]/)?.[1];
-    if (!sender) continue;
+    if (
+      !sender ||
+      !e.quote.includes(sender) ||
+      !/(水深.*米|已发|已附|已补|见附件|如下|发来|先给)/.test(e.quote)
+    )
+      continue;
     const matches = actions.filter(
       (a) =>
         a.follow?.person === sender &&

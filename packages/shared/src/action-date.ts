@@ -41,13 +41,13 @@ export function resting(a: SalesAction, now = Date.now()) {
     state === "已终止" ||
     (state === "等待中" &&
       a.follow?.at !== undefined &&
-      (actionTime(a.deadline) ?? Number.POSITIVE_INFINITY) > now)
+      (!!a.follow.deliveredAt || (actionTime(a.deadline) ?? Number.POSITIVE_INFINITY) > now))
   );
 }
 
 export function priority(a: SalesAction, peers: SalesAction[], now: number) {
   const state = followState(a, now);
-  const hard = actionTime(a.deadline);
+  const hard = a.follow?.deliveredAt ? null : actionTime(a.deadline);
   const due =
     a.follow?.at === undefined ? hard : Math.min(hard ?? Number.POSITIVE_INFINITY, a.follow.at);
   const waiting = state === "等待中";
@@ -55,7 +55,7 @@ export function priority(a: SalesAction, peers: SalesAction[], now: number) {
   const overdue = hard !== null && hard < now && !a.completed && state !== "已终止";
   const reasons: { label: string; points: number }[] = [];
   const add = (label: string, points: number) => reasons.push({ label, points });
-  if (a.confirmed && a.side === "我方" && !a.follow?.contactedAt) add("我方承诺未履行", 30);
+  if (a.confirmed && a.side === "我方" && !a.follow?.deliveredAt) add("我方承诺未履行", 30);
   if (state === "到期跟进" || deadlineToday)
     add(state === "到期跟进" ? "已到复查时间" : "今天到期", 25);
   if (

@@ -36,7 +36,18 @@ export function FollowUp({
         ? ["继续", ...(f ? ["等待中" as const] : []), "终止"]
         : [
             "已联系",
-            ...(f ? (["等待中", "部分回复", "完整回复"] as const) : []),
+            ...(f
+              ? f.phase === "完整回复"
+                ? (["等待中"] as const)
+                : (["等待中", "部分回复", "完整回复"] as const)
+              : []),
+            ...(f &&
+            !f.deliveredAt &&
+            a.targetParty === f.person &&
+            /(发给|发出|发送|交付|提交|递交|交清单|发清单)/.test(a.title)
+              ? ["确认已交付" as const]
+              : []),
+            ...(a.binding ? ["解除关联" as const] : []),
             ...(!f || f.phase === "完整回复" ? ["解决" as const] : []),
             "复核",
             "终止",
@@ -68,7 +79,7 @@ export function FollowUp({
       {a.reviewReason && <p>{a.reviewReason}</p>}
       {f && (
         <p>
-          {f.person} · {f.note}
+          {f.person} · {f.note} {f.deliveredAt && " · 已交付"}
         </p>
       )}
       {state === "到期跟进" && f && (
