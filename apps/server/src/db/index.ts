@@ -53,6 +53,15 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
       updated_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS decision_chain_reviews (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      payload TEXT NOT NULL,
+      source TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS decision_chain_reviews_project ON decision_chain_reviews(project_id, id);
+
     CREATE TABLE IF NOT EXISTS source_materials (
       id TEXT PRIMARY KEY,
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -596,8 +605,19 @@ export function ensureTablesOn(targetSqlite: Database.Database): void {
   addColumnIfMissing(targetSqlite, "vault_revisions", "revision_id", "TEXT");
   addColumnIfMissing(targetSqlite, "vault_revisions", "content_hash", "TEXT");
   addColumnIfMissing(targetSqlite, "vault_revisions", "excerpt_only", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(
+    targetSqlite,
+    "chat_messages",
+    "conversation_id",
+    "TEXT NOT NULL DEFAULT 'default'",
+  );
+  addColumnIfMissing(
+    targetSqlite,
+    "archive_jobs",
+    "conversation_id",
+    "TEXT NOT NULL DEFAULT 'default'",
+  );
   addColumnIfMissing(targetSqlite, "chat_messages", "citations_json", "TEXT NOT NULL DEFAULT '[]'");
-  addColumnIfMissing(targetSqlite, "chat_messages", "conversation_id", "TEXT");
   addColumnIfMissing(targetSqlite, "chat_messages", "turn_id", "TEXT");
   addColumnIfMissing(targetSqlite, "chat_messages", "scope_json", "TEXT");
   addColumnIfMissing(targetSqlite, "chat_messages", "answer_json", "TEXT");

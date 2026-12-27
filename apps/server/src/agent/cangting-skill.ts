@@ -22,23 +22,23 @@ export const CANGTING_HANDBOOK = {
   internalWorkflowRules: [
     {
       ruleId: "rule-eng-schedule",
-      title: "借测与现场演示排期边界",
-      rule: "销售仅可登记借测或现场演示/作业需求；样机与人员必须由【工程团队】统一排期，销售不得私自承诺具体进场日期。",
+      title: "借测和现场演示排期",
+      rule: "销售只负责登记借测、现场演示或巡查需求；样机和人员由工程团队统一排期，销售不能自己定进场日期。",
     },
     {
       ruleId: "rule-rd-eval",
-      title: "定制接口与定制工具边界",
-      rule: "凡涉及非标接口（如逐帧采集时间戳导出）或定制工具（如水下清理缠绕杂物的机械爪），必须由【研发团队】评估可行性与风险，严禁销售口头或书面承诺“一定能做/保证清干净”。",
+      title: "定制接口和定制工具",
+      rule: "涉及非标接口（比如逐帧时间戳导出）或定制工具（比如清理水下缠绕物的机械爪），必须先给研发评估，不能口头或书面保证“一定能做”或“保证清干净”。",
     },
     {
       ruleId: "rule-channel-isolation",
-      title: "代理商与业主口径隔离",
-      rule: "存在渠道代理单位时，必须严格区分【对业主口径】与【对代理口径】：未经业主确认的代理口头估价、设备采购底价、代理要求隐藏的公司标识等严禁混发给业主。",
+      title: "代理和业主分开沟通",
+      rule: "有渠道代理时，对业主和对代理的话必须分开：业主没确认过的代理估价、采购底价、代理要求藏起来的标识，都不能直接发给业主。",
     },
     {
       ruleId: "rule-confidentiality",
-      title: "涉密资料与跨项目信息隔离",
-      rule: "客户明确标明涉密/不可外发的档案图纸，不得要求对方外发；不同项目的杂事（跨项目串台信息）必须剥离到独立提醒中，严禁混入当前项目对外草稿。",
+      title: "涉密资料和串台信息隔离",
+      rule: "客户说清楚涉密、不能外发的图纸照片，不要让对方打包发出来；顺带提到的其他项目杂事要单独拎出去，别混进当前项目草稿。",
     },
   ],
   glossary: [
@@ -83,6 +83,7 @@ export function verifyDraftsAgainstPolicy(params: {
   drafts: IsolatedDraftItem[];
   stakeholderProtocol?: StakeholderProtocolPayload;
   truthReconciliation?: TruthReconciliationPayload;
+  forbidden?: string[];
 }): PolicyAuditOutcome {
   const redlines = params.stakeholderProtocol?.communicationRedlines ?? [];
   const crossProjectNoise = params.truthReconciliation?.crossProjectNoise ?? [];
@@ -93,6 +94,10 @@ export function verifyDraftsAgainstPolicy(params: {
     const violations: string[] = [];
     const checkedRules: string[] = [];
     const content = `${draft.title}\n${draft.content}`;
+    for (const term of params.forbidden ?? []) {
+      if (term.trim() && content.includes(term.trim()))
+        violations.push("触发收件人禁谈项，请修改相关句子");
+    }
     const isOwnerDraft = draft.audienceType === "owner";
 
     // 1. Check extracted redlines matching this audience

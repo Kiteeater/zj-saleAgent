@@ -1,0 +1,239 @@
+.sales-todos {
+  overflow: auto;
+  flex: 1;
+  font-size: 0.875rem;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.sales-todos-shell {
+  max-width: 820px;
+  margin: 0 auto;
+  padding: clamp(20px, 3vw, 36px) 24px 48px;
+}
+
+.todo-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.todo-header-left {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.sales-todos h1 {
+  font-size: 1.375rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.todo-kpis {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.todo-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.todo-filters {
+  margin-bottom: 20px;
+}
+
+.todo-hint {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  margin-bottom: 14px;
+}
+
+.sales-todos select,
+.sales-todos input:not([type="checkbox"]) {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  padding: 5px 10px;
+  font-size: 0.8125rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.todo-group {
+  margin-top: 22px;
+}
+
+.todo-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.todo-list-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+
+.todo-row {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+  transition: background-color 0.14s ease;
+}
+
+.todo-row:first-child {
+  border-top: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .todo-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .todo-inline-btn:hover svg {
+    transform: translate(1.5px, -1.5px);
+  }
+}
+
+.todo-inline-btn svg {
+  transition: transform 0.16s var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .todo-inline-btn:hover svg {
+    transform: none;
+  }
+}
+
+.todo-row.is-done .todo-row-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.todo-row-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.todo-row-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.todo-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.todo-row-title {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.45;
+}
+
+.todo-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.todo-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+}
+
+.todo-inline-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.todo-link {
+  color: var(--accent-solid);
+  font-size: 0.76rem;
+}
+
+.todo-link:hover {
+  text-decoration: underline;
+}
+
+.todo-evidence-details {
+  margin-top: 6px;
+  margin-left: 26px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.todo-evidence-details summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.todo-evidence-details p {
+  margin: 6px 0;
+  line-height: 1.55;
+}
+
+.todo-evidence-details blockquote {
+  border-left: 2px solid var(--border-control);
+  padding: 4px 10px;
+  margin: 6px 0;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+.todo-editor-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 10px;
+  margin: 12px 0 6px 26px;
+  padding: 12px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.todo-editor-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.todo-editor-actions {
+  grid-column: 1 / -1;
+}
+
+.sales-todos .late,
+.sales-todos [role="alert"] {
+  color: var(--status-danger);
+}

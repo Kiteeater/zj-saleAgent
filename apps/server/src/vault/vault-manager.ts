@@ -24,7 +24,7 @@ import type {
 import { and, asc, desc, eq } from "drizzle-orm";
 import { CANGTING_HANDBOOK, verifyDraftsAgainstPolicy } from "../agent/cangting-skill.js";
 import { computeVaultDiff } from "../agent/diff-engine.js";
-import { db, getVaultDir } from "../db/index.js";
+import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   type AgentRunRow,
   type MaterialRow,
@@ -44,27 +44,40 @@ import {
 } from "../db/schema.js";
 import { persistVaultCards } from "../db/seed.js";
 import { indexProjectDerivedData, queryScopedVaultIndex } from "./derived-index.js";
+import { invalidateDrafts, reviewDraft } from "./draft-review.js";
 import { inferMaterialMetadata } from "./file-parser.js";
+import { attentionEnabled } from "./impact-planner.js";
 import {
   assertNoSymlinkEscape,
   assertSafeVaultRelativePath,
   inferModuleKeyFromPath,
   isReservedInternalVaultPath,
   readVerifiedPublishedNoteContent,
+  reviseBlock,
   sha256Hex,
   stableNoteIdForPath,
 } from "./publish-service.js";
+import { readRoadmap } from "./sales-actions.js";
 
 const MANUAL_ANNOTATION_MARKER = "## 手动补充批注";
 
 export interface StructuredVaultPatch {
   updateDraft?: {
+    credential?: string;
+    recheck?: boolean;
     draftIdOrRecipient: string;
     newContent: string;
     newTitle?: string;
   };
-  resolveMissingParam?: string;
+  resolveMissingParam?:
+    | string
+    | {
+        id?: string;
+        paramName: string;
+        confirmedValue?: string;
+      };
   upsertMissingParam?: {
+    id?: string;
     paramName: string;
     whyCritical: string;
     askWhom: string;
@@ -100,6 +113,13 @@ export interface ApplyVaultPatchResult {
   note?: VaultNoteDetail;
   revision?: VaultRevisionItem;
   affectedPeople: ChatPersonAlertChange[];
+  resolvedParam?: {
+    paramName: string;
+    whyCritical: string;
+    askWhom: string;
+    blockingStep: string;
+    confirmedValue?: string;
+  };
 }
 
 export function normalizeVaultPath(relPath: string): string {
@@ -174,12 +194,36 @@ export function resolveCanonicalPersonIdentity(rawName: string): {
       aliases: ["小方"],
     };
   }
-  if (base.includes("许工")) {
+  if (base.includes("袁工")) {
     return {
-      id: "person-xu-gong",
-      slug: "xu-gong",
-      name: "许工",
-      aliases: ["许工"],
+      id: "person-yuan-gong",
+      slug: "yuan-gong",
+      name: "袁工",
+      aliases: ["袁工"],
+    };
+  }
+  if (base.includes("许嘉禾") || base.includes("许工")) {
+    return {
+      id: "person-xu-jiahe",
+      slug: "xu-jiahe",
+      name: "许嘉禾",
+      aliases: ["许嘉禾", "许工"],
+    };
+  }
+  if (base.includes("周老师")) {
+    return {
+      id: "person-zhou-laoshi",
+      slug: "zhou-laoshi",
+      name: "周老师",
+      aliases: ["周老师"],
+    };
+  }
+  if (base.includes("小唐") || base.includes("唐同学")) {
+    return {
+      id: "person-xiao-tang",
+      slug: "xiao-tang",
+      name: "小唐",
+      aliases: ["小唐", "唐同学"],
     };
   }
 
@@ -441,7 +485,10 @@ function extractRelatedPeopleFromText(text: string): string[] {
   if (/(贺旭|贺工|贺总|老贺|发言人D)/.test(text)) names.add("贺旭");
   if (/(林可|小林|林工|发言人B)/.test(text)) names.add("林可");
   if (text.includes("小方")) names.add("小方");
-  if (text.includes("许工")) names.add("许工");
+  if (text.includes("袁工")) names.add("袁工");
+  if (/(许嘉禾|许工)/.test(text)) names.add("许嘉禾");
+  if (text.includes("周老师")) names.add("周老师");
+  if (/(小唐|唐同学)/.test(text)) names.add("小唐");
   return [...names];
 }
 
@@ -457,8 +504,8 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-conflict-${c.id}`,
       category: "conflict_ruling",
-      title: `冲突裁决｜${c.field}`,
-      statement: `旧账「${c.oldValue}」→ 核实真相「${c.newValue}」`,
+      title: `新旧冲突｜${c.field}`,
+      statement: `原先说「${c.oldValue}」，最新核实为「${c.newValue}」`,
       severity: c.severity === "low" ? "normal" : c.severity,
       relatedPeople: extractRelatedPeopleFromText(combined),
       anchors: anchorEvidenceList(c.evidence, materialMap),
@@ -470,8 +517,8 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-noise-${n.id}`,
       category: "conflict_ruling",
-      title: `跨项目剥离｜${n.title}`,
-      statement: `归属：${n.relatedProject}。${n.actionNote}`,
+      title: `其他项目｜${n.title}`,
+      statement: `属于 ${n.relatedProject}。${n.actionNote}`,
       severity: "high",
       relatedPeople: extractRelatedPeopleFromText(combined),
       anchors: anchorEvidenceList(n.evidence, materialMap),
@@ -483,7 +530,7 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-redline-${r.id}`,
       category: "redline_rule",
-      title: `口径红线｜${r.targetAudience === "owner" ? "业主" : r.targetAudience === "channel_partner" ? "代理" : "全局"}`,
+      title: `沟通红线｜${r.targetAudience === "owner" ? "业主" : r.targetAudience === "channel_partner" ? "代理" : "全局"}`,
       statement: r.rule,
       severity: r.severity,
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -509,19 +556,6 @@ export function buildDeterministicFactsWithAnchors(
     });
   }
 
-  for (const m of vault.techBoundary.missingParameters) {
-    const combined = `${m.paramName} ${m.askWhom} ${m.whyCritical}`;
-    facts.push({
-      id: `fact-miss-${m.id}`,
-      category: "missing_param",
-      title: `缺失参数｜${m.paramName}`,
-      statement: `阻塞「${m.blockingStep}」；需追问：${m.askWhom}`,
-      severity: "high",
-      relatedPeople: extractRelatedPeopleFromText(combined),
-      anchors: anchorEvidenceList(m.evidence, materialMap),
-    });
-  }
-
   for (let i = 0; i < vault.techBoundary.asrCorrections.length; i++) {
     const asr = vault.techBoundary.asrCorrections[i];
     if (!asr) continue;
@@ -529,7 +563,7 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-asr-${i + 1}`,
       category: "asr_correction",
-      title: `转写纠偏｜${asr.wrongTerm} → ${asr.correctTerm}`,
+      title: `错字纠正｜${asr.wrongTerm} → ${asr.correctTerm}`,
       statement: asr.context,
       severity: "medium",
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -540,9 +574,9 @@ export function buildDeterministicFactsWithAnchors(
   for (const a of vault.actionRoadmap.actions) {
     const combined = `${a.title} ${a.owner} ${a.targetParty} ${a.details}`;
     facts.push({
-      id: `fact-action-${a.id}`,
+      id: a.id.startsWith("fact-") ? a.id : `fact-action-${a.id}`,
       category: "confirmed_action",
-      title: `确认动作｜${a.deadline}`,
+      title: `${a.completed ? "已完成" : a.confirmed ? "已确认" : "待确认"}｜${a.deadline}`,
       statement: `${a.title}（对接：${a.targetParty}）`,
       severity: a.urgency === "urgent" ? "high" : a.urgency === "high" ? "medium" : "normal",
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -561,25 +595,24 @@ function toYamlStringArray(values: string[]): string {
 function renderHandbookMarkdown(): string {
   const { product, internalWorkflowRules, glossary } = CANGTING_HANDBOOK;
   return `---
-title: 沧汀水下科技「汐眼 S2」产品与协同规范
+title: 沧汀水下科技「汐眼 S2」产品与内部规则
 category: rules
 tags: ["规则手册", "汐眼S2", "红线边界"]
 ---
 
-# 沧汀水下科技「汐眼 S2」产品与协同规范
+# 沧汀水下科技「汐眼 S2」产品与内部规则
 
-## 产品定位与标准包
+**产品与标准配置**
 - **型号**：${product.name}（${product.category}）
-- **标准包组成**：${product.standardPackage.join("、")}
+- **标准包**：${product.standardPackage.join("、")}
 - **标准能力**：${product.standardCapabilities.join("、")}
-- **选配项**：
-${product.optionalAddons.map((a) => `  - ${a}`).join("\n")}
+- **选配项**：${product.optionalAddons.join("；")}
 
-## 内部协同与红线规则
+**内部规则与红线**
 ${internalWorkflowRules.map((r, i) => `${i + 1}. **${r.title}**（\`${r.ruleId}\`）：${r.rule}`).join("\n")}
 
-## 行业术语与 ASR 纠偏对照表
-| 标准术语 | 常见误识别/别名 | 含义 |
+**常见错词对照**
+| 标准说法 | 常见误听/别名 | 意思 |
 | --- | --- | --- |
 ${glossary.map((g) => `| ${g.term} | ${g.asrVariants.join("、") || "—"} | ${g.meaning} |`).join("\n")}
 `;
@@ -587,7 +620,7 @@ ${glossary.map((g) => `| ${g.term} | ${g.asrVariants.join("、") || "—"} | ${g
 
 function renderProjectBackgroundNote(project: ProjectRow, vault: KnowledgeVault): string {
   const boundaryLabel = {
-    standard_s2: "S2 标准包支持",
+    standard_s2: "S2 标准包可做",
     engineering_schedule: "需工程排期",
     rd_evaluation: "超标配 · 需研发评估",
     out_of_scope: "超出范围",
@@ -607,17 +640,17 @@ tags: ["项目背景", "能力边界", "${project.code}"]
 
 # ${project.name}（${project.code}）— 项目背景与边界
 
-> 业主单位：${project.ownerOrg} · 渠道代理：${project.channelOrg ?? "直签"} · 经办销售：[[${project.salesRep}]] · 涉及人员：${peopleLinks}
+> 业主：${project.ownerOrg} · 代理：${project.channelOrg ?? "直签"} · 销售：[[${project.salesRep}]] · 相关人员：${peopleLinks}
 
-## 最新真相摘要
+**现状摘要**
 ${vault.truthReconciliation.summary}
 
 - **当前阶段**：${vault.truthReconciliation.projectStage}
-- **预算口径**：${vault.truthReconciliation.budgetStatus}
-- **时间总览**：${vault.truthReconciliation.timelineOverview}
+- **预算情况**：${vault.truthReconciliation.budgetStatus}
+- **时间安排**：${vault.truthReconciliation.timelineOverview}
 
-## 沧汀「汐眼 S2」能力边界评估
-| 客户诉求 | 大白话转译 | 边界判定 | 归口部门 | 说明 |
+**能力边界**
+| 客户说法 | 大白话意思 | 能不能做 | 找谁处理 | 说明 |
 | --- | --- | --- | --- | --- |
 ${vault.techBoundary.capabilityItems
   .map(
@@ -626,31 +659,19 @@ ${vault.techBoundary.capabilityItems
   )
   .join("\n")}
 
-## ASR 错词与传话纠偏
-| 原误词 | 纠偏术语 | 上下文说明 |
+**错词纠正**
+| 原误词 | 正确说法 | 说明 |
 | --- | --- | --- |
 ${vault.techBoundary.asrCorrections
   .map((a) => `| ${a.wrongTerm} | ${a.correctTerm} | ${a.context.replace(/\|/g, "\\|")} |`)
   .join("\n")}
 
-## 阻塞报价/评估的缺失参数
-${
-  vault.techBoundary.missingParameters.length === 0
-    ? "- 暂无阻塞项（已全部补齐）"
-    : vault.techBoundary.missingParameters
-        .map(
-          (m) =>
-            `- **${m.paramName}**（阻塞：${m.blockingStep}）— 追问对象：${m.askWhom}。原因：${m.whyCritical}`,
-        )
-        .join("\n")
-}
-
-## 跨项目串台剥离区
+**混进来的其他项目**
 ${
   vault.truthReconciliation.crossProjectNoise.length === 0
-    ? "- 暂无跨项目串台项"
+    ? "- 暂无"
     : vault.truthReconciliation.crossProjectNoise
-        .map((n) => `- **${n.title}**（归属：${n.relatedProject}）— ${n.actionNote}`)
+        .map((n) => `- **${n.title}**（属于 ${n.relatedProject}）— ${n.actionNote}`)
         .join("\n")
 }
 `;
@@ -663,7 +684,7 @@ function renderProjectProgressNote(
 ): string {
   const snapshotLines =
     runs.length === 0
-      ? ["- 暂无历史快照"]
+      ? ["- 暂无历史记录"]
       : runs.slice(0, 12).map((r) => {
           const dt = new Date(r.createdAt).toLocaleString("zh-CN", {
             month: "2-digit",
@@ -676,9 +697,9 @@ function renderProjectProgressNote(
             r.diffSummary.filter((d) => d.changeType !== "unchanged").length > 0
               ? r.diffSummary
                   .filter((d) => d.changeType !== "unchanged")
-                  .map((d) => `${d.cardTitle}:${d.summary}`)
+                  .map((d) => `${d.cardTitle}：${d.summary}`)
                   .join("；")
-              : "初始基准/无结构变更";
+              : "初始版本/无变化";
           return `- \`${dt}\` [${r.modelName}] ${r.triggerReason} — ${diffBrief}`;
         });
 
@@ -692,12 +713,12 @@ tags: ["项目进展", "快照", "草稿", "${project.code}"]
 
 # ${project.name}（${project.code}）— 项目进展与快照
 
-## 当前状态
+**当前状态**
 - **阶段**：${vault.truthReconciliation.projectStage}
-- **预算口径**：${vault.truthReconciliation.budgetStatus}
-- **关键节点**：${vault.truthReconciliation.timelineOverview}
+- **预算情况**：${vault.truthReconciliation.budgetStatus}
+- **时间安排**：${vault.truthReconciliation.timelineOverview}
 
-## 推进路线与 DDL 行动清单
+**下一步待办**
 ${vault.actionRoadmap.actions
   .map(
     (a) =>
@@ -705,13 +726,12 @@ ${vault.actionRoadmap.actions
   )
   .join("\n")}
 
-## 分口径隔离沟通草稿
+**沟通草稿（按对象分开）**
 ${vault.isolatedDrafts.drafts
   .map(
     (d) =>
-      `### ${d.title}（受众：${d.recipient}｜口径：\`${d.audienceType}\`）
-- **自检状态**：${d.policyCheck.passed ? "✅ 已通过合规红线自检" : `⚠️ 存在违规：${d.policyCheck.violationsFound.join("；")}`}
-- **目的**：${d.purpose}
+      `**${d.title}**（发给：${d.recipient}｜${d.policyCheck.passed ? "✅ 红线检查通过" : `⚠️ 违规：${d.policyCheck.violationsFound.join("；")}`}）
+目的：${d.purpose}
 
 \`\`\`text
 ${d.content}
@@ -720,32 +740,32 @@ ${d.content}
   )
   .join("\n")}
 
-## 历史进度快照记录
+**历史记录**
 ${snapshotLines.join("\n")}
 `;
 }
 
 function renderProjectPeopleNote(project: ProjectRow, vault: KnowledgeVault): string {
   return `---
-title: ${project.code} 涉及人员与口径隔离
+title: ${project.code} 涉及人员与沟通红线
 project_id: ${project.id}
 project_code: ${project.code}
 tags: ["人物关系", "口径红线", "${project.code}"]
 ---
 
-# ${project.name}（${project.code}）— 涉及人员与口径隔离
+# ${project.name}（${project.code}）— 涉及人员与沟通红线
 
-## 核心干系人
-- [[林可]]（沧汀水下科技 · 经办销售）：统筹现场对接、内部研发拉通与分口径对外沟通
+**相关人员**
+- [[林可]]（沧汀水下科技 · 经办销售）：负责现场对接、拉通内部研发和分开沟通
 ${vault.stakeholderProtocol.stakeholders
   .map((s) => {
     const id = resolveCanonicalPersonIdentity(s.name);
-    return `- [[${id.name}]]（${s.org} · ${s.roleType}${s.speakerAlias ? ` · 录音代号：${s.speakerAlias}` : ""}）\n  - 立场：${s.stance}\n  - 关注点：${s.coreConcerns.join("；")}`;
+    return `- [[${id.name}]]（${s.org} · ${s.roleType}${s.speakerAlias ? ` · 录音代号：${s.speakerAlias}` : ""}）\n  - 态度：${s.stance}\n  - 最在意：${s.coreConcerns.join("；")}`;
   })
   .join("\n")}
 
-## 口径红线矩阵
-| 受众 | 严重度 | 红线规则 | 禁用词 | 正确动作 |
+**不能说的话（沟通红线）**
+| 对象 | 级别 | 规则 | 禁用词 | 正确做法 |
 | --- | --- | --- | --- | --- |
 ${vault.stakeholderProtocol.communicationRedlines
   .map(
@@ -763,12 +783,12 @@ function renderProjectFactsNote(
 ): string {
   const categoryName = {
     confirmed_fact: "核实事实",
-    conflict_ruling: "冲突裁决",
-    redline_rule: "口径红线",
+    conflict_ruling: "新旧冲突",
+    redline_rule: "沟通红线",
     capability_boundary: "能力边界",
-    missing_param: "缺失参数",
-    confirmed_action: "确认动作",
-    asr_correction: "转写纠偏",
+    missing_param: "待补信息",
+    confirmed_action: "确认待办",
+    asr_correction: "错字纠正",
   } as const;
 
   return `---
@@ -780,7 +800,7 @@ tags: ["对话历史", "事实索引", "溯源", "${project.code}"]
 
 # ${project.name}（${project.code}）— 对话历史与事实索引
 
-## 确定性关键事实（↔ 精确锚定原始对话）
+**核实记录（对应原话）**
 ${facts
   .map((f) => {
     const anchorLines = f.anchors
@@ -793,15 +813,15 @@ ${facts
       })
       .join("\n");
     const people = f.relatedPeople.map((p) => `[[${p}]]`).join(" ");
-    return `### ${f.title}（${categoryName[f.category]}）\n- ${f.statement}${people ? `\n- 关联人物：${people}` : ""}\n${anchorLines}`;
+    return `- **${f.title}**（${categoryName[f.category]}）：${f.statement}${people ? `（涉及：${people}）` : ""}\n${anchorLines}`;
   })
-  .join("\n\n")}
+  .join("\n")}
 
-## 已同步原始材料目录
+**原始材料**
 ${materials
   .map(
     (m) =>
-      `- \`${m.id}\` **${m.title}**（${m.type}｜${m.sourceAuthor}｜${m.recordedAt}｜${m.content.length}字${m.isUserAdded ? "｜用户新增" : ""}）`,
+      `- \`${m.id}\` **${m.title}**（${m.type}｜${m.sourceAuthor}｜${m.recordedAt}｜${m.content.length}字${m.isUserAdded ? "｜新增" : ""}）`,
   )
   .join("\n")}
 `;
@@ -825,36 +845,36 @@ tags: ${toYamlStringArray(["人物档案", person.roleType, ...person.linkedProj
 
 # ${person.name}
 
-- **所属单位**：${person.org}
-- **角色类型**：\`${person.roleType}\`
-- **常用称呼/录音代号**：${person.aliases.join("、")}
-- **状态标记**：${person.hasUnreadUpdate ? "🔵 有新信息待查阅" : "⚪ 已阅"}${person.hasRedlineAlert ? " · 🔴 存在红线/冲突告警" : ""}
-${person.unreadSummary ? `- **最新动态摘要**：${person.unreadSummary}` : ""}
+- **单位**：${person.org}
+- **角色**：\`${person.roleType}\`
+- **常用称呼**：${person.aliases.join("、")}
+- **状态**：${person.hasUnreadUpdate ? "🔵 有新消息" : "⚪ 已看"}${person.hasRedlineAlert ? " · 🔴 有红线提醒" : ""}
+${person.unreadSummary ? `- **最新动态**：${person.unreadSummary}` : ""}
 
-## 立场判断
+**态度与立场**
 ${person.stance}
 
-## 核心关切
+**最在意的事**
 ${person.coreConcerns.map((c) => `- ${c}`).join("\n") || "- 暂无"}
 
-## 关联项目
+**关联项目**
 ${person.linkedProjects
   .map(
     (p) =>
-      `- [[${p.projectCode}]] ${p.projectName} — ${p.relationLabel}${p.isCrossProject ? "（跨项目关联）" : ""}`,
+      `- [[${p.projectCode}]] ${p.projectName} — ${p.relationLabel}${p.isCrossProject ? "（其他项目）" : ""}`,
   )
   .join("\n")}
 
-## 口径红线与禁用词
-${person.redlines.length > 0 ? person.redlines.map((r) => `- 🔴 ${r}`).join("\n") : "- 暂无专项红线"}
-${person.mustNotMention.length > 0 ? `\n**严禁提及**：${person.mustNotMention.join("、")}` : ""}
+**不能说的话**
+${person.redlines.length > 0 ? person.redlines.map((r) => `- 🔴 ${r}`).join("\n") : "- 暂无"}
+${person.mustNotMention.length > 0 ? `\n禁用词：${person.mustNotMention.join("、")}` : ""}
 
 ${
   relatedDrafts.length > 0
-    ? `## 针对该对象的隔离沟通草稿\n${relatedDrafts
+    ? `**发给他的草稿**\n${relatedDrafts
         .map(
           (d) =>
-            `### ${d.title}\n- 状态：${d.policyCheck.passed ? "✅ 合规通过" : `⚠️ ${d.policyCheck.violationsFound.join("；")}`}\n\n\`\`\`text\n${d.content}\n\`\`\``,
+            `**${d.title}**（${d.policyCheck.passed ? "✅ 合规通过" : `⚠️ ${d.policyCheck.violationsFound.join("；")}`}）\n\n\`\`\`text\n${d.content}\n\`\`\``,
         )
         .join("\n\n")}`
     : ""
@@ -1014,6 +1034,30 @@ function getDraftsForPerson(
   });
 }
 
+function mergeLinkedProjects(
+  existing: PersonProjectLink[] | undefined,
+  incoming: PersonProjectLink[],
+): PersonProjectLink[] {
+  const byProjectId = new Map<string, PersonProjectLink>();
+  for (const link of existing ?? []) {
+    byProjectId.set(link.projectId, link);
+  }
+  for (const link of incoming) {
+    const prev = byProjectId.get(link.projectId);
+    if (!prev) {
+      byProjectId.set(link.projectId, link);
+    } else if (prev.isCrossProject && !link.isCrossProject) {
+      // Upgrade cross-project stub to direct membership while retaining descriptive context
+      byProjectId.set(link.projectId, link);
+    } else if (!prev.isCrossProject && link.isCrossProject) {
+      // Keep direct membership from the primary project intact
+    } else {
+      byProjectId.set(link.projectId, link);
+    }
+  }
+  return [...byProjectId.values()];
+}
+
 function buildPersonProfilesForProject(params: {
   project: ProjectRow;
   vault: KnowledgeVault;
@@ -1095,7 +1139,7 @@ function buildPersonProfilesForProject(params: {
         (matchingRedlines.some((r) => r.severity === "critical" && r.rule.includes(ident.name)) ||
           highConflictsMentioning));
 
-    const linkedProjects: PersonProjectLink[] = [
+    const incomingLinkedProjects: PersonProjectLink[] = [
       {
         projectId: project.id,
         projectCode: project.code,
@@ -1104,15 +1148,15 @@ function buildPersonProfilesForProject(params: {
           st.roleType === "owner_decision"
             ? "业主决策人"
             : st.roleType === "owner_ops"
-              ? "业主一线实操"
+              ? "业主现场负责人"
               : st.roleType === "channel_partner"
-                ? "渠道代理对接"
-                : "干系人",
+                ? "渠道代理"
+                : "相关人员",
         isCrossProject: false,
       },
     ];
     if (hasCrossWangtong && ident.id === "person-he-xu") {
-      linkedProjects.push({
+      incomingLinkedProjects.push({
         projectId: "cross-ct-26110",
         projectCode: "CT-26110",
         projectName: "北洄河跨河桥梁水下巡查（望桐桥）",
@@ -1120,6 +1164,7 @@ function buildPersonProfilesForProject(params: {
         isCrossProject: true,
       });
     }
+    const linkedProjects = mergeLinkedProjects(existing?.linkedProjects, incomingLinkedProjects);
 
     let hasUnreadUpdate = existing?.hasUnreadUpdate ?? false;
     let unreadSummary: string | null = existing?.unreadSummary ?? null;
@@ -1129,9 +1174,9 @@ function buildPersonProfilesForProject(params: {
         hasUnreadUpdate = true;
         unreadSummary =
           ident.id === "person-qiu-zhuren"
-            ? "拜访后有最新微信消息（周四短会免到场 / 资料室旧图禁外发）与 16 万口径冲突"
-            : "有最新微信催办（周五中午前分项估价 + 望桐7号墩跨项目表格）";
-      } else {
+            ? "拜访后发来微信：周四短会不用到场、资料室旧图不能外发；且与 16 万旧预算有冲突"
+            : "发来微信催办：周五中午前要分项估价，还附带催了望桐桥 7 号墩表格";
+      } else if (!existing) {
         hasUnreadUpdate = false;
         unreadSummary = null;
       }
@@ -1169,23 +1214,44 @@ function buildPersonProfilesForProject(params: {
       }
     }
 
+    const mergedAliases = [
+      ...new Set([
+        ...(existing?.aliases ?? []),
+        st.name,
+        ...(st.speakerAlias ? [st.speakerAlias] : []),
+        ...ident.aliases,
+      ]),
+    ];
+    const mergedConcerns = [
+      ...new Set([...(existing?.coreConcerns ?? []), ...st.coreConcerns]),
+    ].slice(0, 8);
+    const mergedRedlines = [...new Set([...(existing?.redlines ?? []), ...redlineTexts])];
+    const mergedMustNotMention = [
+      ...new Set([...(existing?.mustNotMention ?? []), ...mustNotMention]),
+    ];
+    const mergedHasRedlineAlert =
+      source === "seed" ? Boolean(existing?.hasRedlineAlert || hasRedlineAlert) : hasRedlineAlert;
+
     results.push({
       id: ident.id,
       slug: ident.slug,
       name: ident.name,
-      aliases: [
-        ...new Set([st.name, ...(st.speakerAlias ? [st.speakerAlias] : []), ...ident.aliases]),
-      ],
-      org: st.org,
-      roleType: st.roleType,
-      stance: st.stance,
-      coreConcerns: st.coreConcerns,
-      redlines: redlineTexts,
-      mustNotMention,
+      aliases: mergedAliases,
+      org: existing?.org || st.org,
+      roleType: existing?.roleType ?? st.roleType,
+      stance:
+        existing &&
+        source === "seed" &&
+        existing.linkedProjects.some((lp) => lp.projectId !== project.id)
+          ? existing.stance
+          : st.stance,
+      coreConcerns: mergedConcerns,
+      redlines: mergedRedlines,
+      mustNotMention: mergedMustNotMention,
       linkedProjects,
       notePath: `people/${ident.slug}.md`,
       hasUnreadUpdate,
-      hasRedlineAlert,
+      hasRedlineAlert: mergedHasRedlineAlert,
       unreadSummary,
       updatedAt: now,
     });
@@ -1195,7 +1261,7 @@ function buildPersonProfilesForProject(params: {
   const salesIdent = resolveCanonicalPersonIdentity(project.salesRep);
   if (!seenIds.has(salesIdent.id)) {
     const existingSales = existingPeopleMap.get(salesIdent.id);
-    const salesProjects: PersonProjectLink[] = [
+    const incomingSalesProjects: PersonProjectLink[] = [
       {
         projectId: project.id,
         projectCode: project.code,
@@ -1205,7 +1271,7 @@ function buildPersonProfilesForProject(params: {
       },
     ];
     if (hasCrossWangtong) {
-      salesProjects.push({
+      incomingSalesProjects.push({
         projectId: "cross-ct-26110",
         projectCode: "CT-26110",
         projectName: "北洄河跨河桥梁水下巡查（望桐桥）",
@@ -1213,9 +1279,10 @@ function buildPersonProfilesForProject(params: {
         isCrossProject: true,
       });
     }
+    const salesProjects = mergeLinkedProjects(existingSales?.linkedProjects, incomingSalesProjects);
     const salesUnread =
       source === "seed"
-        ? false
+        ? (existingSales?.hasUnreadUpdate ?? false)
         : mentionedInNewMaterials.has(salesIdent.id)
           ? true
           : (existingSales?.hasUnreadUpdate ?? false);
@@ -1224,14 +1291,14 @@ function buildPersonProfilesForProject(params: {
       id: salesIdent.id,
       slug: salesIdent.slug,
       name: salesIdent.name,
-      aliases: salesIdent.aliases,
+      aliases: [...new Set([...(existingSales?.aliases ?? []), ...salesIdent.aliases])],
       org: "沧汀水下科技",
       roleType: "sales",
-      stance: "严守产品边界与业主/代理双层口径隔离，推进先核查后报价",
+      stance: "守住产品边界，对业主和代理分开说话，先查清现场再报价",
       coreConcerns: [
-        "周三下午前发送邱主任极简资料清单（不提16万、不带公司介绍）",
-        "周四前拉通研发评估机械爪边界",
-        "周五中午前回复贺旭分项概算并单独剥离望桐桥7号墩表格",
+        "周三下午前把精简资料清单发给邱主任（不提 16 万、不带公司介绍）",
+        "周四前找研发确认机械爪能不能清缠绕物",
+        "周五中午前给贺旭回分项估价，并把望桐桥 7 号墩表格单独处理",
       ],
       redlines: [],
       mustNotMention: [],
@@ -1542,7 +1609,9 @@ export function getLatestCompletedVault(projectId: string): KnowledgeVault | nul
     .orderBy(desc(agentRuns.createdAt))
     .limit(1)
     .get();
-  return latestRun?.vaultSnapshot ?? null;
+  return latestRun?.vaultSnapshot
+    ? { ...latestRun.vaultSnapshot, actionRoadmap: readRoadmap(projectId) }
+    : null;
 }
 
 function toNoteMeta(row: VaultNoteRow): VaultNoteMeta {
@@ -1622,6 +1691,7 @@ export function getPeopleGraph(filters?: {
   roleType?: PersonRoleType;
   onlyUnread?: boolean;
   onlyAlert?: boolean;
+  excludeSales?: boolean;
   q?: string;
 }): {
   people: PersonProfile[];
@@ -1630,14 +1700,8 @@ export function getPeopleGraph(filters?: {
   stats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
 } {
   const allRows = db.select().from(peopleProfiles).orderBy(asc(peopleProfiles.id)).all();
-  const stats = {
-    totalPeople: allRows.length,
-    unreadCount: allRows.filter((p) => p.hasUnreadUpdate).length,
-    redlineAlertCount: allRows.filter((p) => p.hasRedlineAlert).length,
-  };
-
-  const qLower = filters?.q?.trim().toLowerCase() ?? "";
-  const filtered = allRows.filter((p) => {
+  const scopeRows = allRows.filter((p) => {
+    if (filters?.excludeSales && p.roleType === "sales") return false;
     if (
       filters?.projectId &&
       !p.linkedProjects.some(
@@ -1646,6 +1710,17 @@ export function getPeopleGraph(filters?: {
     ) {
       return false;
     }
+    return true;
+  });
+
+  const stats = {
+    totalPeople: scopeRows.length,
+    unreadCount: scopeRows.filter((p) => p.hasUnreadUpdate).length,
+    redlineAlertCount: scopeRows.filter((p) => p.hasRedlineAlert).length,
+  };
+
+  const qLower = filters?.q?.trim().toLowerCase() ?? "";
+  const filtered = scopeRows.filter((p) => {
     if (filters?.roleType && p.roleType !== filters.roleType) {
       return false;
     }
@@ -1665,58 +1740,110 @@ export function getPeopleGraph(filters?: {
 
   const projectNodeMap = new Map<string, PeopleGraphProjectNode>();
   const edges: PeopleGraphEdge[] = [];
+  const edgeIds = new Set<string>();
+  const pushEdge = (edge: PeopleGraphEdge) => {
+    if (edgeIds.has(edge.id)) return;
+    edgeIds.add(edge.id);
+    edges.push(edge);
+  };
 
   for (const person of filtered) {
     for (const lp of person.linkedProjects) {
-      if (
-        filters?.projectId &&
-        lp.projectId !== filters.projectId &&
-        lp.projectCode !== filters.projectId &&
-        !lp.isCrossProject
-      ) {
+      const isPrimaryMatch =
+        !filters?.projectId ||
+        lp.projectId === filters.projectId ||
+        lp.projectCode === filters.projectId;
+      // In single-project mode, include cross-project link for channel partners (e.g. 贺旭 -> 望桐桥)
+      const isRelevantCrossLink =
+        Boolean(filters?.projectId) &&
+        !isPrimaryMatch &&
+        (lp.isCrossProject || person.roleType === "channel_partner");
+      if (!isPrimaryMatch && !isRelevantCrossLink) {
         continue;
       }
+
       const nodeId = `proj:${lp.projectId}`;
+      const treatAsCross = Boolean(filters?.projectId ? !isPrimaryMatch : lp.isCrossProject);
       if (!projectNodeMap.has(nodeId)) {
         projectNodeMap.set(nodeId, {
           id: nodeId,
           projectId: lp.projectId,
           code: lp.projectCode,
           name: lp.projectName,
-          isCrossProject: lp.isCrossProject,
+          isCrossProject: treatAsCross,
         });
       }
-      edges.push({
+      pushEdge({
         id: `edge:${person.id}->${nodeId}`,
         source: person.id,
         target: nodeId,
-        relation: lp.relationLabel,
-        isAlert: lp.isCrossProject,
+        relation: treatAsCross ? `串台隔离 · ${lp.projectCode}` : lp.relationLabel,
+        isAlert: treatAsCross,
+        kind: treatAsCross ? "cross_project" : "project",
       });
     }
   }
 
   const ids = new Set(filtered.map((p) => p.id));
-  if (ids.has("person-lin-ke")) {
-    for (const p of filtered) {
-      if (p.id === "person-lin-ke") continue;
-      edges.push({
-        id: `edge:person-lin-ke<->${p.id}`,
-        source: "person-lin-ke",
-        target: p.id,
-        relation: p.roleType === "channel_partner" ? "渠道协同" : "现场对接",
-        isAlert: false,
-      });
+
+  // Intra-org hierarchy edges: owner_decision -> owner_ops sharing a direct project
+  const decisions = filtered.filter((p) => p.roleType === "owner_decision");
+  const opsList = filtered.filter((p) => p.roleType === "owner_ops");
+  for (const dec of decisions) {
+    for (const ops of opsList) {
+      const sharedProj = dec.linkedProjects.some(
+        (dp) =>
+          !dp.isCrossProject &&
+          ops.linkedProjects.some((op) => !op.isCrossProject && op.projectId === dp.projectId),
+      );
+      if (sharedProj) {
+        pushEdge({
+          id: `edge:hierarchy:${dec.id}->${ops.id}`,
+          source: dec.id,
+          target: ops.id,
+          relation: "内部协同",
+          isAlert: false,
+          kind: "hierarchy",
+        });
+      }
     }
   }
+
+  // Known cross-stakeholder conflict & channel coordination edges
   if (ids.has("person-he-xu") && ids.has("person-qiu-zhuren")) {
-    edges.push({
+    pushEdge({
       id: "edge:he-xu-conflict-qiu-zhuren",
       source: "person-he-xu",
       target: "person-qiu-zhuren",
       relation: "16万口径隔离冲突",
       isAlert: true,
+      kind: "conflict",
     });
+  }
+  if (ids.has("person-he-xu") && ids.has("person-yuan-gong")) {
+    pushEdge({
+      id: "edge:he-xu-channel-yuan-gong",
+      source: "person-he-xu",
+      target: "person-yuan-gong",
+      relation: "代理样表转达",
+      isAlert: false,
+      kind: "channel",
+    });
+  }
+
+  // Sales rep edges when sales rep is present in filtered set
+  if (ids.has("person-lin-ke")) {
+    for (const p of filtered) {
+      if (p.id === "person-lin-ke") continue;
+      pushEdge({
+        id: `edge:person-lin-ke<->${p.id}`,
+        source: "person-lin-ke",
+        target: p.id,
+        relation: p.roleType === "channel_partner" ? "渠道协同" : "现场对接",
+        isAlert: false,
+        kind: p.roleType === "channel_partner" ? "channel" : "project",
+      });
+    }
   }
 
   return {
@@ -1740,11 +1867,47 @@ function findPersonRow(personIdOrSlug: string): PersonProfileRow | undefined {
   return db.select().from(peopleProfiles).where(eq(peopleProfiles.id, canonical.id)).get();
 }
 
+function parseManualMemosFromMarkdown(
+  content: string | undefined,
+): Array<{ text: string; createdAt?: string }> {
+  if (!content) return [];
+  const markerIdx = content.indexOf(MANUAL_ANNOTATION_MARKER);
+  if (markerIdx === -1) return [];
+  const after = content.slice(markerIdx + MANUAL_ANNOTATION_MARKER.length);
+  const nextHeading = after.search(/\n##\s+/);
+  const section = nextHeading >= 0 ? after.slice(0, nextHeading) : after;
+  const memos: Array<{ text: string; createdAt?: string }> = [];
+  for (const rawLine of section.split("\n")) {
+    const cleaned = rawLine.replace(/^\s*[-*]\s*/, "").trim();
+    if (!cleaned || cleaned.startsWith("<!--") || cleaned.startsWith("（可在此补充")) continue;
+    const cleanedBullet = cleaned.replace(/^[-*]\s*/, "").trim();
+    const tsMatch = /^\[([^\]]+)\]\s*(.+)$/.exec(cleanedBullet);
+    if (tsMatch) {
+      memos.push({ createdAt: tsMatch[1]?.trim(), text: tsMatch[2]?.trim() ?? cleanedBullet });
+    } else {
+      memos.push({ text: cleanedBullet });
+    }
+  }
+  return memos;
+}
+
 export function getPersonDetail(personIdOrSlug: string): {
   person: PersonProfile;
   note: VaultNoteDetail | null;
-  relatedDrafts: IsolatedDraftItem[];
+  relatedDrafts: Array<IsolatedDraftItem & { projectId?: string; projectCode?: string }>;
   recentRevisions: VaultRevisionItem[];
+  manualMemos: Array<{ text: string; createdAt?: string }>;
+  relatedActions: Array<{
+    projectId: string;
+    projectCode: string;
+    projectName: string;
+    id: string;
+    title: string;
+    deadline: string;
+    urgency: "urgent" | "high" | "normal";
+    completed: boolean;
+    targetParty: string;
+  }>;
   recentMentions: Array<{
     projectId: string;
     materialId: string;
@@ -1763,9 +1926,79 @@ export function getPersonDetail(personIdOrSlug: string): {
   const person = findPersonRow(personIdOrSlug);
   if (!person) return null;
   const note = getVaultNote(person.notePath);
-  const primaryProjectId = person.linkedProjects.find((p) => !p.isCrossProject)?.projectId;
-  const vault = primaryProjectId ? getLatestCompletedVault(primaryProjectId) : null;
-  const relatedDrafts = vault ? getDraftsForPerson(vault, person) : [];
+  const manualMemos = parseManualMemosFromMarkdown(note?.content);
+
+  // Gather related drafts & actions across all linked projects
+  const relatedDrafts: Array<IsolatedDraftItem & { projectId?: string; projectCode?: string }> = [];
+  const seenDraftIds = new Set<string>();
+  const relatedActions: Array<{
+    projectId: string;
+    projectCode: string;
+    projectName: string;
+    id: string;
+    title: string;
+    deadline: string;
+    urgency: "urgent" | "high" | "normal";
+    completed: boolean;
+    targetParty: string;
+  }> = [];
+  const seenActionIds = new Set<string>();
+  const nameTokens = [...new Set([person.name, ...person.aliases])].filter((t) => t.length >= 2);
+
+  for (const lp of person.linkedProjects) {
+    const v = getLatestCompletedVault(lp.projectId);
+    if (!v) continue;
+    if (
+      attentionEnabled(lp.projectId) &&
+      !db
+        .select()
+        .from(personProjectMemberships)
+        .where(
+          and(
+            eq(personProjectMemberships.personId, person.id),
+            eq(personProjectMemberships.projectId, lp.projectId),
+          ),
+        )
+        .get()
+    )
+      continue;
+    for (const d of getDraftsForPerson(v, person)) {
+      if (
+        attentionEnabled(lp.projectId) &&
+        (d.memberId
+          ? d.memberId !== person.id
+          : ![person.name, ...person.aliases].includes(d.recipient.split(/[（(]/)[0].trim()))
+      )
+        continue;
+      const key = `${lp.projectId}:${d.id}`;
+      if (seenDraftIds.has(key)) continue;
+      seenDraftIds.add(key);
+      relatedDrafts.push({ ...d, projectId: lp.projectId, projectCode: lp.projectCode });
+    }
+    for (const act of v.actionRoadmap.actions) {
+      const hay = `${act.targetParty} ${act.title} ${act.owner}`;
+      const matched =
+        nameTokens.some((tok) => hay.includes(tok)) ||
+        (!attentionEnabled(lp.projectId) &&
+          ((person.roleType === "owner_decision" && act.category === "owner_delivery") ||
+            (person.roleType === "channel_partner" && act.category === "channel_sync")));
+      if (!matched) continue;
+      const aKey = `${lp.projectId}:${act.id}`;
+      if (seenActionIds.has(aKey)) continue;
+      seenActionIds.add(aKey);
+      relatedActions.push({
+        projectId: lp.projectId,
+        projectCode: lp.projectCode,
+        projectName: lp.projectName,
+        id: act.id,
+        title: act.title,
+        deadline: act.deadline,
+        urgency: act.urgency,
+        completed: act.completed,
+        targetParty: act.targetParty,
+      });
+    }
+  }
   const recentRevisions: VaultRevisionItem[] = db
     .select()
     .from(vaultRevisions)
@@ -1852,7 +2085,15 @@ export function getPersonDetail(personIdOrSlug: string): {
     }
   }
 
-  return { person, note, relatedDrafts, recentRevisions, recentMentions };
+  return {
+    person,
+    note,
+    relatedDrafts,
+    recentRevisions,
+    manualMemos,
+    relatedActions,
+    recentMentions,
+  };
 }
 
 function setPersonReadState(
@@ -2017,6 +2258,10 @@ function checkRawOwnerDraftSectionPolicy(
 }
 
 export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
+  if (params.structuredPatch) return sqlite.transaction(() => applyPatch(params)).immediate();
+  return applyPatch(params);
+}
+function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
   const normalizedPath = normalizeVaultPath(params.notePath);
   const project = db.select().from(projects).where(eq(projects.id, params.projectId)).get();
   if (!project) {
@@ -2053,76 +2298,141 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
     const sp = params.structuredPatch;
 
     if (sp.updateDraft) {
-      const targetKey = sp.updateDraft.draftIdOrRecipient.trim();
-      const idx = nextVault.isolatedDrafts.drafts.findIndex(
-        (d) =>
-          d.id === targetKey ||
-          d.recipient.includes(targetKey) ||
-          d.title.includes(targetKey) ||
-          (targetKey === "owner" && d.audienceType === "owner") ||
-          (targetKey === "channel" && d.audienceType === "channel_partner"),
+      const change = sp.updateDraft;
+      const draft = nextVault.isolatedDrafts.drafts.find((d) => d.id === change.draftIdOrRecipient);
+      const blocked = (reason: string) => ({
+        ok: false,
+        policyBlocked: true,
+        error: reason,
+        affectedPeople: [],
+        violations: [reason],
+      });
+      if (
+        !draft ||
+        !existingNote ||
+        existingNote.projectId !== params.projectId ||
+        existingNote.frozen ||
+        existingNote.moduleKey !== "progress" ||
+        typeof change.newContent !== "string" ||
+        Object.keys(sp).length !== 1 ||
+        params.newText !== undefined ||
+        params.oldText !== undefined
+      )
+        return blocked("请先对当前项目、收件人和正文重新审核");
+      const audit = reviewDraft(
+        latestVault,
+        {
+          projectId: params.projectId,
+          draftId: draft.id,
+          recipient: draft.recipient,
+          audienceType: draft.audienceType,
+          content: change.newContent,
+          title: change.newTitle ?? draft.title,
+          recheck: change.recheck,
+        },
+        typeof change.credential === "string" ? change.credential : "",
       );
-      if (idx === -1) {
+      if (!audit.passed)
+        return { ...blocked(audit.violations.join("；")), violations: audit.violations };
+      if (
+        existingNote.manualOverride &&
+        (existingNote.content.includes("## 分口径隔离沟通草稿") ||
+          existingNote.content.includes("**沟通草稿（按对象分开）**")) &&
+        !existingNote.content.includes(draft.content)
+      )
+        return blocked("人工稿已修改，请先重新比较");
+      draft.content = change.newContent;
+      draft.editVersion = crypto.randomUUID();
+      draft.invalidReason = undefined;
+      draft.policyCheck = {
+        passed: true,
+        checkedRules: audit.checkedRules,
+        violationsFound: [],
+        autoRevised: false,
+      };
+    }
+
+    let resolvedParamMeta: ApplyVaultPatchResult["resolvedParam"];
+    let confirmedParamRecordText: string | null = null;
+
+    if (sp.resolveMissingParam) {
+      const kw = (
+        typeof sp.resolveMissingParam === "string"
+          ? sp.resolveMissingParam
+          : sp.resolveMissingParam.paramName
+      ).trim();
+      const confirmedValue =
+        typeof sp.resolveMissingParam === "object"
+          ? sp.resolveMissingParam.confirmedValue?.trim()
+          : undefined;
+      const id = typeof sp.resolveMissingParam === "object" ? sp.resolveMissingParam.id : undefined;
+      const matches = nextVault.techBoundary.missingParameters.filter((m) =>
+        id
+          ? m.id === id && m.paramName === kw
+          : m.paramName === kw ||
+            (!attentionEnabled(params.projectId) && kw.length > 0 && m.paramName.includes(kw)),
+      );
+      if (matches.length !== 1)
         return {
           ok: false,
           policyBlocked: false,
           violations: [],
-          error: `未找到匹配的草稿对象：${targetKey}`,
           affectedPeople: [],
+          error: "参数已变化或重名，请刷新",
+        };
+      const matchedItem = matches[0];
+      if (matchedItem) {
+        resolvedParamMeta = {
+          paramName: matchedItem.paramName,
+          whyCritical: matchedItem.whyCritical,
+          askWhom: matchedItem.askWhom,
+          blockingStep: matchedItem.blockingStep,
+          confirmedValue,
         };
       }
-      const prevDraft = nextVault.isolatedDrafts.drafts[idx];
-      if (prevDraft) {
-        nextVault.isolatedDrafts.drafts[idx] = {
-          ...prevDraft,
-          title: sp.updateDraft.newTitle ?? prevDraft.title,
-          content: sp.updateDraft.newContent,
-        };
-      }
-
-      const audit = verifyDraftsAgainstPolicy({
-        drafts: nextVault.isolatedDrafts.drafts,
-        stakeholderProtocol: nextVault.stakeholderProtocol,
-        truthReconciliation: nextVault.truthReconciliation,
-      });
-      if (!audit.passed) {
-        return {
-          ok: false,
-          policyBlocked: true,
-          violations: audit.allViolations,
-          error: "口径红线自检拦截：修改后的草稿违反了业务红线，未写入仓库。",
-          affectedPeople: [],
-        };
-      }
-      const refreshed = nextVault.isolatedDrafts.drafts[idx];
-      if (refreshed) {
-        const res = audit.draftResults.find((r) => r.draftId === refreshed.id);
-        refreshed.policyCheck = {
-          passed: true,
-          checkedRules: res?.checkedRules ?? refreshed.policyCheck.checkedRules,
-          violationsFound: [],
-          autoRevised: false,
-        };
-      }
-    }
-
-    if (sp.resolveMissingParam) {
-      const kw = sp.resolveMissingParam.trim();
       nextVault.techBoundary.missingParameters = nextVault.techBoundary.missingParameters.filter(
-        (m) => !m.paramName.includes(kw) && !kw.includes(m.paramName),
+        (m) => m.id !== matchedItem.id,
       );
+      if (confirmedValue) {
+        const stamp = new Date().toLocaleString("zh-CN", {
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        });
+        confirmedParamRecordText = `- [${stamp}] 已确认参数「${matchedItem?.paramName ?? kw}」：${confirmedValue}`;
+      }
     }
 
     if (sp.upsertMissingParam) {
       const p = sp.upsertMissingParam;
-      const existingIdx = nextVault.techBoundary.missingParameters.findIndex(
-        (m) => m.paramName === p.paramName,
+      const existingIdx = nextVault.techBoundary.missingParameters.findIndex((m) =>
+        p.id ? m.id === p.id : m.paramName === p.paramName,
       );
-      const item = {
+      const original = p.id
+        ? db
+            .select()
+            .from(agentRuns)
+            .where(eq(agentRuns.projectId, params.projectId))
+            .orderBy(desc(agentRuns.createdAt))
+            .all()
+            .flatMap((run) => run.vaultSnapshot?.techBoundary.missingParameters ?? [])
+            .find((m) => m.id === p.id && m.paramName === p.paramName)
+        : undefined;
+      if (p.id && !original)
+        return {
+          ok: false,
+          policyBlocked: false,
+          violations: [],
+          affectedPeople: [],
+          error: "原参数不存在",
+        };
+      const item = original ?? {
         id:
           existingIdx >= 0
             ? (nextVault.techBoundary.missingParameters[existingIdx]?.id ?? `miss-${Date.now()}`)
-            : `miss-${crypto.randomUUID().slice(0, 6)}`,
+            : (p.id ?? `miss-${crypto.randomUUID().slice(0, 6)}`),
         paramName: p.paramName,
         whyCritical: p.whyCritical,
         askWhom: p.askWhom,
@@ -2178,6 +2488,32 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       }
     }
 
+    const paramId =
+      typeof sp.resolveMissingParam === "object"
+        ? sp.resolveMissingParam.id
+        : sp.upsertMissingParam?.id;
+    const marker = ` · 参数编号 ${paramId}`;
+    if (
+      paramId &&
+      (!existingNote ||
+        existingNote.projectId !== params.projectId ||
+        (existingNote.moduleKey ??
+          inferModuleKeyFromPath(existingNote.path, existingNote.category)) !== "background" ||
+        existingNote.frozen ||
+        (sp.upsertMissingParam &&
+          !existingNote.content.split("\n").some((line) => line.endsWith(marker))))
+    )
+      return {
+        ok: false,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        error: "参数基线已变化",
+      };
+    if (paramId && attentionEnabled(params.projectId))
+      invalidateDrafts(nextVault, [
+        resolvedParamMeta?.paramName ?? sp.upsertMissingParam?.paramName ?? "",
+      ]);
     const { diffSummary, changeMap } = computeVaultDiff(latestVault, nextVault);
     const runId = `run-patch-${crypto.randomUUID().slice(0, 8)}`;
     const now = Date.now();
@@ -2214,6 +2550,61 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       changeMap,
     });
 
+    if (sp.updateDraft && existingNote) {
+      const original = latestVault.isolatedDrafts.drafts.find(
+        (d) => d.id === sp.updateDraft?.draftIdOrRecipient,
+      );
+      const old = original?.content;
+      const flat = existingNote.content.includes("**沟通草稿（按对象分开）**");
+      const start = existingNote.content.indexOf(
+        flat
+          ? `**${original?.title}**（发给：${original?.recipient}｜`
+          : `### ${original?.title}（受众：${original?.recipient}｜`,
+      );
+      const end = existingNote.content.indexOf(flat ? "\n**" : "\n##", start + 1);
+      const section = existingNote.content.slice(start, end < 0 ? undefined : end);
+      const next =
+        start >= 0 && old && section.includes(old)
+          ? existingNote.content.replace(section, () =>
+              section.replace(old, () => sp.updateDraft?.newContent ?? ""),
+            )
+          : existingNote.content;
+      reviseBlock(existingNote, next, params.reason);
+      return {
+        ok: true,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        note: getVaultNote(normalizedPath) ?? undefined,
+      };
+    }
+    if (paramId && existingNote) {
+      const content = sp.upsertMissingParam
+        ? existingNote.content
+            .split("\n")
+            .filter((line) => !line.endsWith(marker))
+            .join("\n")
+        : `${existingNote.content}\n${(confirmedParamRecordText ?? `已确认参数 ${resolvedParamMeta?.paramName}`).replace(/[\r\n]/g, " ")}${marker}`;
+      reviseBlock(existingNote, content, params.reason);
+      db.update(structuredFacts)
+        .set({ supersededByFactId: sp.upsertMissingParam ? null : runId })
+        .where(
+          and(
+            eq(structuredFacts.id, paramId),
+            eq(structuredFacts.projectId, params.projectId),
+            eq(structuredFacts.category, "missing_param"),
+          ),
+        )
+        .run();
+      return {
+        ok: true,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        note: getVaultNote(normalizedPath) ?? undefined,
+        resolvedParam: resolvedParamMeta,
+      };
+    }
     const materials = db
       .select()
       .from(sourceMaterials)
@@ -2229,6 +2620,21 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       source: "agent_ingest",
       resetVault: false,
     });
+
+    if (confirmedParamRecordText) {
+      const bgPath = `${projectVaultFolder(project)}/01-项目背景与边界.md`;
+      const bgRow = db.select().from(vaultNotes).where(eq(vaultNotes.path, bgPath)).get();
+      if (bgRow) {
+        const nextBg = bgRow.content.includes(MANUAL_ANNOTATION_MARKER)
+          ? `${bgRow.content.trim()}\n${confirmedParamRecordText}\n`
+          : `${bgRow.content.trim()}\n\n${MANUAL_ANNOTATION_MARKER}\n${confirmedParamRecordText}\n`;
+        db.update(vaultNotes)
+          .set({ content: nextBg, updatedAt: Date.now() })
+          .where(eq(vaultNotes.path, bgPath))
+          .run();
+        writeDiskNote(bgPath, nextBg);
+      }
+    }
 
     // If caller didn't also supply raw text edit, return target note + revision now
     if (!params.newText && !params.oldText) {
@@ -2248,6 +2654,7 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
         note: targetNote ?? undefined,
         revision: rev,
         affectedPeople: syncRes.affectedPeople,
+        resolvedParam: resolvedParamMeta,
       };
     }
 
@@ -2335,6 +2742,17 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
 
   // Deterministic guardrail if editing owner draft text directly in 02-项目进展与快照.md
   if (latestVault && normalizedPath.endsWith("02-项目进展与快照.md")) {
+    const draftSection = (text: string) =>
+      text.match(
+        /(?:## 分口径隔离沟通草稿|\*\*沟通草稿（按对象分开）\*\*)[\s\S]*?(?=\n## |\n\*\*历史记录\*\*|$)/,
+      )?.[0];
+    if (draftSection(nextContent) !== draftSection(baseNote.content))
+      return {
+        ok: false,
+        policyBlocked: true,
+        violations: ["请在草稿页审核后保存"],
+        affectedPeople: [],
+      };
     const check = checkRawOwnerDraftSectionPolicy(nextContent, latestVault);
     if (!check.passed) {
       return {
@@ -2355,6 +2773,9 @@ export function applyVaultPatch(params: ApplyVaultPatchParams): ApplyVaultPatchR
       content: nextContent,
       wikilinks,
       manualOverride: true,
+      contentHash: sha256Hex(nextContent),
+      releaseFilePath: null,
+      publishedRevisionId: null,
       version: nextVersion,
       updatedAt: now,
     })

@@ -22,6 +22,7 @@ import {
   type ArchivePlanItemRow,
   type MaterialRow,
   type ProjectRow,
+  knowledgeCards,
   peopleProfiles,
   personProjectMemberships,
   projects,
@@ -687,6 +688,7 @@ export function buildArchiveImpactPlan(params: {
     }
   }
 
+  if (attentionEnabled(project.id)) effectiveFacts = splitStatements(project.id, effectiveFacts);
   const activeFacts = db
     .select()
     .from(structuredFacts)
@@ -970,11 +972,13 @@ export function planGroupedArchiveExtraction(params: {
     project,
     materials,
     targetMaterialIds,
-    extraction,
+    extraction: original,
     baseRevisionId,
     confirmation,
   } = params;
-
+  const extraction = attentionEnabled(project.id)
+    ? { ...original, facts: splitStatements(project.id, original.facts) }
+    : original;
   const now = Date.now();
   const autoPublishEnabled = getHarnessFeatureFlag("ah04_grouped_publish");
   const allProjects = db.select().from(projects).all();
@@ -1846,9 +1850,9 @@ export function planGroupedArchiveExtraction(params: {
       continue;
     }
 
-    const isBudgetTopic = /预算|报价|上限|总价|底价/.test(
-      `${fact.subject} ${fact.predicate} ${fact.title}`,
-    );
+    const isBudgetTopic =
+      !fact.predicate.startsWith("业务原话/") &&
+      /预算|报价|上限|总价|底价/.test(`${fact.subject} ${fact.predicate} ${fact.title}`);
     const isPromiseOrAuthorityTopic = /承诺|保证|交付期|决策权|审批权|拍板人/.test(
       `${fact.subject} ${fact.predicate} ${fact.title}`,
     );
@@ -2258,4 +2262,160 @@ export function planGroupedArchiveExtraction(params: {
     firstWaitingReason: firstPending?.waitReason ?? null,
     hardErrors,
   };
+}
+
+export function attentionEnabled(projectId: string) {
+  return process.env.SALES_ATTENTION_PROJECT?.split(",").includes(projectId) === true;
+}
+
+type Statement = ArchiveExtractionOutput["facts"][number];
+function splitStatements(projectId: string, facts: Statement[]) {
+  const out = new Map<string, Statement>();
+  for (const f of facts) {
+    let matched = false;
+    for (const e of f.evidence) {
+      const add = (basis: string, value: string, pending = false) => {
+        matched = true;
+        const key = basis + value;
+        const prev = out.get(key);
+        if (prev) {
+          if (!prev.evidence.some((a) => a.materialId === e.materialId && a.quote === e.quote))
+            prev.evidence.push(e);
+          return;
+        }
+        const title = `${basis} · ${value}`;
+        out.set(key, {
+          ...f,
+          subject: projectId,
+          predicate: `业务原话/${basis}`,
+          value,
+          category: "confirmed_fact",
+          commitment: undefined,
+          title,
+          statement: title,
+          status: pending ? "pending" : "verified",
+          evidence: [e],
+          validFrom: e.timestamp,
+        });
+      };
+      const q = e.quote;
+      if (/美元|港币|欧元|假设|如果|并非|不是|是否|其他项目/.test(q)) continue;
+      const m = q.match(/预算(?:先按|估算为?|上限(?:改为|为)?)\s*(\d+(?:\.\d{1,4})?)\s*万/);
+      if (m && Number.isSafeInteger(Math.round(Number(m[1]) * 10000))) {
+        const limit = m[0].includes("上限");
+        add(limit ? "新上限（待裁决）" : "原估", `${Number(m[1])} 万`, limit);
+      }
+      if (/希望做清理/.test(q)) add("清理意向", "未承诺");
+      const request = q.match(/请(周[一二三四五六日]前)回复/);
+      if (request) add("客户请求", `${request[1]}回复 · 负责人未定`);
+      if (/清理先?暂缓/.test(q)) add("清理范围", "暂缓");
+      if (/查坝独立推进/.test(q)) add("查坝范围", "独立推进");
+      const depth = q.match(
+        /([\u4e00-\u9fa5A-Za-z0-9-]{1,12}(?:口|段|点|区))水深\s*(\d+(?:\.\d+)?)\s*[–—至~-]\s*(\d+(?:\.\d+)?)\s*米/,
+      );
+      if (depth && Number(depth[2]) <= Number(depth[3]))
+        add(`${depth[1]}水深范围`, `${depth[2]}–${depth[3]} 米`);
+      if (/有缠绕风险/.test(q) && !/没有缠绕风险/.test(q)) add("现场风险", "缠绕风险，需研发评估");
+      if (/研发还?没确认/.test(q)) add("研发可行性", "未确认");
+    }
+    if (!matched) out.set(`fact:${out.size}`, f);
+  }
+  return [...out.values()];
+}
+
+export function businessEvents(
+  projectId: string,
+  revisionId: string,
+  ids: string[],
+  decisions: ArchiveImpactPlan["decisions"] = [],
+): import("@cangting/shared").BusinessEvent[] {
+  if (!ids.length || !attentionEnabled(projectId)) return [];
+  const facts = db
+    .select()
+    .from(structuredFacts)
+    .where(eq(structuredFacts.projectId, projectId))
+    .all();
+  const value = (f: (typeof facts)[number]) => {
+    const basis = f.predicate.replace("业务原话/", "");
+    return {
+      factId: f.id,
+      basis,
+      value: f.value,
+      evidence: f.evidenceJson,
+      cny: /^(原估|新上限)/.test(basis)
+        ? Math.round(Number.parseFloat(f.value) * 10000)
+        : undefined,
+    };
+  };
+  const currentBudget = db
+    .select()
+    .from(knowledgeCards)
+    .where(eq(knowledgeCards.projectId, projectId))
+    .all()
+    .find((c) => c.cardType === "truth_reconciliation")?.payload.budgetStatus;
+  const estimates = facts.filter((f) => f.predicate === "业务原话/原估");
+  return facts
+    .filter((f) => ids.includes(f.id))
+    .map((f) => {
+      const after = value(f);
+      const limit = after.basis.startsWith("新上限");
+      const decision = decisions.filter((d) => d.eventId === `${projectId}:${f.id}`).at(-1);
+      const budget = db
+        .select()
+        .from(projects)
+        .where(eq(projects.id, projectId))
+        .get()?.estimatedAmount;
+      const progress = db
+        .select()
+        .from(vaultNotes)
+        .where(eq(vaultNotes.projectId, projectId))
+        .all()
+        .find((n) => n.moduleKey === "progress");
+      const before = limit && estimates.length === 1 ? value(estimates[0]) : undefined;
+      return {
+        projectId,
+        revisionId,
+        id: `${projectId}:${f.id}`,
+        kind: limit ? "budget_limit_proposed" : after.basis,
+        recordedAt: f.createdAt,
+        occurredAt: f.validFrom,
+        before,
+        after,
+        deltaCny:
+          before?.cny !== undefined && after.cny !== undefined ? after.cny - before.cny : undefined,
+        reads: [f.id, ...(before ? [before.factId] : [])],
+        writes: limit
+          ? ["02/budget"]
+          : after.basis.includes("范围") && !after.basis.includes("水深")
+            ? ["02/scope", "actions"]
+            : ["01/site", "04/facts"],
+        base: crypto
+          .createHash("sha256")
+          .update(
+            JSON.stringify([
+              f.id,
+              after,
+              before,
+              budget,
+              currentBudget,
+              decision,
+              progress?.content.match(/^预算口径：.*$/m)?.[0],
+              progress?.manualOverride,
+            ]),
+          )
+          .digest("hex"),
+        state: decision
+          ? decision.action === "accept"
+            ? "accepted"
+            : decision.action === "reject"
+              ? "rejected"
+              : "undone"
+          : limit
+            ? "proposed"
+            : "published",
+        evidenceIds: [...(before?.evidence ?? []), ...after.evidence].map((e) =>
+          [e.materialId, e.parseVersion, e.startOffset, e.endOffset].join(":"),
+        ),
+      };
+    });
 }

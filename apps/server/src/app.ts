@@ -1,23 +1,29 @@
 import crypto from "node:crypto";
-import type { TechBoundaryPayload, TruthReconciliationPayload } from "@cangting/shared";
+import type { TruthReconciliationPayload } from "@cangting/shared";
 import {
   type ActionRoadmapPayload,
+  ActionSideSchema,
   type AgentTraceEvent,
+  AttentionCommandSchema,
+  BusinessCommandSchema,
   type ChatStreamEvent,
   ConfirmArchiveJobInputSchema,
   type ConversationAudience,
   type ConversationPageContext,
+  ConversationPageContextSchema,
   type ConversationScope,
+  ConversationScopeSchema,
   type ConversationTurnMode,
   CreateConversationInputSchema,
   CreateConversationTurnInputSchema,
+  DraftReviewInputSchema,
   type ParsedFileResult,
   PersonRoleTypeSchema,
   ProjectCreateInputSchema,
   SourceMaterialTypeSchema,
 } from "@cangting/shared";
 import { zValidator } from "@hono/zod-validator";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
@@ -42,13 +48,16 @@ import {
   runKnowledgeVaultAgent,
 } from "./agent/harness-runner.js";
 import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
-import { db, ensureTables } from "./db/index.js";
+import { allowed, handleAttention } from "./attention.js";
+import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
+import { db, ensureTables, sqlite } from "./db/index.js";
 import {
   type MaterialRow,
   agentRuns,
   chatMessages,
   conversations,
   knowledgeCards,
+  personProjectMemberships,
   projects,
   rawMaterials,
   sourceMaterials,
@@ -66,10 +75,15 @@ import {
   submitArchiveJob,
   subscribeArchiveJobEvents,
 } from "./vault/archive-jobs.js";
+import { prepareContact } from "./vault/contact-prep.js";
+import { decisionRoutes } from "./vault/decision-chain.js";
 import { syncMaterialSegmentsForProject } from "./vault/derived-index.js";
+import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
+import { attentionEnabled } from "./vault/impact-planner.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import { lockVaultNoteBlock } from "./vault/note-blocks.js";
+import { decideBusiness } from "./vault/publish-service.js";
 import {
   VaultIntegrityError,
   getProjectCurrentRevisionId,
@@ -80,6 +94,7 @@ import {
   recordRawMaterialSource,
   sha256Hex,
 } from "./vault/publish-service.js";
+import { listSalesActions, mergeActions } from "./vault/sales-actions.js";
 import {
   type StructuredVaultPatch,
   applyVaultPatch,
@@ -131,9 +146,20 @@ const askBodySchema = z.object({
   llmOverride: llmOverrideSchema,
 });
 
-const toggleActionBodySchema = z.object({
-  completed: z.boolean(),
-});
+const patchActionBodySchema = z
+  .object({
+    expectedVersion: z.number().int().nonnegative().optional(),
+    completed: z.boolean().optional(),
+    confirmed: z.boolean().optional(),
+    title: z.string().trim().min(1).max(500).optional(),
+    details: z.string().trim().max(5000).optional(),
+    deadline: z.string().trim().min(1).max(100).optional(),
+    owner: z.string().trim().min(1).max(100).optional(),
+    targetParty: z.string().trim().min(1).max(100).optional(),
+    side: ActionSideSchema.optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).some((key) => key !== "expectedVersion"));
 
 const patchVaultNoteBodySchema = z.object({
   expectedVersion: z.number().int().positive().optional(),
@@ -148,14 +174,6 @@ const patchVaultNoteBodySchema = z.object({
   operator: z.string().min(1).max(80).optional(),
   structuredPatch: z.record(z.unknown()).optional(),
   reason: z.string().min(1).max(300).default("用户手动编辑 Vault 笔记"),
-});
-
-const checkRedlinesBodySchema = z.object({
-  projectId: z.string().min(1),
-  audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
-  recipient: z.string().min(1),
-  title: z.string().default("沟通草稿"),
-  content: z.string(),
 });
 
 const createArchiveJobBodySchema = z
@@ -194,6 +212,44 @@ function isDemoSeedEnabled(): boolean {
   return process.env.ENABLE_DEMO_SEED === "1" || process.env.ENABLE_DEMO_SEED === "true";
 }
 
+function computeProjectPipelineMeta(params: {
+  stageText: string;
+  materialCount: number;
+  totalActions: number;
+  completedActions: number;
+}): {
+  stageIndex: number;
+  stageLabel: string;
+  readinessPct: number;
+} {
+  const { stageText, materialCount, totalActions, completedActions } = params;
+  if (materialCount === 0) {
+    return { stageIndex: 1, stageLabel: "初次摸底", readinessPct: 10 };
+  }
+  let stageIndex = 2;
+  if (/(签约|合同|交付|验收|成交)/.test(stageText)) {
+    stageIndex = 5;
+  } else if (/(排期|借测|进场|演示)/.test(stageText)) {
+    stageIndex = 4;
+  } else if (/(报价|估价|商务)/.test(stageText) && !/暂缓/.test(stageText)) {
+    stageIndex = 3;
+  } else if (totalActions > 0 && completedActions === totalActions) {
+    stageIndex = 3;
+  } else {
+    stageIndex = 2;
+  }
+  const labels = ["", "初次摸底", "核实纠偏", "分项报价", "工程排期", "签约交付"];
+  const actionRatio = totalActions > 0 ? completedActions / totalActions : 0;
+  const stageBase = (stageIndex - 1) * 20;
+  const withinStage = Math.round(actionRatio * 20);
+  const readinessPct = Math.min(98, Math.max(12, stageBase + withinStage));
+  return {
+    stageIndex,
+    stageLabel: labels[stageIndex] ?? "核实纠偏",
+    readinessPct,
+  };
+}
+
 function collectUploadedFiles(body: Record<string, unknown>): File[] {
   const files: File[] = [];
   for (const val of Object.values(body)) {
@@ -210,8 +266,62 @@ function collectUploadedFiles(body: Record<string, unknown>): File[] {
   return files;
 }
 
+function assertArchiveIntent(projectId: string, body: Record<string, unknown>) {
+  if (!attentionEnabled(projectId)) return;
+  if (
+    (body.mode !== undefined && body.mode !== "ingest") ||
+    (body.projectId !== undefined && body.projectId !== projectId) ||
+    body.compare ||
+    body.entity ||
+    body.projectIds ||
+    body.scope
+  )
+    throw new Error("请先选择一个归档项目");
+}
 const apiRoutes = new Hono()
   .use("*", cors())
+  .use("/projects/:projectId/*", async (c, next) => {
+    const thread = c.req.query("conversation") ?? "default";
+    if (!["default", "second"].includes(thread)) {
+      const op = resolveOperatorContext(c.req.header("x-operator-id"));
+      const id = c.req.param("projectId");
+      const conv = db.select().from(conversations).where(eq(conversations.id, thread)).get();
+      if (
+        !c.req.path.endsWith("/archive-jobs") ||
+        !op.ok ||
+        !op.context.allowedProjectIds.has(id) ||
+        !conv ||
+        conv.operatorId !== op.context.operatorId ||
+        conv.defaultProjectId !== id
+      )
+        return c.json({ error: "请重选会话" }, 403);
+      if (
+        c.req.method !== "GET" &&
+        (conv.isLegacyReadonly || !getHarnessFeatureFlag("ah01_conversations"))
+      )
+        return c.json({ error: "当前会话只读" }, 403);
+    }
+    if (thread === "second" && !attentionEnabled(c.req.param("projectId")))
+      return c.json({ error: "请重选会话" }, 400);
+    const target = c.req.query("target");
+    if (
+      (target && target !== c.req.param("projectId")) ||
+      ["target", "entity", "conversation", "compare"].some(
+        (k) => (c.req.queries(k)?.length ?? 0) > 1,
+      ) ||
+      ((c.req.query("compare") || c.req.query("entity")) &&
+        c.req.method !== "GET" &&
+        !c.req.path.endsWith("/chat/stream"))
+    )
+      return c.json({ error: "请先选择唯一项目" }, 400);
+    if (process.env.HARNESS_ALLOWED_PROJECTS?.trim()) {
+      const operator = resolveOperatorContext(c.req.header("x-operator-id"));
+      if (!operator.ok || !operator.context.allowedProjectIds.has(c.req.param("projectId")))
+        return c.json({ error: "项目不可用" }, 403);
+    }
+    if (!allowed(c.req.param("projectId"))) return c.json({ error: "项目不可用" }, 403);
+    await next();
+  })
   .use("*", async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
@@ -252,6 +362,10 @@ const apiRoutes = new Hono()
       harness: "@deepseek-ai/dsh-agent-loop@0.3.0-rc.5 (sandbox-free)",
     });
   })
+  .get("/daily-briefing", zValidator("query", briefingWindow), (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(dailyBriefing(c.req.valid("query")));
+  })
   .get("/projects", (c) => {
     const list = db
       .select()
@@ -276,40 +390,77 @@ const apiRoutes = new Hono()
       else cardsByProject.set(card.projectId, [card]);
     }
 
-    const enriched = list.map((p) => {
-      const pCards = cardsByProject.get(p.id) ?? [];
-      const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
-      const techCard = pCards.find((card) => card.cardType === "tech_boundary");
-      const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
+    const enriched = list
+      .filter((p) => allowed(p.id))
+      .map((p) => {
+        const pCards = cardsByProject.get(p.id) ?? [];
+        const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
+        const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
 
-      const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
-      const tech = techCard?.payload as unknown as TechBoundaryPayload | undefined;
-      const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
+        const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
+        const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
 
-      const pendingActionCount = Array.isArray(roadmap?.actions)
-        ? roadmap.actions.filter((a) => !a.completed).length
-        : 0;
-      const missingCount = Array.isArray(tech?.missingParameters)
-        ? tech.missingParameters.length
-        : 0;
-      const highConflictCount = Array.isArray(truth?.conflicts)
-        ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
-        : 0;
+        const actions = Array.isArray(roadmap?.actions) ? roadmap.actions : [];
+        const pendingActions = actions.filter((a) => !a.completed);
+        const pendingActionCount = pendingActions.length;
+        const totalActionCount = actions.length;
+        const completedActionCount = totalActionCount - pendingActionCount;
+        const highConflictCount = Array.isArray(truth?.conflicts)
+          ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
+          : 0;
+        const materialCount = materialCountByProject.get(p.id) ?? 0;
 
-      return {
-        ...p,
-        materialCount: materialCountByProject.get(p.id) ?? 0,
-        noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
-        peopleCount: getPeopleGraph({ projectId: p.id }).people.length,
-        currentRevisionId: getProjectCurrentRevisionId(p.id),
-        stats: {
-          pendingActionCount,
-          blockerCount: missingCount + highConflictCount,
-          materialCount: materialCountByProject.get(p.id) ?? 0,
-          summary: typeof truth?.summary === "string" ? truth.summary : "",
-        },
-      };
-    });
+        const urgencyRank = { urgent: 0, high: 1, normal: 2 } as const;
+        const topPending = [...pendingActions].sort(
+          (a, b) => (urgencyRank[a.urgency] ?? 2) - (urgencyRank[b.urgency] ?? 2),
+        )[0];
+
+        const stageText = truth?.projectStage || p.currentStage;
+        const pipeline = computeProjectPipelineMeta({
+          stageText,
+          materialCount,
+          totalActions: totalActionCount,
+          completedActions: completedActionCount,
+        });
+
+        const urgentCount = pendingActions.filter((a) => a.urgency === "urgent").length;
+
+        return {
+          ...p,
+          attentionEnabled: attentionEnabled(p.id),
+          materialCount,
+          noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
+          peopleCount: getPeopleGraph({ projectId: p.id, excludeSales: true }).people.length,
+          currentRevisionId: getProjectCurrentRevisionId(p.id),
+          stats: {
+            pendingActionCount,
+            totalActionCount,
+            completedActionCount,
+            highConflictCount,
+            blockerCount: highConflictCount,
+            urgentCount,
+            materialCount,
+            nextDeadline: topPending?.deadline ?? null,
+            nextActionTitle: topPending?.title ?? null,
+            stageIndex: pipeline.stageIndex,
+            stageLabel: pipeline.stageLabel,
+            readinessPct: pipeline.readinessPct,
+            summary: typeof truth?.summary === "string" ? truth.summary : "",
+          },
+        };
+      })
+      .sort((a, b) => {
+        const aUrg =
+          (a.stats.urgentCount ?? 0) * 10 +
+          (a.stats.highConflictCount ?? 0) * 3 +
+          (a.stats.pendingActionCount ?? 0);
+        const bUrg =
+          (b.stats.urgentCount ?? 0) * 10 +
+          (b.stats.highConflictCount ?? 0) * 3 +
+          (b.stats.pendingActionCount ?? 0);
+        if (bUrg !== aUrg) return bUrg - aUrg;
+        return b.updatedAt - a.updatedAt;
+      });
 
     return c.json({ projects: enriched });
   })
@@ -505,40 +656,113 @@ const apiRoutes = new Hono()
     seedSceneC(true);
     return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
   })
+  .get("/actions", (c) => {
+    const items = listSalesActions().filter((i) => allowed(i.projectId));
+    const refs = new Map(
+      [...new Set(items.map((i) => i.projectId))]
+        .filter(attentionEnabled)
+        .flatMap((id) =>
+          listArchiveJobs(id).flatMap((j) =>
+            j.attention?.actionId ? [[`${id}:${j.attention.actionId}`, j.attention] as const] : [],
+          ),
+        ),
+    );
+    return c.json({
+      items: items.map((i) => ({ ...i, attention: refs.get(`${i.projectId}:${i.action.id}`) })),
+    });
+  })
+  .post(
+    "/projects/:projectId/archive-jobs/:taskId/attention",
+    zValidator("json", AttentionCommandSchema),
+    (c) => {
+      const { projectId, taskId } = c.req.param();
+      const attention = handleAttention(projectId, taskId, c.req.valid("json"), () =>
+        getArchiveJob(projectId, taskId),
+      );
+      return attention
+        ? c.json({ attention })
+        : c.json({ error: "事项已变化或即将到期，请重新核对" }, 409);
+    },
+  )
   .patch(
     "/projects/:projectId/actions/:actionId",
-    zValidator("json", toggleActionBodySchema),
+    zValidator("json", patchActionBodySchema),
     (c) => {
       const { projectId, actionId } = c.req.param();
-      const { completed } = c.req.valid("json");
-      const card = db
-        .select()
-        .from(knowledgeCards)
-        .where(
-          and(
-            eq(knowledgeCards.projectId, projectId),
-            eq(knowledgeCards.cardType, "action_roadmap"),
-          ),
-        )
-        .get();
-      if (!card) {
-        return c.json({ error: "推进路线卡不存在" }, 404);
-      }
+      const { expectedVersion, ...patch } = c.req.valid("json");
+      return sqlite
+        .transaction(() => {
+          const card = db
+            .select()
+            .from(knowledgeCards)
+            .where(
+              and(
+                eq(knowledgeCards.projectId, projectId),
+                eq(knowledgeCards.cardType, "action_roadmap"),
+              ),
+            )
+            .get();
+          if (!card) {
+            return c.json({ error: "推进路线卡不存在" }, 404);
+          }
 
-      const payload = card.payload as unknown as ActionRoadmapPayload;
-      const updatedActions = payload.actions.map((a) =>
-        a.id === actionId ? { ...a, completed } : a,
-      );
-      const nextPayload = { ...payload, actions: updatedActions };
-      db.update(knowledgeCards)
-        .set({
-          payload: nextPayload as unknown as Record<string, unknown>,
-          updatedAt: Date.now(),
+          const payload = card.payload as unknown as ActionRoadmapPayload;
+          const current = payload.actions.find((a) => a.id === actionId);
+          if (!current) return c.json({ error: "待办不存在" }, 404);
+          const enabled = attentionEnabled(projectId);
+          if (
+            current.manual &&
+            Object.entries(patch).every(([k, v]) => current[k as keyof typeof current] === v)
+          )
+            return c.json({ ok: true, actions: payload.actions });
+          if (enabled && (expectedVersion ?? 0) !== (current.actionVersion ?? 0))
+            return c.json({ error: "行动版本已变化，请刷新后重新比较" }, 409);
+          const updatedActions = payload.actions.map((a) =>
+            a.id === actionId
+              ? {
+                  ...a,
+                  ...patch,
+                  manual: true,
+                  ...(enabled ? { actionVersion: (a.actionVersion ?? 0) + 1 } : {}),
+                }
+              : a,
+          );
+          const nextPayload = { ...payload, actions: updatedActions };
+          let runId = card.runId;
+          if (enabled) {
+            const previous = db
+              .select()
+              .from(agentRuns)
+              .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
+              .orderBy(desc(agentRuns.createdAt))
+              .get();
+            if (!previous?.vaultSnapshot) return c.json({ error: "缺少行动基线" }, 409);
+            runId = crypto.randomUUID();
+            db.insert(agentRuns)
+              .values({
+                ...previous,
+                id: runId,
+                modelName: "local-user",
+                triggerReason: `人工修订行动 ${actionId}`,
+                traceEvents: [],
+                diffSummary: [],
+                vaultSnapshot: { ...previous.vaultSnapshot, actionRoadmap: nextPayload },
+                createdAt: Math.max(Date.now(), previous.createdAt + 1),
+              })
+              .run();
+          }
+          db.update(knowledgeCards)
+            .set({
+              runId,
+              payload: nextPayload as unknown as Record<string, unknown>,
+              updatedAt: Date.now(),
+            })
+            .where(eq(knowledgeCards.id, card.id))
+            .run();
+
+          return c.json({ ok: true as const, actions: updatedActions });
         })
-        .where(eq(knowledgeCards.id, card.id))
-        .run();
-
-      return c.json({ ok: true, actions: updatedActions });
+        .immediate();
     },
   )
   .post("/projects/:projectId/agent/run", zValidator("json", runAgentBodySchema), (c) => {
@@ -593,6 +817,11 @@ const apiRoutes = new Hono()
           },
         });
 
+        result.vault.actionRoadmap = mergeActions(
+          projectId,
+          result.vault.actionRoadmap.actions,
+          materials,
+        );
         const { diffSummary, changeMap } = computeVaultDiff(
           previousRun?.vaultSnapshot,
           result.vault,
@@ -694,19 +923,11 @@ const apiRoutes = new Hono()
       .orderBy(asc(sourceMaterials.sortOrder))
       .all();
 
-    const latestRun = db
-      .select()
-      .from(agentRuns)
-      .where(and(eq(agentRuns.projectId, projectId), eq(agentRuns.status, "completed")))
-      .orderBy(desc(agentRuns.createdAt))
-      .limit(1)
-      .get();
-
     try {
       const result = await askVaultAdvisor({
         project,
         materials,
-        currentVault: latestRun?.vaultSnapshot ?? null,
+        currentVault: getLatestCompletedVault(projectId),
         question: body.question,
         llmOverride: body.llmOverride,
       });
@@ -726,9 +947,11 @@ const apiRoutes = new Hono()
     const roleType = roleParsed?.success ? roleParsed.data : undefined;
     const onlyUnread = c.req.query("onlyUnread") === "true" || c.req.query("onlyUnread") === "1";
     const onlyAlert = c.req.query("onlyAlert") === "true" || c.req.query("onlyAlert") === "1";
+    const excludeSales =
+      c.req.query("excludeSales") === "true" || c.req.query("excludeSales") === "1";
     const q = c.req.query("q") || undefined;
 
-    const graph = getPeopleGraph({ projectId, roleType, onlyUnread, onlyAlert, q });
+    const graph = getPeopleGraph({ projectId, roleType, onlyUnread, onlyAlert, excludeSales, q });
     return c.json(graph);
   })
   .post("/people/mark-all-read", async (c) => {
@@ -744,6 +967,13 @@ const apiRoutes = new Hono()
     }
     const result = markAllPeopleRead(projectId);
     return c.json({ ok: true, ...result });
+  })
+  .get("/people/:personId/contact-prep", (c) => {
+    const projectId = c.req.query("projectId");
+    if (!projectId) return c.json({ error: "请选择项目" }, 400);
+    const prep = prepareContact(c.req.param("personId"), projectId);
+    c.header("Cache-Control", "no-store");
+    return prep ? c.json(prep) : c.json({ error: "未找到该项目的人物成员记录" }, 404);
   })
   .get("/people/:personId", (c) => {
     const personId = c.req.param("personId");
@@ -845,32 +1075,22 @@ const apiRoutes = new Hono()
     }
     return c.json(result);
   })
-  .post("/vault/check-redlines", zValidator("json", checkRedlinesBodySchema), (c) => {
+  .post("/vault/check-redlines", zValidator("json", DraftReviewInputSchema), (c) => {
     const body = c.req.valid("json");
-    const vault = getLatestCompletedVault(body.projectId);
-    const audit = verifyDraftsAgainstPolicy({
-      drafts: [
-        {
-          id: "live-check",
-          audienceType: body.audienceType,
-          recipient: body.recipient,
-          channel: "wechat",
-          title: body.title,
-          purpose: "实时红线检测",
-          content: body.content,
-          policyCheck: { passed: true, checkedRules: [], violationsFound: [], autoRevised: false },
-        },
-      ],
-      stakeholderProtocol: vault?.stakeholderProtocol,
-      truthReconciliation: vault?.truthReconciliation,
-    });
-    const first = audit.draftResults[0];
-    return c.json({
-      passed: audit.passed,
-      checkedRules: first?.checkedRules ?? [],
-      violations: audit.allViolations,
-    });
+    return c.json(reviewDraft(getLatestCompletedVault(body.projectId), body));
   })
+  .post(
+    "/projects/:projectId/drafts/:id/prepare-copy",
+    zValidator("json", DraftReviewInputSchema.extend({ credential: z.string().min(1) })),
+    (c) => {
+      const body = c.req.valid("json");
+      if (body.projectId !== c.req.param("projectId") || body.draftId !== c.req.param("id"))
+        return c.json({ error: "草稿不匹配" }, 409);
+      const audit = reviewDraft(getLatestCompletedVault(body.projectId), body, body.credential);
+      if (!audit.passed) return c.json({ error: audit.violations.join("；") }, 422);
+      return c.json({ content: body.content });
+    },
+  )
   .get("/vault/search", (c) => {
     const q = c.req.query("q") ?? "";
     const projectId = c.req.query("projectId") || undefined;
@@ -880,6 +1100,7 @@ const apiRoutes = new Hono()
     const hits = searchVault({ query: q, projectId, category });
     return c.json({ query: q, hits });
   })
+  .route("/projects", decisionRoutes)
   .get("/projects/:projectId/vault-overview", (c) => {
     const projectId = c.req.param("projectId");
     const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
@@ -916,6 +1137,7 @@ const apiRoutes = new Hono()
 
     return c.json({
       project,
+      attentionEnabled: attentionEnabled(projectId),
       currentRevisionId: getProjectCurrentRevisionId(projectId),
       notes,
       people,
@@ -1193,7 +1415,9 @@ const apiRoutes = new Hono()
     if (!project) {
       return c.json({ error: "项目不存在" }, 404);
     }
-    const jobs = listArchiveJobs(projectId);
+    const jobs = listArchiveJobs(projectId).filter(
+      (j) => j.conversationId === (c.req.query("conversation") ?? "default"),
+    );
     return c.json({ jobs });
   })
   .post("/projects/:projectId/archive-jobs", async (c) => {
@@ -1207,6 +1431,7 @@ const apiRoutes = new Hono()
     try {
       if (contentType.includes("multipart/form-data")) {
         const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+        assertArchiveIntent(projectId, formBody);
         const files = collectUploadedFiles(formBody);
         const uploads: Array<{ fileName: string; mimeType?: string; buffer: Buffer }> = [];
         for (const f of files) {
@@ -1234,6 +1459,7 @@ const apiRoutes = new Hono()
           } catch {}
         }
         const result = submitArchiveJob({
+          conversationId: c.req.query("conversation"),
           projectId,
           message,
           supplementNote,
@@ -1246,12 +1472,14 @@ const apiRoutes = new Hono()
       }
 
       const raw = await c.req.json();
+      assertArchiveIntent(projectId, raw);
       const parsed = createArchiveJobBodySchema.safeParse(raw);
       if (!parsed.success) {
         return c.json({ error: parsed.error.issues[0]?.message ?? "请求参数不合法" }, 400);
       }
       const body = parsed.data;
       const result = submitArchiveJob({
+        conversationId: c.req.query("conversation"),
         projectId,
         message: body.message,
         supplementNote: body.supplementNote,
@@ -1265,6 +1493,28 @@ const apiRoutes = new Hono()
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   })
+  .post(
+    "/projects/:projectId/archive-jobs/:taskId/:command{decide|undo}",
+    zValidator("json", BusinessCommandSchema),
+    (c) => {
+      const { projectId, taskId, command } = c.req.param();
+      const input = c.req.valid("json");
+      if ((input.action === "undo") !== (command === "undo"))
+        return c.json({ error: "操作不一致" }, 400);
+      const result = decideBusiness(projectId, taskId, input);
+      const job = getArchiveJob(projectId, taskId);
+      if (!result) return c.json({ error: "基线或人工内容已变化，请重新比较", job }, 409);
+      return c.json({
+        result,
+        job,
+        effective: input.action === "accept" ? ["02/budget"] : [],
+        pending: job?.businessEvents
+          ?.filter((e) => e.state === "proposed" || e.state === "undone")
+          .map((e) => e.id),
+        compensated: input.action === "undo" ? ["02/budget"] : [],
+      });
+    },
+  )
   .post("/projects/:projectId/archive-jobs/:taskId/retry", async (c) => {
     const { projectId, taskId } = c.req.param();
     const contentType = c.req.header("content-type") ?? "";
@@ -1551,13 +1801,17 @@ const apiRoutes = new Hono()
       }
       if (typeof formBody.page === "string" && formBody.page.trim()) {
         try {
-          page = JSON.parse(formBody.page) as ConversationPageContext;
-        } catch {}
+          page = ConversationPageContextSchema.parse(JSON.parse(formBody.page));
+        } catch {
+          return c.json({ error: "请重新选择有效范围" }, 400);
+        }
       }
       if (typeof formBody.scope === "string" && formBody.scope.trim()) {
         try {
-          explicitScope = JSON.parse(formBody.scope) as ConversationScope;
-        } catch {}
+          explicitScope = ConversationScopeSchema.parse(JSON.parse(formBody.scope));
+        } catch {
+          return c.json({ error: "请重新选择有效范围" }, 400);
+        }
       }
       if (typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()) {
         idempotencyKey = formBody.idempotencyKey.trim();
@@ -1614,11 +1868,20 @@ const apiRoutes = new Hono()
       return c.json({ error: preflightScope.error }, preflightScope.status);
     }
 
-    const shouldIngest = mode === "ingest" || uploads.length > 0;
+    if (uploads.length && mode !== "ingest")
+      return c.json({ error: "请使用只读附件问答或明确选择归档" }, 400);
+    const shouldIngest = mode === "ingest";
     if (shouldIngest) {
       const targetProjectId = preflightScope.bound.projectId;
+      if (
+        preflightScope.bound.allowedMaterialIds ||
+        (conv.defaultProjectId && conv.defaultProjectId !== targetProjectId) ||
+        (page?.projectId && page.projectId !== targetProjectId)
+      )
+        return c.json({ error: "请先选择唯一归档项目" }, 400);
       const submitted = submitArchiveJob({
         projectId: targetProjectId,
+        conversationId,
         message,
         supplementNote,
         uploads,
@@ -1761,6 +2024,28 @@ const apiRoutes = new Hono()
       }
     });
   })
+  .get("/projects/:projectId/chat/compare", (c) => {
+    const ids = [c.req.param("projectId"), c.req.query("compare") ?? ""];
+    if (
+      ids[0] === ids[1] ||
+      !ids.every(
+        (id) =>
+          allowed(id) &&
+          attentionEnabled(id) &&
+          db.select().from(projects).where(eq(projects.id, id)).get(),
+      )
+    )
+      return c.json({ error: "请重选两个可查看的项目" }, 403);
+    return c.json({
+      columns: ids.map((id) => ({
+        id,
+        changes: listArchiveJobs(id)
+          .filter((j) => j.conversationId === (c.req.query("conversation") ?? "default"))
+          .flatMap((j) => (j.answer ? [j.answer.fallbackText] : []))
+          .slice(0, 3),
+      })),
+    });
+  })
   .get("/projects/:projectId/chat/messages", (c) => {
     const opRes = resolveOperatorContext(c.req.header("x-operator-id"));
     if (!opRes.ok) {
@@ -1773,7 +2058,17 @@ const apiRoutes = new Hono()
     const rows = db
       .select()
       .from(chatMessages)
-      .where(eq(chatMessages.projectId, projectId))
+      .where(
+        and(
+          eq(chatMessages.projectId, projectId),
+          inArray(
+            chatMessages.conversationId,
+            c.req.query("conversation") === "second"
+              ? ["second"]
+              : ["default", `conv-proj-${opRes.context.operatorId}-${projectId}`],
+          ),
+        ),
+      )
       .orderBy(asc(chatMessages.createdAt))
       .all();
     const messages = rows.map(mapStoredChatMessageRow);
@@ -1807,6 +2102,13 @@ const apiRoutes = new Hono()
       message = typeof formBody.message === "string" ? formBody.message : "";
       supplementNote =
         typeof formBody.supplementNote === "string" ? formBody.supplementNote : undefined;
+      if (formBody.mode === "ingest") {
+        try {
+          assertArchiveIntent(projectId, formBody);
+        } catch {
+          return c.json({ error: "请先选择唯一项目" }, 400);
+        }
+      }
       const rawMode = typeof formBody.mode === "string" ? formBody.mode : "auto";
       mode = rawMode === "chat" || rawMode === "ingest" ? rawMode : "auto";
       if (typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()) {
@@ -1832,6 +2134,13 @@ const apiRoutes = new Hono()
         idempotencyKey?: string;
         llmOverride?: { apiKey?: string; baseURL?: string; model?: string };
       };
+      if (json.mode === "ingest") {
+        try {
+          assertArchiveIntent(projectId, json);
+        } catch {
+          return c.json({ error: "请先选择唯一项目" }, 400);
+        }
+      }
       message = json.message ?? "";
       supplementNote = json.supplementNote;
       mode = json.mode ?? "auto";
@@ -1843,13 +2152,51 @@ const apiRoutes = new Hono()
       return c.json({ error: "消息内容和上传文件不能同时为空" }, 400);
     }
 
-    const shouldRouteToArchiveJob =
-      mode === "ingest" ||
-      uploads.length > 0 ||
-      (mode === "auto" && looksLikeRawMaterialPaste(message));
+    const pilot = attentionEnabled(projectId);
+    const entity = c.req.query("entity");
+    const comparison = c.req.query("compare");
+    if (comparison || (entity && mode === "ingest"))
+      return c.json({ error: "限定范围仅支持问答，请先选择唯一归档项目" }, 400);
+    let reference = "";
+    if (entity) {
+      const person = getPeopleGraph({ projectId }).people.find((p) => `person-${p.id}` === entity);
+      const material = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, projectId))
+        .all()
+        .find((m) => `material-${m.id}` === entity);
+      if (!pilot || (!person && !material)) return c.json({ error: "请重选人物或材料" }, 403);
+      const membership =
+        person &&
+        db
+          .select()
+          .from(personProjectMemberships)
+          .where(
+            and(
+              eq(personProjectMemberships.projectId, projectId),
+              eq(personProjectMemberships.personId, person.id),
+            ),
+          )
+          .get();
+      if (person && !membership) return c.json({ error: "请重选项目成员" }, 403);
+      reference =
+        person && membership
+          ? JSON.stringify({
+              name: person.name,
+              memberId: membership.id,
+              role: membership.roleType,
+              quotes: membership.evidenceJson.filter((e) => e.matched).map((e) => e.quote),
+            })
+          : JSON.stringify({ title: material?.title, content: material?.content });
+    }
+    if (pilot && /(?:^|\s)@[^\s]+/.test(message))
+      return c.json({ error: "请用范围菜单选择具体项目、人物或材料" }, 400);
+    const shouldRouteToArchiveJob = mode === "ingest";
 
     if (shouldRouteToArchiveJob) {
       const submitted = submitArchiveJob({
+        conversationId: c.req.query("conversation"),
         projectId,
         message,
         supplementNote,
@@ -1939,6 +2286,11 @@ const apiRoutes = new Hono()
       try {
         await runVaultChatTurn({
           project,
+          readonlyOnly: true,
+          legacyThread: pilot,
+          operatorHeader: c.req.header("x-operator-id"),
+          conversationId: pilot ? c.req.query("conversation") : undefined,
+          reference,
           message,
           mode,
           uploads,

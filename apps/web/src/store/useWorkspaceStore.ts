@@ -27,6 +27,7 @@ import type {
   VaultNoteMeta,
   VaultSearchHit,
 } from "@cangting/shared";
+import { toast } from "sonner";
 import { create } from "zustand";
 import {
   type LlmOverrideConfig,
@@ -38,6 +39,7 @@ import {
   confirmArchiveJobApi,
   createConversationApi,
   createProjectApi,
+  decideBusinessApi,
   fetchArchiveJobDetail,
   fetchArchiveJobs,
   fetchChatMessages,
@@ -56,6 +58,7 @@ import {
   searchVaultApi,
   streamArchiveJobEvents,
   streamConversationTurn,
+  streamVaultChat,
   submitArchiveJobApi,
 } from "../lib/api";
 
@@ -71,8 +74,44 @@ export interface LocalPersonFallback {
   projectCode?: string;
   projectName?: string;
 }
-export type ProjectDetailTab = "overview" | "drafts" | "verify";
+export type ProjectDetailTab = "overview" | "drafts" | "boundary" | "materials" | "verify";
 export type VerifySubSection = "boundary" | "knowledge" | "materials";
+
+export interface OnboardingState {
+  inspectedProgress: boolean;
+  resolvedParam: boolean;
+  copiedSafeDraft: boolean;
+  dismissed: boolean;
+}
+
+const ONBOARDING_STORAGE_KEY = "cangting_onboarding_v1";
+
+function loadOnboardingState(): OnboardingState {
+  try {
+    const raw = localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<OnboardingState>;
+      return {
+        inspectedProgress: Boolean(parsed.inspectedProgress),
+        resolvedParam: Boolean(parsed.resolvedParam),
+        copiedSafeDraft: Boolean(parsed.copiedSafeDraft),
+        dismissed: Boolean(parsed.dismissed),
+      };
+    }
+  } catch {}
+  return {
+    inspectedProgress: false,
+    resolvedParam: false,
+    copiedSafeDraft: false,
+    dismissed: false,
+  };
+}
+
+function saveOnboardingState(state: OnboardingState): void {
+  try {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
 
 export const DEFAULT_PROJECT_ID = "scene-c-yanhu";
 export function getProjectNotePaths(project?: { id: string; code: string } | null) {
@@ -129,6 +168,7 @@ export interface RunHistoryItemDTO {
 }
 
 export interface VaultOverviewDTO {
+  attentionEnabled?: boolean;
   project: ProjectDTO;
   currentRevisionId: string | null;
   notes: VaultNoteMeta[];
@@ -156,6 +196,7 @@ export interface GraphFilters {
   roleType: PersonRoleType | "";
   onlyUnread: boolean;
   onlyAlert: boolean;
+  excludeSales: boolean;
   q: string;
 }
 
@@ -166,7 +207,7 @@ export interface ToastItem {
 }
 
 export type ProjectModuleKey = "background" | "progress" | "people" | "facts";
-export type ActiveNav = "people" | "chat" | "projects";
+export type ActiveNav = "todos" | "people" | "chat" | "projects";
 
 export interface PendingProjectCreation {
   suggestedName: string;
@@ -316,6 +357,9 @@ interface WorkspaceState {
 
   projectsList: ProjectDTO[];
   activeProjectId: string | null;
+  conversation: string;
+  chatPerson: string;
+  switchConversation: (conversation: string) => Promise<void>;
   projectSwitchSeq: number;
   projectAbortController: AbortController | null;
   peopleGraphAbortController: AbortController | null;
@@ -329,10 +373,14 @@ interface WorkspaceState {
   runHistory: RunHistoryItemDTO[];
 
   peopleGraph: PeopleGraphResponse | null;
+  globalPeopleStats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
   graphFilters: GraphFilters;
   selectedPersonId: string | null;
   selectedPersonDetail: PersonDetailResponse | null;
   loadingPersonDetail: boolean;
+
+  onboarding: OnboardingState;
+  pendingAgentPrompt: string | null;
 
   chatMessages: ChatMessage[];
   conversations: ConversationItem[];
@@ -443,6 +491,10 @@ interface WorkspaceState {
   }) => Promise<void>;
   resumeArchiveJob: (taskId: string) => Promise<void>;
   cancelArchiveJob: (taskId: string) => Promise<void>;
+  decideBusiness: (
+    taskId: string,
+    input: import("@cangting/shared").BusinessCommand,
+  ) => Promise<void>;
   confirmArchiveJob: (
     taskId: string,
     input: ConfirmArchiveJobInput,
@@ -450,9 +502,15 @@ interface WorkspaceState {
   focusChatCitation: (citation: ChatCitationItem) => Promise<void>;
 
   setGraphFilters: (patch: Partial<GraphFilters>) => Promise<void>;
+  openPeopleGraphForProject: (projectId: string) => Promise<void>;
   selectPerson: (personId: string | null) => Promise<void>;
   markPersonRead: (personId: string) => Promise<void>;
   markAllRead: () => Promise<void>;
+  completeOnboardingStep: (step: "inspectedProgress" | "resolvedParam" | "copiedSafeDraft") => void;
+  dismissOnboarding: () => void;
+  replayOnboarding: () => void;
+  openAgentWithPrompt: (prompt?: string) => void;
+  consumePendingAgentPrompt: () => string | null;
 
   selectProjectModule: (
     moduleKey: ProjectModuleKey,
@@ -469,6 +527,7 @@ interface WorkspaceState {
   jumpToVaultNote: (notePathOrModule: string, mode?: "structured" | "markdown") => Promise<void>;
 
   sendChatTurn: (input: {
+    entity?: string;
     message: string;
     supplementNote?: string;
     files?: File[];
@@ -507,6 +566,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   projectsList: [],
   activeProjectId: null,
+  conversation: "default",
+  chatPerson: "",
+  switchConversation: async (conversation) => {
+    const id = get().activeProjectId;
+    if (!id || (conversation === get().conversation && !get().activeConversationId)) return;
+    set({ activeConversationId: null, conversation, chatPerson: "", pendingAgentPrompt: null });
+    await get().switchProject(id, { navigateTo: "chat" });
+  },
   projectSwitchSeq: 0,
   projectAbortController: null,
   peopleGraphAbortController: null,
@@ -520,16 +587,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   runHistory: [],
 
   peopleGraph: null,
+  globalPeopleStats: { totalPeople: 0, unreadCount: 0, redlineAlertCount: 0 },
   graphFilters: {
     projectId: "",
     roleType: "",
     onlyUnread: false,
     onlyAlert: false,
+    excludeSales: true,
     q: "",
   },
   selectedPersonId: null,
   selectedPersonDetail: null,
   loadingPersonDetail: false,
+
+  onboarding: loadOnboardingState(),
+  pendingAgentPrompt: null,
 
   chatMessages: [],
   conversations: [],
@@ -568,18 +640,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   pushToast: (kind, text) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === "success") {
+      toast.success(text, { id });
+    } else if (kind === "error") {
+      toast.error(text, { id });
+    } else if (kind === "warn") {
+      toast.warning(text, { id });
+    } else {
+      toast.info(text, { id });
+    }
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
     window.setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 3600);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) => {
+    toast.dismiss(id);
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
   setActiveNav: (nav) => {
     const prevNav = get().activeNav;
     const prevSubView = get().projectsSubView;
     const popToList = nav === "projects" && prevNav === "projects" && prevSubView === "detail";
     set({
       activeNav: nav,
+      chatPerson:
+        nav === "chat" && get().selectedPersonId ? `person-${get().selectedPersonId}` : "",
       selectedPersonId: null,
       selectedPersonDetail: null,
       localPersonFallback: null,
@@ -688,14 +774,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   openProjectDetail: async (projectId, tab = "overview", verifySection = undefined) => {
     const activeId = get().project?.id;
-    const noteKey = tab === "verify" ? "facts" : tab === "drafts" ? "progress" : "background";
+    const normalizedTab: ProjectDetailTab =
+      tab === "verify" ? (verifySection === "materials" ? "materials" : "boundary") : tab;
+    const noteKey =
+      normalizedTab === "materials"
+        ? "facts"
+        : normalizedTab === "drafts"
+          ? "progress"
+          : "background";
     const nextVerifySection =
-      verifySection ?? (tab === "verify" ? "boundary" : get().verifySection);
+      verifySection ??
+      (normalizedTab === "materials"
+        ? "materials"
+        : normalizedTab === "boundary"
+          ? "boundary"
+          : get().verifySection);
     if (activeId === projectId) {
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: tab,
+        projectTab: normalizedTab,
         verifySection: nextVerifySection,
         activeDraftIdHint: null,
         projectViewMode: "structured",
@@ -704,15 +802,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         localPersonFallback: null,
         loadingPersonDetail: false,
       });
+      get().completeOnboardingStep("inspectedProgress");
       await get().selectProjectModule(noteKey, "structured");
       return;
     }
     await get().switchProject(projectId, {
       navigateTo: "projects",
       noteKey,
-      projectTab: tab,
+      projectTab: normalizedTab,
       verifySection: nextVerifySection,
     });
+    get().completeOnboardingStep("inspectedProgress");
   },
 
   createNewProject: async (input) => {
@@ -755,13 +855,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ? (prev.projectsList.find((p) => p.id === projectId) ?? null)
       : null;
 
-    const currentConvId = prev.activeConversationId;
+    const currentConvId = prev.activeProjectId === projectId ? prev.activeConversationId : null;
     const preservedChatMessages = currentConvId
       ? (prev.messagesByConversation[currentConvId] ?? prev.chatMessages)
       : [];
 
     set({
       activeProjectId: projectId,
+      conversation: prev.activeProjectId === projectId ? prev.conversation : "default",
+      chatPerson: "",
       projectSwitchSeq: nextSeq,
       projectAbortController: controller,
       noteAbortController: null,
@@ -771,6 +873,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       materials: [],
       cards: [],
       runHistory: [],
+      activeConversationId: currentConvId,
+      isStreamingChat: Boolean(currentConvId && prev.streamingConversationIds[currentConvId]),
+      activeTurnProgress: null,
+      conversations: prev.activeProjectId === projectId ? prev.conversations : [],
       chatMessages: preservedChatMessages,
       archiveJobs: [],
       archiveJobEventsByTask: {},
@@ -785,10 +891,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       focusedAnchor: null,
       selectedPersonId: null,
       selectedPersonDetail: null,
-      graphFilters: {
-        ...prev.graphFilters,
-        projectId: projectId ?? "",
-      },
     });
 
     if (!projectId) {
@@ -873,9 +975,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const expectedSeq = seq ?? get().projectSwitchSeq;
     set({ peopleGraphAbortController: ctrl });
     try {
-      const graph = await fetchPeopleGraph(get().graphFilters, ctrl.signal);
+      const filters = get().graphFilters;
+      const [graph, globalGraph] = await Promise.all([
+        fetchPeopleGraph(filters, ctrl.signal),
+        filters.projectId ||
+        filters.roleType ||
+        filters.onlyUnread ||
+        filters.onlyAlert ||
+        filters.q
+          ? fetchPeopleGraph({ excludeSales: true }, ctrl.signal)
+          : Promise.resolve(null),
+      ]);
       if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
-      set({ peopleGraph: graph });
+      set({
+        peopleGraph: graph,
+        globalPeopleStats: globalGraph ? globalGraph.stats : graph.stats,
+      });
     } catch (err) {
       if (!isAbortError(err)) {
         throw err;
@@ -888,6 +1003,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const raw = await fetchProjectVaultOverview(projectId, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
     const overview: VaultOverviewDTO = {
+      attentionEnabled: raw.attentionEnabled,
       project: raw.project,
       currentRevisionId: raw.currentRevisionId ?? null,
       notes: raw.notes,
@@ -921,7 +1037,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }));
       return;
     }
-    const res = await fetchChatMessages(projectId, signal);
+    const res = await fetchChatMessages(projectId, get().conversation, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
     if (!get().activeConversationId) {
       set({ chatMessages: res.messages });
@@ -930,25 +1046,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadConversations: async () => {
     try {
-      const list = await fetchConversations();
+      const id = get().activeProjectId;
+      const list = await fetchConversations(id || undefined);
+      if (id !== get().activeProjectId) return [];
       const currId = get().activeConversationId;
       const stillExists = currId ? list.some((c) => c.id === currId) : false;
-      const nextActiveId = stillExists ? currId : (list[0]?.id ?? null);
+      const nextActiveId = stillExists ? currId : null;
       set({
         conversations: list,
         activeConversationId: nextActiveId,
       });
-      if (nextActiveId && !stillExists) {
-        const detail = await fetchConversationMessages(nextActiveId);
-        set((s) => ({
-          conversationAudience: detail.conversation.audience,
-          messagesByConversation: {
-            ...s.messagesByConversation,
-            [nextActiveId]: detail.messages,
-          },
-          ...(s.activeConversationId === nextActiveId ? { chatMessages: detail.messages } : {}),
-        }));
-      }
       return list;
     } catch {
       return get().conversations;
@@ -964,10 +1071,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         projectId,
         audience,
       });
+      if (projectId !== get().activeProjectId) return null;
+      get().jobStreamAbortController?.abort();
       const isTargetStreaming = Boolean(get().streamingConversationIds[created.id]);
       set((s) => ({
         conversations: [created, ...s.conversations.filter((c) => c.id !== created.id)],
         activeConversationId: created.id,
+        archiveJobs: [],
+        activeArchiveJobId: null,
         conversationAudience: created.audience,
         messagesByConversation: {
           ...s.messagesByConversation,
@@ -989,19 +1100,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   selectConversation: async (conversationId) => {
-    const cached = get().messagesByConversation[conversationId];
+    get().jobStreamAbortController?.abort();
     const isTargetStreaming = Boolean(get().streamingConversationIds[conversationId]);
     const matchedConv = get().conversations.find((c) => c.id === conversationId);
     set((s) => ({
       activeConversationId: conversationId,
       ...(matchedConv ? { conversationAudience: matchedConv.audience } : {}),
-      chatMessages: cached ?? [],
+      chatMessages: [],
+      archiveJobs: [],
+      activeArchiveJobId: null,
       isStreamingChat: isTargetStreaming,
       activeTurnProgress:
         s.activeTurnProgress?.conversationId === conversationId ? s.activeTurnProgress : null,
       chatError: null,
     }));
     try {
+      const projectId = get().activeProjectId;
+      if (projectId) await get().loadArchiveJobs(projectId);
       const detail = await fetchConversationMessages(conversationId);
       set((s) => ({
         conversations: s.conversations.map((c) =>
@@ -1026,7 +1141,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadArchiveJobs: async (projectId, seq, signal) => {
     const expectedSeq = seq ?? get().projectSwitchSeq;
-    const jobs = await fetchArchiveJobs(projectId, signal);
+    const thread = get().activeConversationId ?? get().conversation;
+    const jobs = await fetchArchiveJobs(projectId, thread, signal);
+    if (thread !== (get().activeConversationId ?? get().conversation)) return [];
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return [];
     set({ archiveJobs: jobs });
     return jobs;
@@ -1166,7 +1283,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const key = idempotencyKey ?? `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     set({ submittingArchiveJob: true, chatError: null });
     try {
+      const thread = get().activeConversationId ?? get().conversation;
       const res = await submitArchiveJobApi({
+        conversation: thread,
         projectId: activeProjectId,
         message,
         supplementNote,
@@ -1174,7 +1293,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         idempotencyKey: key,
         llmOverride,
       });
-      if (get().projectSwitchSeq !== projectSwitchSeq) return;
+      if (
+        get().projectSwitchSeq !== projectSwitchSeq ||
+        thread !== (get().activeConversationId ?? get().conversation)
+      )
+        return;
 
       set((s) => ({
         activeArchiveJobId: res.taskId,
@@ -1253,6 +1376,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
   },
 
+  decideBusiness: async (taskId, input) => {
+    const { activeProjectId: id, projectSwitchSeq: seq } = get();
+    if (!id) return;
+    try {
+      const res = await decideBusinessApi(id, taskId, input);
+      window.dispatchEvent(new Event("attention-change"));
+      if (seq !== get().projectSwitchSeq) return;
+      if (!res.ok) get().pushToast("warn", "基线或人工内容已变化，请展开原话重新比较");
+      await Promise.all([
+        get().loadArchiveJobs(id, seq),
+        get().loadProject(id, seq),
+        get().loadVaultOverview(id, seq),
+        get().loadProjectsList(),
+      ]);
+      if (seq !== get().projectSwitchSeq) return;
+      const { selectedPersonId, selectedNotePath, projectViewMode } = get();
+      if (selectedPersonId) await get().selectPerson(selectedPersonId);
+      if (selectedNotePath && seq === get().projectSwitchSeq)
+        await get().selectVaultNote(selectedNotePath, projectViewMode);
+    } catch {
+      get().pushToast("error", "未收到结果，请刷新任务核对");
+    }
+  },
   confirmArchiveJob: async (taskId, input) => {
     const { activeProjectId, projectSwitchSeq } = get();
     if (!activeProjectId) return { ok: false, error: "当前无选中项目" };
@@ -1267,11 +1413,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }));
     }
     if (res.conflict) {
-      get().pushToast("warn", "基线版本已变化，已刷新影响范围，请重新确认");
+      get().pushToast("warn", "档案刚有新变化，已刷新影响范围，请再确认一次");
       return { ok: false, conflict: true, error: res.error };
     }
     if (!res.ok) {
-      get().pushToast("error", res.error ?? "确认裁决失败");
+      get().pushToast("error", res.error ?? "确认失败");
       return { ok: false, error: res.error };
     }
     if (input.action === "supplement") {
@@ -1307,19 +1453,30 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       });
     }
 
-    const projectMaterials = get().vaultOverview?.materials ?? get().materials;
-    if (
-      projectMaterials.length > 0 &&
-      !projectMaterials.some((m) => m.id === citation.materialId)
-    ) {
-      get().pushToast("error", "目标原件不在当前授权项目范围内");
+    const { activeProjectId: id, projectSwitchSeq: seq } = get();
+    if (!id || id !== targetProjectId) return;
+    try {
+      const data = await fetchProjectDetail(id);
+      if (seq !== get().projectSwitchSeq) return;
+      const materials = data.materials as MaterialDTO[];
+      const source = materials.find((m) => m.id === citation.materialId && m.projectId === id);
+      if (
+        !source ||
+        (citation.startOffset != null && citation.endOffset != null
+          ? source.content.slice(citation.startOffset, citation.endOffset) !== citation.quote
+          : !source.content.includes(citation.quote))
+      )
+        throw new Error();
+      set({ materials });
+    } catch {
+      get().pushToast("warn", "原文已变或不可查看，请重新核对");
       return;
     }
 
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1346,6 +1503,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       graphFilters: { ...s.graphFilters, ...patch },
     }));
     await get().loadPeopleGraph();
+  },
+
+  openPeopleGraphForProject: async (projectId) => {
+    set((s) => ({
+      activeNav: "people",
+      graphFilters: {
+        ...s.graphFilters,
+        projectId,
+        roleType: "",
+        onlyUnread: false,
+        onlyAlert: false,
+        q: "",
+      },
+    }));
+    await get().loadPeopleGraph();
+  },
+
+  completeOnboardingStep: (step) => {
+    const current = get().onboarding;
+    if (current[step]) return;
+    const next: OnboardingState = { ...current, [step]: true };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  dismissOnboarding: () => {
+    const next: OnboardingState = { ...get().onboarding, dismissed: true };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  replayOnboarding: () => {
+    const next: OnboardingState = {
+      inspectedProgress: false,
+      resolvedParam: false,
+      copiedSafeDraft: false,
+      dismissed: false,
+    };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  openAgentWithPrompt: (prompt) => {
+    set({
+      activeNav: "chat",
+      chatPerson: get().selectedPersonId ? `person-${get().selectedPersonId}` : "",
+      pendingAgentPrompt: prompt ?? null,
+    });
+  },
+
+  consumePendingAgentPrompt: () => {
+    const prompt = get().pendingAgentPrompt;
+    if (prompt) set({ pendingAgentPrompt: null });
+    return prompt;
   },
 
   selectPerson: async (personId) => {
@@ -1458,7 +1669,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1509,7 +1720,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1602,7 +1813,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean === "facts" ? "verify" : "overview",
+        projectTab: clean === "facts" ? "materials" : "overview",
         verifySection: "materials",
       });
       await get().selectProjectModule(clean, mode ?? "structured");
@@ -1619,7 +1830,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean.includes("事实") ? "verify" : "overview",
+        projectTab: clean.includes("事实") ? "materials" : "overview",
         verifySection: "materials",
       });
       await get().selectProjectModule("background", mode ?? "structured");
@@ -1635,28 +1846,76 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: clean.includes("事实") ? "verify" : "overview",
+      projectTab: clean.includes("事实") ? "materials" : "overview",
       verifySection: "materials",
     });
     await get().selectVaultNote(targetPath, mode);
   },
 
-  sendChatTurn: async ({ message, supplementNote, files, mode = "auto", idempotencyKey }) => {
-    const { project, llmOverride, conversationAudience } = get();
-    if (!project) return;
+  sendChatTurn: async ({
+    entity,
+    message,
+    supplementNote,
+    files,
+    mode = "auto",
+    idempotencyKey,
+  }) => {
+    const { project, isStreamingChat, llmOverride, conversationAudience, projectSwitchSeq } = get();
+    if (!project || isStreamingChat) return;
     const hasFiles = Boolean(files && files.length > 0);
     if (!message.trim() && !hasFiles) return;
 
-    const shouldIngest =
-      mode === "ingest" ||
-      hasFiles ||
-      (mode === "auto" && looksLikeRawMaterialPasteClient(message));
-
-    if (shouldIngest) {
+    if (mode === "ingest") {
       await get().submitArchiveInput({ message, supplementNote, files, idempotencyKey });
       return;
     }
 
+    if (
+      hasFiles ||
+      entity ||
+      (!get().activeConversationId && conversationAudience === "internal")
+    ) {
+      const controller = new AbortController();
+      const conversation = get().conversation;
+      const active = get().activeConversationId;
+      const current = () =>
+        get().projectSwitchSeq === projectSwitchSeq &&
+        get().conversation === conversation &&
+        get().activeConversationId === active;
+      set({
+        isStreamingChat: true,
+        chatAbortController: controller,
+        chatError: null,
+        streamingText: "",
+      });
+      try {
+        await streamVaultChat({
+          conversation,
+          entity,
+          projectId: project.id,
+          message,
+          mode: "chat",
+          files,
+          llmOverride,
+          signal: controller.signal,
+          onEvent: (ev) => {
+            if (!current()) return;
+            if (ev.type === "error") set({ chatError: ev.message });
+            if (ev.type === "done")
+              set((s) => ({
+                chatMessages: [...s.chatMessages, ev.userMessage, ev.assistantMessage],
+              }));
+          },
+        });
+      } catch (err) {
+        if (current() && !isAbortError(err))
+          set({ chatError: err instanceof Error ? err.message : String(err) });
+      } finally {
+        if (get().chatAbortController === controller)
+          set({ isStreamingChat: false, chatAbortController: null });
+      }
+      return;
+    }
     let targetConvId = get().activeConversationId;
     if (!targetConvId) {
       const created = await get().createNewConversation({
@@ -1672,11 +1931,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     const controller = new AbortController();
+    const nav = get().activeNav;
     const scopedMaterialId =
       get().activeNav === "projects" &&
       get().projectsSubView === "detail" &&
-      get().projectTab === "verify" &&
-      get().verifySection === "materials"
+      get().projectTab === "materials"
         ? get().selectedMaterialId
         : null;
 
@@ -1718,14 +1977,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           mode: "ask",
           audience: conversationAudience,
           page: {
-            nav: get().activeNav,
+            nav: nav === "todos" ? "chat" : nav,
             projectId: project.id,
             materialId: scopedMaterialId,
             personId: get().selectedPersonId,
           },
           scope: {
-            kind: "project",
-            ids: [project.id],
+            kind: scopedMaterialId ? "material" : "project",
+            ids: [scopedMaterialId ?? project.id],
             projectId: project.id,
             label: `${project.code} · ${project.name}`,
             revisionId: currentRevisionId,
@@ -1853,17 +2112,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!project) return;
     const res = await apiClient.api.projects[":projectId"].actions[":actionId"].$patch({
       param: { projectId: project.id, actionId },
-      json: { completed },
+      json: {
+        completed,
+        expectedVersion:
+          get()
+            .getRoadmapCard()
+            ?.payload.actions.find((a) => a.id === actionId)?.actionVersion ?? 0,
+      },
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      if (res.status === 409 && get().project?.id === project.id) {
+        get().pushToast("warn", "行动已变化，请重新核对");
+        await get().loadProject(project.id);
+      }
+      return;
+    }
     const data = await res.json();
     set((s) => ({
-      cards: s.cards.map((c) =>
-        c.cardType === "action_roadmap"
-          ? { ...c, payload: { ...c.payload, actions: data.actions } }
-          : c,
-      ),
+      cards:
+        s.project?.id !== project.id
+          ? s.cards
+          : s.cards.map((c) =>
+              c.cardType === "action_roadmap"
+                ? { ...c, payload: { ...c.payload, actions: data.actions } }
+                : c,
+            ),
     }));
+    const personId = get().selectedPersonId;
+    if (personId && get().project?.id === project.id) await get().selectPerson(personId);
+    void get().loadProjectsList();
   },
 
   resetDemoProject: async () => {

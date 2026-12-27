@@ -264,7 +264,7 @@ export async function runStepAVaultSuite(): Promise<boolean> {
         : `${unmatched.length}/${allAnchors.length} 未命中：${unmatched.map((u) => u.quote).join(" | ")}`,
     );
 
-    // 7. HTTP GET /api/people/graph
+    // 7. HTTP GET /api/people/graph (global + scoped)
     const graphRes = await app.request("/api/people/graph");
     const graphJson = (await graphRes.json()) as {
       people: Array<{
@@ -276,19 +276,28 @@ export async function runStepAVaultSuite(): Promise<boolean> {
       }>;
       projectNodes: Array<{ code: string }>;
       edges: Array<{ isAlert: boolean }>;
+      stats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
     };
+    const scopedGraphRes = await app.request("/api/people/graph?projectId=scene-c-yanhu");
+    const scopedGraphJson = (await scopedGraphRes.json()) as typeof graphJson;
     const qiu = graphJson.people.find((p) => p.id === "person-qiu-zhuren");
     const he = graphJson.people.find((p) => p.id === "person-he-xu");
+    const yuan = graphJson.people.find((p) => p.id === "person-yuan-gong");
+    const zhou = graphJson.people.find((p) => p.id === "person-zhou-laoshi");
     check(
       "http-people-graph",
-      "GET /api/people/graph 返回 4 位人物、贺旭跨项目 CT-26110 连线与邱/贺红线告警",
+      "GET /api/people/graph 返回全项目人物网（含伴随项目）、贺旭跨项目 CT-26110 连线与作用域统计",
       graphRes.status === 200 &&
-        graphJson.people.length === 4 &&
+        scopedGraphRes.status === 200 &&
+        graphJson.people.length >= 8 &&
+        scopedGraphJson.people.length === 4 &&
+        scopedGraphJson.stats.totalPeople === 4 &&
         Boolean(qiu?.hasRedlineAlert && qiu?.hasUnreadUpdate) &&
+        Boolean(yuan && zhou) &&
         Boolean(
           he?.hasRedlineAlert && he.linkedProjects.some((lp) => lp.projectCode === "CT-26110"),
         ),
-      `status=${graphRes.status} people=${graphJson.people.length} projectNodes=${graphJson.projectNodes.map((n) => n.code).join(",")}`,
+      `globalPeople=${graphJson.people.length} scopedPeople=${scopedGraphJson.people.length} projectNodes=${graphJson.projectNodes.map((n) => n.code).join(",")}`,
     );
 
     // 8. HTTP POST /api/people/person-qiu-zhuren/mark-read

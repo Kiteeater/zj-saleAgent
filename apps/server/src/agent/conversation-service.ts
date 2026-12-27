@@ -433,9 +433,9 @@ function buildScopedCatalogSnapshot(scope: BoundTurnScope): ScopedCatalogSnapsho
       earliest: mats[0]?.recordedAt ?? null,
       latest: mats[mats.length - 1]?.recordedAt ?? null,
     },
-    members,
-    activeFactCount,
-    pendingConfirmationCount,
+    members: scope.allowedMaterialIds ? [] : members,
+    activeFactCount: scope.allowedMaterialIds ? 0 : activeFactCount,
+    pendingConfirmationCount: scope.allowedMaterialIds ? 0 : pendingConfirmationCount,
   };
 }
 
@@ -645,6 +645,7 @@ function createScopedToolbox(params: {
     if (!valid) {
       return { ok: false, error: "scopeRef 无效或越权，禁止查询事实" };
     }
+    if (valid.allowedMaterialIds) return { ok: true, facts: [], pendingItems: [] };
     const kw = args.keyword?.trim().toLowerCase() ?? "";
     const facts = db
       .select()
@@ -1621,53 +1622,6 @@ export async function runScopedConversationTurn(params: {
     return { ok: false, status: 403, error: "历史归档会话为只读，请新建会话继续提问" };
   }
 
-  if (input.idempotencyKey) {
-    const existingTurn = db
-      .select()
-      .from(conversationTurns)
-      .where(
-        and(
-          eq(conversationTurns.conversationId, conv.id),
-          eq(conversationTurns.idempotencyKey, input.idempotencyKey),
-        ),
-      )
-      .get();
-    if (existingTurn?.answerJson && existingTurn.assistantMessageId) {
-      const uRow = db
-        .select()
-        .from(chatMessages)
-        .where(eq(chatMessages.id, existingTurn.userMessageId))
-        .get();
-      const aRow = db
-        .select()
-        .from(chatMessages)
-        .where(eq(chatMessages.id, existingTurn.assistantMessageId))
-        .get();
-      if (uRow && aRow) {
-        const answer = applyRichAnswerFeatureFlag(existingTurn.answerJson);
-        const userMessage = mapStoredChatMessageRow(uRow);
-        const assistantMessage = mapStoredChatMessageRow(aRow);
-        await onEvent({
-          type: "answer",
-          conversationId: conv.id,
-          turnId: existingTurn.id,
-          seq: 1,
-          answer,
-          userMessage,
-          assistantMessage,
-          timestamp: Date.now(),
-        });
-        return {
-          ok: true,
-          turnId: existingTurn.id,
-          answer,
-          userMessage,
-          assistantMessage,
-        };
-      }
-    }
-  }
-
   const trimmedMsg = input.message.trim();
   if (!trimmedMsg) {
     return { ok: false, status: 400, error: "提问内容不能为空" };
@@ -1697,6 +1651,61 @@ export async function runScopedConversationTurn(params: {
   }
 
   const boundScope = resolvedScope.bound;
+  if (input.idempotencyKey) {
+    const existingTurn = db
+      .select()
+      .from(conversationTurns)
+      .where(
+        and(
+          eq(conversationTurns.conversationId, conv.id),
+          eq(conversationTurns.idempotencyKey, input.idempotencyKey),
+        ),
+      )
+      .get();
+    if (existingTurn?.answerJson && existingTurn.assistantMessageId) {
+      const uRow = db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.id, existingTurn.userMessageId))
+        .get();
+      const aRow = db
+        .select()
+        .from(chatMessages)
+        .where(eq(chatMessages.id, existingTurn.assistantMessageId))
+        .get();
+      if (uRow && aRow) {
+        if (
+          uRow.content !== trimmedMsg ||
+          existingTurn.answerJson.audience !== audience ||
+          !isHistoryScopeWithinTurnScope(uRow.scopeJson, boundScope) ||
+          uRow.scopeJson?.kind !== boundScope.scope.kind ||
+          uRow.scopeJson.ids.length !== boundScope.scope.ids.length
+        )
+          return { ok: false, status: 409, error: "请求内容或范围已变化，请重新提问" };
+        const answer = applyRichAnswerFeatureFlag(existingTurn.answerJson);
+        const userMessage = mapStoredChatMessageRow(uRow);
+        const assistantMessage = mapStoredChatMessageRow(aRow);
+        await onEvent({
+          type: "answer",
+          conversationId: conv.id,
+          turnId: existingTurn.id,
+          seq: 1,
+          answer,
+          userMessage,
+          assistantMessage,
+          timestamp: Date.now(),
+        });
+        return {
+          ok: true,
+          turnId: existingTurn.id,
+          answer,
+          userMessage,
+          assistantMessage,
+        };
+      }
+    }
+  }
+
   registerBoundTurnScope(boundScope);
 
   let seq = 0;

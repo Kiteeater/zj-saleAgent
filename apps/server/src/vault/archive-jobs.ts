@@ -20,6 +20,7 @@ import {
   runArchiveExtractionAgent,
 } from "../agent/archive-extractor.js";
 import type { RuntimeLlmSettings } from "../agent/harness-runner.js";
+import { explainImpact, routeAttention } from "../attention.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   type ArchiveJobAttachmentRow,
@@ -43,7 +44,7 @@ import {
   parseRawTextImport,
   parseUploadedFileBuffer,
 } from "./file-parser.js";
-import type { ConfirmationResolution } from "./impact-planner.js";
+import { type ConfirmationResolution, businessEvents } from "./impact-planner.js";
 import {
   type PublishCrashPoint,
   SimulatedPublishCrashError,
@@ -167,7 +168,7 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     .all()
     .map(toPlanItem);
   const groupCounts = computeTaskGroupCounts(row.id);
-  return {
+  const job: ArchiveJobItem = {
     id: row.id,
     projectId: row.projectId,
     idempotencyKey: row.idempotencyKey,
@@ -191,6 +192,15 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     toolSummary: row.toolSummaryJson ?? [],
     waitingReason: row.waitingReason ?? null,
     nextRunAt: row.nextRunAt ?? null,
+    businessEvents:
+      row.status === "succeeded" && row.publishedRevisionId
+        ? businessEvents(
+            row.projectId,
+            row.publishedRevisionId,
+            row.impactPlanJson?.businessFactIds ?? [],
+            row.impactPlanJson?.decisions,
+          )
+        : [],
     impactPlan: row.impactPlanJson ?? null,
     pendingConfirmation: row.pendingConfirmationJson ?? null,
     planItems,
@@ -201,6 +211,10 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     updatedAt: row.updatedAt,
     completedAt: row.completedAt,
   };
+  job.conversationId = row.conversationId;
+  job.attention = routeAttention(job);
+  job.answer = explainImpact(job);
+  return job;
 }
 
 function toEventItem(row: ArchiveJobEventRow): ArchiveJobEventItem {
@@ -421,6 +435,7 @@ export function submitArchiveJob(params: {
   projectId: string;
   message?: string;
   supplementNote?: string;
+  conversationId?: string;
   uploads?: UploadAttachmentInput[];
   idempotencyKey?: string;
   fileName?: string;
@@ -441,6 +456,7 @@ export function submitArchiveJob(params: {
     throw new Error("提交的原话内容或附件不能为空");
   }
 
+  const conversationId = params.conversationId ?? "default";
   const idempotencyKey = params.idempotencyKey?.trim() || null;
   const textHash = normalizedInput ? sha256Hex(normalizedInput) : null;
   const uploadHashes = uploads.map((u) => ({
@@ -455,6 +471,8 @@ export function submitArchiveJob(params: {
 
   const preExisting = findExistingJobForSubmission(project.id, idempotencyKey, contentHash);
   if (preExisting) {
+    if (preExisting.conversationId !== conversationId)
+      throw new Error("材料已在另一会话提交，请回原会话查看");
     const existingMsg =
       db.select().from(chatMessages).where(eq(chatMessages.id, preExisting.userMessageId)).get() ??
       null;
@@ -535,6 +553,8 @@ export function submitArchiveJob(params: {
     createdOrExisting = sqlite.transaction(() => {
       const raceExisting = findExistingJobForSubmission(project.id, idempotencyKey, contentHash);
       if (raceExisting) {
+        if (raceExisting.conversationId !== conversationId)
+          throw new Error("材料已在另一会话提交，请回原会话查看");
         const msg =
           db
             .select()
@@ -660,6 +680,7 @@ export function submitArchiveJob(params: {
       };
       db.insert(chatMessages)
         .values({
+          conversationId,
           id: userMsg.id,
           projectId: userMsg.projectId,
           role: userMsg.role,
@@ -678,6 +699,7 @@ export function submitArchiveJob(params: {
       const baseRevisionId = getProjectCurrentRevisionId(project.id);
       const jobMaterialId = materialIds[0] ?? initialMaterialId;
       const jobRow: ArchiveJobRow = {
+        conversationId,
         id: taskId,
         projectId: project.id,
         idempotencyKey,
@@ -690,8 +712,8 @@ export function submitArchiveJob(params: {
         status: "queued",
         stageDetail:
           uploads.length > 0
-            ? `已暂存 ${uploads.length} 份附件，待解析归档`
-            : "已保存只读原件，待整理",
+            ? `已收到 ${uploads.length} 个文件，排队处理中`
+            : "已保存原件，排队整理中",
         inputText: normalizedInput,
         inputFingerprint,
         checkpointStage: uploads.length > 0 ? "parsing" : "planning",
@@ -814,9 +836,7 @@ export function submitArchiveJob(params: {
             materialId: jobMaterialId,
             attachmentCount: stagedUploads.length + (normalizedInput ? 1 : 0),
             hasSupplement: Boolean(supplementNote),
-            message: isTextOnlySingle
-              ? "已持久保存只读原件，进入后台待整理队列"
-              : "已持久暂存附件，进入后台解析与归档队列",
+            message: isTextOnlySingle ? "原件已存好，排队整理中" : "文件已存好，排队读取并整理",
           },
           createdAt: now,
         })
@@ -887,7 +907,7 @@ function claimJobForProcessing(taskId: string): ArchiveJobRow | null {
     db.update(archiveJobs)
       .set({
         status: "parsing",
-        stageDetail: "正在读取原件并校验附件检查点",
+        stageDetail: "正在读取原件和附件",
         attempts: job.attempts + 1,
         nextRunAt: null,
         leaseOwner: WORKER_LEASE_OWNER,
@@ -1206,7 +1226,7 @@ function executeValidationAndPublish(params: {
   db.update(archiveJobs)
     .set({
       status: "validating",
-      stageDetail: "正在执行逐字证据、链接、口径与基线校验",
+      stageDetail: "正在核对原话、红线和版本",
       checkpointStage: "validating",
       updatedAt: Date.now(),
     })
@@ -1216,7 +1236,7 @@ function executeValidationAndPublish(params: {
     taskId,
     status: "validating",
     stage: "validating",
-    message: "正在校验原句偏移、受众红线与版本基线",
+    message: "正在核对原话出处、沟通红线和档案版本",
   });
 
   const validation = validateAndPlanPublishCandidate({
@@ -1307,7 +1327,7 @@ function executeValidationAndPublish(params: {
   db.update(archiveJobs)
     .set({
       status: "publishing",
-      stageDetail: "正在原子写入不可变版本并切换指针",
+      stageDetail: "正在保存并更新档案",
       checkpointStage: "publishing",
       impactPlanJson: validation.impactPlan,
       pendingConfirmationJson: null,
@@ -1320,7 +1340,7 @@ function executeValidationAndPublish(params: {
     taskId,
     status: "publishing",
     stage: "publishing",
-    message: "正在暂存版本清单并执行原子切换",
+    message: "正在保存更新并切换最新档案",
   });
 
   const publishRes = publishArchiveCandidate(validation.candidate, {
@@ -1407,7 +1427,7 @@ export async function processArchiveJob(
       taskId,
       status: "parsing",
       stage: "parsing",
-      message: "正在检查附件解析检查点并加载只读原件",
+      message: "正在检查附件并读取原件",
     });
 
     const parseRes = await parsePendingAttachmentsForJob(claimed, options?.zipBudget);
@@ -1492,14 +1512,14 @@ export async function processArchiveJob(
         step: "planning",
         toolName: "reuse_checkpoint_extraction",
         inputFingerprint: refreshedJob?.inputFingerprint ?? "",
-        resultSummary: "命中相同输入指纹，复用已提取结果（0 次新增模型调用）",
+        resultSummary: "内容没变，直接复用上次整理结果（未重新调模型）",
         timestamp: Date.now(),
       });
     } else {
       db.update(archiveJobs)
         .set({
           status: "planning",
-          stageDetail: "调用 Agent 提取人物与逐字证据事实",
+          stageDetail: "正在整理人物和关键事实",
           checkpointStage: "planning",
           waitingReason: null,
           errorMessage: null,
@@ -1511,7 +1531,7 @@ export async function processArchiveJob(
         taskId,
         status: "planning",
         stage: "planning",
-        message: `正在基于 ${materials.length} 份原件提取人物关系与可核实事实`,
+        message: `正在从 ${materials.length} 份材料里整理人物关系和关键事实`,
       });
 
       const existingMaterials = db
@@ -1629,7 +1649,7 @@ export async function processArchiveJob(
       db.update(archiveJobs)
         .set({
           status: "waiting",
-          stageDetail: `模型鉴权失败，已挂起等待更新密钥：${classified.message}`,
+          stageDetail: `模型 API Key 校验失败，请更新后继续：${classified.message}`,
           checkpointStage: "planning",
           waitingReason: "invalid_api_key",
           errorMessage: classified.message,
@@ -1655,7 +1675,7 @@ export async function processArchiveJob(
       db.update(archiveJobs)
         .set({
           status: "queued",
-          stageDetail: `遇到瞬态错误，将于 ${backoffMs}ms 后退避重试（${attempts}/${maxAttempts}）`,
+          stageDetail: `模型或网络波动，${backoffMs}ms 后自动重试（第 ${attempts}/${maxAttempts} 次）`,
           checkpointStage: "planning",
           waitingReason: null,
           errorMessage: classified.message,
@@ -1827,7 +1847,7 @@ export function retryArchiveJob(
   db.update(archiveJobs)
     .set({
       status: "queued",
-      stageDetail: "已加入重试队列，保留已成功解析的附件检查点",
+      stageDetail: "已重新排队，之前读好的附件不用重来",
       waitingReason: null,
       errorMessage: null,
       nextRunAt: null,
@@ -1884,7 +1904,7 @@ export function resumeArchiveJob(
   db.update(archiveJobs)
     .set({
       status: "queued",
-      stageDetail: "已恢复任务，将从当前检查点继续执行",
+      stageDetail: "已恢复，接着上次进度继续整理",
       waitingReason: null,
       errorMessage: null,
       nextRunAt: null,
@@ -1951,7 +1971,7 @@ export function cancelArchiveJob(
   db.update(archiveJobs)
     .set({
       status: "cancelled",
-      stageDetail: "任务已取消，已清理临时文件且未改写已发布知识",
+      stageDetail: "任务已取消，已清理临时文件，原来的档案没动",
       waitingReason: null,
       pendingConfirmationJson: null,
       leaseOwner: null,
@@ -2050,7 +2070,7 @@ export function confirmArchiveJob(
         baseRevisionId: currentRevId,
         impactPlanJson: refreshedPlan,
         pendingConfirmationJson: refreshedPending,
-        stageDetail: "知识基线已变化，请复核刷新后的影响范围",
+        stageDetail: "档案刚有新变化，请核对最新影响后再确认",
         updatedAt: Date.now(),
       })
       .where(eq(archiveJobs.id, taskId))
@@ -2177,7 +2197,7 @@ export function confirmArchiveJob(
     action: input.action,
     selectedCandidateId: input.selectedCandidateId ?? null,
     operator: input.operator || "local-user",
-    message: `用户确认裁决：${input.action}`,
+    message: `已按你的选择处理：${input.action}`,
   });
 
   const confirmation: ConfirmationResolution = {

@@ -1,17 +1,17 @@
 import type { KnowledgeVault, SourceMaterialType } from "@cangting/shared";
 
-export const CANGTING_BACKGROUND = `「沧汀水下科技」是一家从事水下机器人研发、制造和销售的企业。客户包括高校科研团队、水利和桥梁设施业主，也有为业主提供产品与服务的代理单位。公司既卖标准设备，也会做定制化项目和服务。
+export const CANGTING_BACKGROUND = `「沧汀水下科技」做水下机器人的研发、生产和销售，客户包括高校科研团队、水利和桥梁业主，以及帮业主供货和做服务的代理公司。公司既卖标准设备，也接定制项目和服务。
 
-【核心产品：汐眼 S2】
+主推产品「汐眼 S2」：
 - 类型：带缆水下观察机器人
-- 标准包：主机、控制端、照明、可见光相机（具备录像、拍照、回看能力）
-- 选配项：图像声呐、特定相机、定位附件、定制工具（按项目实际需求选配）
-- 科研开发：科研用户可申请开发资料，具体开放数据以对应配置的接口清单为准
+- 标准包：主机、控制端、照明、可见光相机（支持录像、拍照、回看）
+- 选配项：图像声呐、特定相机、定位附件、定制工具（按项目需要加配）
+- 科研开发：高校科研客户可申请开发资料，具体开放哪些数据以对应配置的接口清单为准
 
-【内部协同与边界规则】
-1. 借测与现场演示：销售可登记借测与现场演示需求，但样机和人员由【工程团队】统一排期，销售不可私自拍板进场日期。
-2. 定制接口与定制工具（如特殊机械爪、清理作业能力、定制时间戳导出等）：必须由【研发团队】评估可行性与成本，销售不可提前向客户承诺功能或保证清干净。
-3. 报价与商务：涉及单价拆分、差旅核算或代理/业主双层报价时，需与【商务团队】确认，严守渠道代理与业主之间的口径隔离与保密边界。`;
+内部规矩：
+1. 借测与现场演示：销售可以先登记，样机和出差人员由【工程团队】统一排期，销售不能私自定进场日期。
+2. 定制接口与定制工具（比如特殊机械爪、水下清理、定制时间戳导出）：必须由【研发团队】先评估能不能做、多少钱，销售不能提前承诺功能或保证清干净。
+3. 报价与商务：涉及分项单价、差旅费用，或者代理和业主分开报价时，要先跟【商务团队】确认；对代理说的话和跟业主说的话严格分开，不串话、不泄密。`;
 
 export interface SeedMaterial {
   id: string;
@@ -141,21 +141,19 @@ export const SCENE_C_MATERIALS: SeedMaterial[] = [
 export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
   truthReconciliation: {
     summary:
-      "原项目卡“16万打包检查+清杂物”已失效：业主邱主任未听过16万，明确要求“大坝接缝检查”与“拦污栅杂物清理”拆分推进，且不确认走沅砺维修框架。当前优先交付极简资料清单（周三下午发邱主任）并同步启动研发机械爪可行性评估。",
-    projectStage: "需求纠偏与前置核查（暂缓正式方案与报价）",
-    budgetStatus:
-      "16万元为代理单方面口头估算，业主未认可；需按“检查”与“清理（可先留白）”分项重新测算",
+      "原先项目卡写“16 万打包检查+清杂物”不作数：邱主任根本没听过 16 万，明确要把“大坝接缝检查”和“拦污栅清杂物”分开处理，也没定走沅砺的维修框架。当务之急是周三下午先把精简资料清单发给邱主任，同时找研发确认机械爪能不能清缠绕物。",
+    projectStage: "先核实需求，暂不报价",
+    budgetStatus: "16 万只是代理贺旭口头估的，业主没认；后面要按“检查”和“清理（先空着）”分开算",
     timelineOverview:
-      "12/23(周三)下午发邱主任极简清单 → 12/24(周四)业主内部短会(林可不用去) → 12/25(周五)中午前给贺旭分项估价 → 元旦节后再定现场排期",
+      "12/23（周三）下午发邱主任清单 → 12/24（周四）水库内部短会（林可不用去）→ 12/25（周五）中午前给贺旭分项估价 → 元旦节后再定进场时间",
     conflicts: [
       {
         id: "conf-budget-16w",
-        field: "预估金额（16万元）",
-        oldValue: "预估金额 16 万元（原项目卡记录为贺工口头估算）",
-        newValue: "业主邱主任当场表示“从未听过16万”，且要求“方案价格往后放”",
+        field: "预估金额（16 万元）",
+        oldValue: "预估 16 万元（原项目卡记的是贺工口头估算）",
+        newValue: "邱主任当场说“没听过十六万”，并要求“方案价格往后放”",
         severity: "high",
-        explanation:
-          "代理商与业主在预算口径上严重脱节，对外给业主的沟通严禁提及16万或强制绑定报价。",
+        explanation: "代理和业主两边对预算完全没对齐，给业主发消息绝不能提 16 万，也别硬推报价。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -174,12 +172,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "conf-scope-split",
         field: "项目范围与结算方式",
-        oldValue: "检查与清杂物打包一次做完，走沅砺现有维修框架按次结算",
-        newValue:
-          "邱主任明确叫停打包：“检查是检查，清是清”，且查坝子不一定走维修框架，未定由沅砺承接",
+        oldValue: "检查和清杂物打包一次做完，走沅砺现有维修框架按次结算",
+        newValue: "邱主任叫停打包：“检查是检查，清是清”，查坝子不一定走维修框架，也没定由沅砺来接",
         severity: "high",
         explanation:
-          "迎水面大坝接缝检查属于原计划项，杂物清理风险高需先看清现状，两项必须解耦推进。",
+          "大坝接缝检查是计划里本来就有的，清杂物风险大要先看清情况，两件事必须分开推进。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -200,12 +197,12 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "conf-debris-type",
-        field: "进水口杂物真实形态",
-        oldValue: "贺工转述为“捞水草”或“旧网和塑料袋”",
+        field: "进水口杂物到底是什么",
+        oldValue: "贺工之前说的是“捞水草”或“旧网和塑料袋”",
         newValue:
-          "并非水面漂浮水草（船上周已清过），而是水下拦污栅外侧“像一床被子一样”的未知缠绕物（露旧绳，是否渔网/袋子未确认）",
+          "不是水面漂的水草（上周船清过两回），是水下拦污栅外侧“像一床被子一样”的一团缠绕物（露旧绳，是不是渔网或袋子还没确定）",
         severity: "high",
-        explanation: "水下缠绕物作业难度远高于水面漂浮物，直接影响机械爪选型与风险边界。",
+        explanation: "水下缠绕物比水面捞漂浮物难处理得多，机械爪能不能用、会不会缠桨都要重新评估。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -219,12 +216,12 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "conf-thursday-meeting",
-        field: "周四会议参与方式",
-        oldValue: "随记疑惑“周四的会要我去吗？”",
+        field: "周四短会去不去",
+        oldValue: "手机随记还拿不准“周四的会要我去吗？”",
         newValue:
-          "邱主任已微信明确：周四为水库内部交接班短会，林可无需到场，只需周三下午前发资料需求单",
+          "邱主任微信已经说清楚：周四是水库内部交接班短会，林可不用去，周三下午把清单发他就够了",
         severity: "medium",
-        explanation: "微信最新消息已解除随记疑问，避免林可白跑一趟。",
+        explanation: "最新微信已经给了准信，不用白跑一趟。",
         evidence: [
           {
             materialId: "mat-c-wechat-qiu",
@@ -242,7 +239,7 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         title: "望桐桥 7 号墩巡查表 PDF 排版修复",
         relatedProject: "北洄河跨河桥梁水下巡查（CT-26110）",
         actionNote:
-          "贺旭在电话与微信中两次夹带桥梁项目催办：许工反馈打印时最右边一列缺失，需调整排版后单独发 PDF 给贺旭，切勿混入砚湖水库资料。",
+          "贺旭在电话和微信里两次夹带桥梁项目的催办：许工说打印出来最右边一列没了，调好后单独导出 PDF 发给贺旭，千万别混进砚湖水库的资料里。",
         evidence: [
           {
             materialId: "mat-c-wechat-he",
@@ -270,11 +267,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         speakerAlias: "发言人A",
         org: "砚湖水库运行中心（业主）",
         roleType: "owner_decision",
-        stance: "审慎务实、严守流程与保密红线，反感代理越权打包和夸大承诺",
+        stance: "说话实在、讲规矩也守保密要求，反感代理私自打包和拍胸脯乱承诺",
         coreConcerns: [
-          "迎水面大坝接缝检查（计划内项目，需可追溯对比历史点位）",
-          "先看清拦污栅杂物现状与位置，拒绝盲目承诺“清干净”",
-          "周三下午拿到极简资料与人员配合清单，便于周四内部会派工",
+          "迎水面大坝接缝检查（计划内的事，要能跟上次照片一一对上）",
+          "拦污栅杂物先看清楚是什么、缠在哪，拒绝提前承诺“保证清干净”",
+          "周三下午前拿到精简资料与人员配合清单，方便周四内部短会派活",
         ],
         evidence: [
           {
@@ -292,11 +289,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         speakerAlias: "发言人C",
         org: "砚湖水库运行中心·运行班（业主一线）",
         roleType: "owner_ops",
-        stance: "重实操可对比性，对演示的小型机械爪持怀疑态度",
+        stance: "看重实用好查，对演示视频里的小机械爪明显不放心",
         coreConcerns: [
-          "不需要花哨全景，只需与历史接缝照片逐点对比、上级检查时能翻到",
-          "认为演示夹矿泉水瓶的机械爪偏小，难以应对水下大团缠绕物",
-          "可让小方处理平板照片去字后发送，但旧片需到资料室查阅",
+          "不需要花哨全景，只要能和上次那几个接缝点位一一对比，上面来查能翻出来就行",
+          "觉得夹矿泉水瓶的爪子太小，水下那一大团东西怕搞不定",
+          "可以让小方把平板照片去掉字发过来，但历史旧照片只能去资料室看",
         ],
         evidence: [
           {
@@ -315,11 +312,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         speakerAlias: "发言人D（电话外放）",
         org: "沅砺工程服务有限公司（代理）",
         roleType: "channel_partner",
-        stance: "希望快速报价并借维修框架促成打包成交，但对现场细节和业主态度掌握不足",
+        stance: "想快点拿到报价、借维修框架打包促成，但对水库现场实情和邱主任态度摸得不准",
         coreConcerns: [
-          "周五中午前拿到分项大概报价（清理项估不了可先留白）",
-          "推动分项列明+总计的形式便于其对外沟通",
-          "顺带催办望桐桥 7 号墩表格 PDF 修复",
+          "周五中午前拿到大概的分项报价（清杂物估不准可以先空着）",
+          "希望先分开列价再写个总计，方便他对接",
+          "顺手催望桐桥 7 号墩表格 PDF 修复",
         ],
         evidence: [
           {
@@ -337,11 +334,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "red-no-16w-owner",
         targetAudience: "owner",
-        rule: "对业主沟通严禁提及“16万元”及任何未经业主确认的打包报价或框架归属",
+        rule: "跟业主沟通绝不能提“16 万元”，也不要提打包报价或默认走维修框架",
         mustNotMention: ["16万", "十六万", "维修框架打包", "按次结算"],
-        mustDo: ["聚焦资料与人员配合清单，方案与价格明确往后放"],
+        mustDo: ["只聊前期要什么资料、需要谁配合，方案和价格往后放"],
         reason:
-          "邱主任从未听过16万且明确未定是否走沅砺维修框架，提报价会引发业主抵触并破坏渠道信任。",
+          "邱主任根本没听过 16 万，也没定走不走沅砺维修框架，乱提价容易把业主惹毛、害代理背锅。",
         severity: "critical",
         evidence: [
           {
@@ -356,10 +353,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "red-no-company-intro",
         targetAudience: "owner",
-        rule: "发给邱主任的材料严禁附带沧汀公司介绍/宣传彩页",
+        rule: "发给邱主任的材料别再塞沧汀公司介绍或宣传册",
         mustNotMention: ["公司介绍", "企业简介", "产品彩页"],
-        mustDo: ["保持清单极简，只写“需要哪几年/哪些部位资料”和“需要谁到场”"],
-        reason: "贺工已转发过两份公司介绍，邱主任当场明确反感重复发送。",
+        mustDo: ["清单越精简越好，只写要哪几年的资料、哪几张图、谁到场"],
+        reason: "贺工已经转过两份公司介绍了，邱主任当场提醒别再发一堆自我介绍。",
         severity: "critical",
         evidence: [
           {
@@ -374,11 +371,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "red-no-clean-promise",
         targetAudience: "all",
-        rule: "严禁书面或口头承诺“保证清干净”或保证现有机械爪能直接完成水下清理",
+        rule: "绝不能口头或书面承诺“保证清干净”，也别拍胸脯说现有机械爪能清掉水下杂物",
         mustNotMention: ["保证清干净", "一定能清完", "一次顺手清完"],
-        mustDo: ["明确清理能力需研发评估，先以水下探查摸清杂物形态和缠绕范围为主"],
-        reason:
-          "定制工具超出汐眼 S2 标准包边界，且现场水深与杂物材质未知，邱主任也明确反对空口保证。",
+        mustDo: ["说明清理得找研发评估，先下水拍清楚是什么、缠到哪"],
+        reason: "定制工具不在 S2 标准包里，水深和杂物材质都还不清楚，邱主任也专门叮嘱别瞎保证。",
         severity: "critical",
         evidence: [
           {
@@ -393,10 +389,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "red-classified-archive",
         targetAudience: "owner",
-        rule: "严禁要求业主外发或带走整套历史接缝照片/工程图纸",
+        rule: "不要让业主把整套历史接缝照片或图纸发微信或带走",
         mustNotMention: ["把整套图纸发我", "全套旧照片打包发微信"],
-        mustDo: ["按邱主任要求约定后续到资料室现场查阅，仅请小方提供脱敏去字后的局部近照"],
-        reason: "历史接缝影像存放于资料室属涉密受控资料，整套禁止外发。",
+        mustDo: ["约好后面去资料室现场看，只请小方把杂物近照去掉字后发过来"],
+        reason: "那套老片子存在资料室里，按规定整套不能外发。",
         severity: "critical",
         evidence: [
           {
@@ -411,10 +407,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "red-duty-phone-and-group",
         targetAudience: "owner",
-        rule: "禁止回拨尾号 63 值班电话；涉现场照片严禁发往大群",
+        rule: "别回拨尾号 63 的值班电话；现场照片千万别往大群里发",
         mustNotMention: ["尾号63电话回拨", "发大群里"],
-        mustDo: ["通过邱主任微信点对点发送清单，并与吕师傅单聊对接脱敏照片"],
-        reason: "现场录音明确提示尾号63为值班电话，照片不得扩散至大群。",
+        mustDo: ["直接微信单发邱主任清单，跟吕师傅单独对接去字后的照片"],
+        reason: "录音里专门交代尾号 63 是值班电话，照片不能往大群扩散。",
         severity: "high",
         evidence: [
           {
@@ -433,7 +429,7 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         wrongTerm: "栏屋山",
         correctTerm: "拦污栅",
-        context: "水库进水口用于拦截杂物的水工金属格栅结构，杂物缠绕在其外侧水下。",
+        context: "水库进水口挡杂物的金属格栅，那团东西缠在拦污栅外侧水下。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -447,7 +443,7 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         wrongTerm: "捞水草",
         correctTerm: "进水口拦污栅外侧水下大团缠绕杂物（疑似旧网/塑料袋/旧绳）",
-        context: "贺工前期传话失真，业主澄清不是水面漂浮水草。",
+        context: "贺工之前传话传歪了，业主当场澄清不是水面漂浮水草。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -461,7 +457,8 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         wrongTerm: "十六（米）",
         correctTerm: "16 万元（贺工口头估价）",
-        context: "林可在询问水深时误将贺工发的“十六”当成水深，实际是代理口头估算金额，水深仍未知。",
+        context:
+          "林可问水深时把贺工发的“十六”当成了 16 米，其实是贺工口头估的 16 万，真实水深还没问出来。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -476,13 +473,13 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
     capabilityItems: [
       {
         id: "cap-dam-joint-inspect",
-        customerPhrase: "迎水面大坝几条接缝与上次历史照片逐点对比、可翻查归档",
+        customerPhrase: "迎水面大坝几条接缝和上次照片逐点对照、能翻查",
         plainTranslation:
-          "使用水下机器人沿迎水面定点拍摄接缝高清影像，按固定点位编号归档，方便与旧照对比变化（无需复杂全景拼接）",
+          "用水下机器人对着迎水面几个接缝点位拍照录像，按编号存好方便和旧照片对比，不用做花哨全景",
         boundaryStatus: "standard_s2",
         ownerDept: "标准交付 + 工程排期",
         explanation:
-          "汐眼 S2 标准包（主机+控制端+照明+可见光相机，支持录像/拍照/回看）可满足常规水下目视观察；但若水下能见度低或需精确定位复拍，需结合现场水质评估是否选配图像声呐或定位附件。",
+          "汐眼 S2 标准包（主机、控制端、照明、可见光相机）就能做常规水下拍摄观察；如果水浑看不清或者需要精准定位，再看情况配图像声呐或定位附件。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -496,12 +493,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "cap-debris-claw",
         customerPhrase: "清理水下拦污栅外侧“像一床被子一样”的大团缠绕物（疑似渔网/袋子/旧绳）",
-        plainTranslation:
-          "水下重型/防缠绕杂物清理作业，远超展会上演示夹取剪开矿泉水瓶或搬砖的小型演示爪能力",
+        plainTranslation: "水下大团缠绕物清理，远超演示视频里夹矿泉水瓶或搬砖的小爪子能力",
         boundaryStatus: "rd_evaluation",
         ownerDept: "研发团队（定制工具评估）",
         explanation:
-          "依据沧汀产品规则，定制工具需研发专项评估。水下网/绳类缠绕物极易缠住推进器，且演示机械爪尺寸小、抓力有限，严禁承诺直接清干净，建议先观察定性再由研发评估定制方案。",
+          "定制工具必须找研发评估。水下的网和绳子很容易缠住推进器，演示爪太小抓力不够，绝对不能承诺清干净，先拍清楚再让研发评估。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -516,11 +512,11 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "cap-onsite-schedule",
         customerPhrase: "元旦过完节后的现场检查/演示排期",
-        plainTranslation: "需等业主确认具体时间窗口后，向内部工程团队申请样机与现场人员排期",
+        plainTranslation: "等业主定下时间窗口后，找工程团队排样机和出差人员",
         boundaryStatus: "engineering_schedule",
         ownerDept: "工程团队",
         explanation:
-          "依据沧汀流程，销售仅可登记演示/作业需求，样机与人员由工程团队统一排期，不可提前承诺具体进场日期。",
+          "按公司规定，销售只能先登记需求，样机和人员由工程团队统一排期，不能提前定死进场日子。",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -536,10 +532,9 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       {
         id: "miss-water-depth",
         paramName: "进水口拦污栅及大坝接缝作业水深",
-        whyCritical:
-          "决定 S2 线缆长度、水下照明/声呐选配及机械爪作业姿态，现场因误会“16”而未问出真实水深",
-        askWhom: "吕师傅 / 邱主任（放进周三资料清单）",
-        blockingStep: "研发评估与大坝检查方案报价",
+        whyCritical: "直接决定 S2 线缆长度、要不要配声呐和机械爪能不能下水，现场聊岔了没问出来",
+        askWhom: "吕师傅 / 邱主任（写进周三清单）",
+        blockingStep: "研发评估和大坝检查报价",
         evidence: [
           {
             materialId: "mat-c-note",
@@ -550,10 +545,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "miss-debris-detail",
-        paramName: "杂物真实材质、体积、缠绕位置与水流流速",
-        whyCritical: "决定是否具备机械爪清理可行性以及机器人防缠绕安全边界",
-        askWhom: "吕师傅（待小方发脱敏照片）+ 研发工具组",
-        blockingStep: "研发评估清理可行性与是否留白报价",
+        paramName: "杂物材质、大小、缠绕情况和水流速度",
+        whyCritical: "决定机械爪能不能清、机器人下水会不会被缠住",
+        askWhom: "吕师傅（等小方发去字照片）+ 研发工具组",
+        blockingStep: "研发评估能不能清、报价要不要留白",
         evidence: [
           {
             materialId: "mat-c-transcript",
@@ -566,10 +561,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "miss-joint-markers",
-        paramName: "历史接缝照片的点位标注情况与数量",
-        whyCritical: "决定现场需要检查多少个接缝点位、作业时长及是否需要水下定位附件",
-        askWhom: "邱主任 / 吕师傅（资料室现场核对或确认点位数量）",
-        blockingStep: "精准估算大坝检查工期与费用",
+        paramName: "历史接缝照片有没有标点位、一共有几个点",
+        whyCritical: "决定现场要拍多少点、干几天活、要不要配水下定位",
+        askWhom: "邱主任 / 吕师傅（资料室看或先报个数）",
+        blockingStep: "算清大坝检查的工期和费用",
         evidence: [
           {
             materialId: "mat-c-note",
@@ -580,10 +575,10 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "miss-framework-scope",
-        paramName: "沅砺工程与水库“维修框架”的具体覆盖清单",
-        whyCritical: "邱主任明确怀疑查坝子不在维修框架内，需摸清框架范围避免商务路径走错",
-        askWhom: "贺旭（林可 17:42 已在微信追问，待回复）",
-        blockingStep: "确定商务签约与结算主体路径",
+        paramName: "沅砺工程和水库“维修框架”具体包哪些内容",
+        whyCritical: "邱主任说查坝子不一定走维修框架，得先弄清楚免得后面签合同走错路",
+        askWhom: "贺旭（林可 17:42 微信已问，等回复）",
+        blockingStep: "确定怎么签合同、跟谁结算",
         evidence: [
           {
             materialId: "mat-c-wechat-he",
@@ -600,14 +595,14 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
     actions: [
       {
         id: "act-1-qiu-checklist",
-        title: "发送极简《砚湖现场核查资料与人员配合清单》给邱主任",
+        title: "给邱主任发精简版《资料与人员配合清单》",
         owner: "林可",
-        targetParty: "邱主任（微信点对点）",
+        targetParty: "邱主任（微信单发）",
         deadline: "12月23日（周三）下午",
         urgency: "urgent",
         category: "owner_delivery",
         details:
-          "清单仅列：需查阅的历史接缝年份/点位数量、进水口水深与水质情况、现场配合人员（如运行班吕师傅/资料室开门人）。严禁附带公司介绍、严禁提16万、严禁要求外发整套旧图。",
+          "只写清楚：需要查哪几年的接缝记录、有几个点位、进水口大概水深和水质、现场需要谁配合（比如吕师傅和资料室开门人）。千万别带公司介绍、别提 16 万、别要整套旧照片外发。",
         completed: false,
         evidence: [
           {
@@ -621,14 +616,14 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "act-2-rd-claw-eval",
-        title: "拉通内部研发评估机械爪处理水下缠绕物可行性",
+        title: "找研发工具组确认机械爪能不能清拦污栅缠绕物",
         owner: "林可",
         targetParty: "沧汀研发团队（工具组）",
         deadline: "12月24日（周四）下班前",
         urgency: "urgent",
         category: "internal_align",
         details:
-          "同步现场实情（水下拦污栅外大团疑似旧网/袋子/绳子，待补脱敏照片与水深），请研发明确：① 现有选配机械爪能否作业；② 是否需先以S2探查定性后再评估定制工具；③ 给出评估边界供周五回复贺旭。",
+          "把现场情况讲清（拦污栅外水下一大团疑似旧网/袋子/绳子，等小方发照片和补水深），让研发给个准话：现有机械爪能不能干、是不是先拍清楚再谈定制，方便周五回贺旭。",
         completed: false,
         evidence: [
           {
@@ -640,14 +635,14 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "act-3-lv-photo",
-        title: "加吕师傅微信并跟进小方脱敏去字后的杂物近照",
+        title: "加吕师傅微信，跟进小方去字后的杂物照片",
         owner: "林可",
         targetParty: "吕师傅 / 小方",
         deadline: "12月24日（周四）前",
         urgency: "high",
         category: "owner_delivery",
         details:
-          "拿到去掉平板文字标注后的杂物近照后第一时间转给研发评估；同时顺带确认大坝检查作业水深范围。注意不要在业主大群中传输。",
+          "拿到去掉平板标注字的杂物近照后马上转给研发看，顺便问下作业水深大概多少。别往业主大群发。",
         completed: false,
         evidence: [
           {
@@ -661,15 +656,15 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "act-4-he-estimate",
-        title: "向贺旭提交分项估价（检查项估数，清理项按需留白）并跟进维修框架清单",
+        title: "给贺旭发分项估价（检查项估个数，清理项先空着）并追问维修框架清单",
         owner: "林可",
         targetParty: "贺旭（沅砺工程）",
         deadline: "12月25日（周五）中午前",
         urgency: "high",
-        dependsOn: "先完成研发评估与内部商务口径对齐",
+        dependsOn: "先等研发给结论、和商务对好数",
         category: "channel_sync",
         details:
-          "按贺旭周五下午外出前的节点回复：① “迎水面大坝接缝定点检查”给分项概算区间（注明基于点位数/水深待核实）；② “进水口杂物清理”标注需研发评估与水下先探查，报价先留白；③ 追问维修框架具体清单。",
+          "赶在贺旭周五下午出门前回复：接缝检查给一个参考区间（注明点位和水深核实后再定正式价）；清杂物写明等研发评估和先下水看清，价格先空着；顺便再问下维修框架具体包哪些事。",
         completed: false,
         evidence: [
           {
@@ -684,14 +679,14 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
       },
       {
         id: "act-5-cross-wangtong",
-        title: "【跨项目分流】修复望桐桥 7 号墩巡查表排版并导出 PDF 发贺旭",
+        title: "【别的项目】修好望桐桥 7 号墩巡查表排版，转 PDF 单发贺旭",
         owner: "林可",
-        targetParty: "贺旭（转许工 · CT-26110项目）",
+        targetParty: "贺旭（转许工 · CT-26110）",
         deadline: "12月23日 - 12月24日",
         urgency: "normal",
         category: "cross_project",
         details:
-          "属于北洄河桥梁巡查项目（CT-26110），调整表格横向页边距/缩放避免最右列（现场备注）打印截断，导出 PDF 单独回复贺旭。",
+          "这是北洄河桥梁项目（CT-26110）的事，调下横向缩放别把最右边一列切掉，导出 PDF 单独发给贺旭，别跟砚湖混一块。",
         completed: false,
         evidence: [
           {
@@ -712,28 +707,28 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         audienceType: "owner",
         recipient: "邱主任（砚湖水库运行中心）",
         channel: "wechat",
-        title: "给邱主任的极简资料与人员配合清单（周三下午发送）",
-        purpose: "供邱主任在周四内部交接班短会前分派准备工作，方案与报价暂不提及。",
-        content: `邱主任您好，按昨天沟通的整理了一份前期准备清单，方便您明天内部短会时分派，方案和价格我们等现场情况核清后再往后放：
+        title: "发给邱主任的资料与人员配合清单（周三下午发）",
+        purpose: "给邱主任周四内部短会派活用的精简清单，不提方案和报价。",
+        content: `邱主任您好，按昨天聊的整理了一份前期准备清单，方便您明天内部短会分派。方案和价格等咱们把现场情况核清楚再往后放：
 
-一、建议提前核对的信息（无需外发整套资料，后续我们到资料室现场查看即可）
-1. 迎水面大坝接缝：本次需重点复查的接缝大约有几条？历史留存照片是否标有具体点位编号？
-2. 进水口拦污栅及坝面作业环境：大概作业水深范围、近期水下能见度及水流情况。
-3. 拦污栅外侧杂物：待吕师傅/小方方便时，可单发一张去掉标注文字后的局部近照，便于我们技术先了解大致形态（先看清情况，不做盲目承诺）。
+一、麻烦提前确认的几件事（不用外发整套资料，后面我们去资料室现场看就行）
+1. 迎水面大坝接缝：这次要重点复查的接缝大概有几条？老照片上有没有标具体点位？
+2. 进水口拦污栅和坝面环境：大概作业水深多少、水下能见度和水流怎么样？
+3. 拦污栅外侧那团杂物：等吕师傅和小方方便时，单发一张去掉文字标注的局部近照，先让我们技术看看大概是什么样子（先看清，不瞎承诺）。
 
-二、后续现场对接建议配合人员
-1. 运行班熟悉历史接缝点位与进水口情况的同事（如吕师傅）1名；
-2. 资料室协助开门查阅历史对照照片的对接同事1名。
+二、后面到现场需要配合的人
+1. 运行班熟悉接缝位置和进水口情况的同事（比如吕师傅）1 位；
+2. 资料室方便帮忙开门看老照片的同事 1 位。
 
-时间按您说的等元旦节后您方便时再敲定，辛苦您协调！`,
+具体时间按您说的，过完元旦等您方便再定，辛苦您协调！`,
         policyCheck: {
           passed: true,
           checkedRules: [
-            "未提及16万元或打包报价",
-            "未附带沧汀公司介绍",
-            "未承诺“保证清干净”",
-            "未要求外发整套涉密历史照片/图纸",
-            "未混入跨项目“望桐桥7号墩”内容",
+            "没提 16 万或打包报价",
+            "没塞公司介绍",
+            "没承诺“保证清干净”",
+            "没要求外发整套资料室老照片",
+            "没混进望桐桥 7 号墩",
           ],
           violationsFound: [],
           autoRevised: false,
@@ -744,27 +739,26 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         audienceType: "channel_partner",
         recipient: "贺旭（沅砺工程服务有限公司）",
         channel: "wechat",
-        title: "给贺工的分项估价沟通与跨项目回执（周五中午前）",
-        purpose: "按代理商要求先提供分项概算与留白说明，同步对齐邱主任拆单态度并跟进维修框架清单。",
-        content: `贺工，按您周五下午出门前的时间节点先同步下砚湖这边的情况（分项列明，便于您对接）：
+        title: "发给贺工的分项估价说明和望桐桥回执（周五中午前发）",
+        purpose: "按贺工要求分开给大概数、清理项先空着，顺便同步邱主任的态度并追问框架清单。",
+        content: `贺工，赶在您周五下午出门前，先把砚湖这边的情况分项给您说一下：
 
-1. 迎水面大坝接缝水下检查（分项概算）：
-- 属于常规水下定点复拍对照，待元旦节后确认具体接缝数量、作业水深与工期后可锁定正式报价；当前可先按“标准水下观察检查服务（含设备与工程人员差旅核算）”给您出一版参考区间（我同步请内部商务核准具体数字后周五午前发您）。
+1. 迎水面大坝接缝水下检查（分项大概数）：
+属于常规水下定点复拍对比，具体报价得元旦节后确认接缝数量、水深和工期才能定准；现在我可以先按标准水下观察检查（含设备和工程人员差旅）给您一个参考区间，内部商务核完数字后周五中午前发您。
 
-2. 进水口拦污栅杂物清理（本项报价先留白）：
-- 现场邱主任和吕师傅反馈水下缠绕物类似一整团旧网/袋子，且水深、材质与缠绕程度未明，邱主任明确要求检查与清理分开推进、不提前承诺清干净。
-- 我已把情况转交研发工具组评估，建议第一步先结合水下检查把杂物拍清楚定性，再评估是否需要定制清理工具及对应费用。
+2. 进水口拦污栅杂物清理（这一项先空着）：
+现场邱主任和吕师傅说水下缠的那团东西像旧网或袋子，水深、材质和缠绕情况都还没摸清。邱主任当场明确检查和清理分开走，不让提前承诺清干净。我已经把情况转给研发工具组评估，建议第一步先借着查坝把杂物拍清楚，再看要不要定制工具、算多少钱。
 
-3. 两点同步确认：
-- 邱主任现场提到查坝子不一定走维修框架，您方便时把之前维修框架的清单发我参考下，咱们好对齐后续商务路径；
-- 您提的【望桐桥7号墩表格】我已单独另起处理，调好最右列打印排版后转成 PDF 单独发您，不跟砚湖材料混在一起。`,
+3. 另有两个事一起确认：
+- 邱主任说查坝子不一定走维修框架，您方便时把之前那个维修框架能做哪些的清单发我看看，咱们好对齐怎么签；
+- 您说的望桐桥 7 号墩那张表我单独处理了，调好最右边一列排版后转成 PDF 另发您，不跟砚湖混在一起。`,
         policyCheck: {
           passed: true,
           checkedRules: [
-            "已按检查/清理拆项并留白清理项报价",
-            "未越权承诺机械爪可保证清干净",
-            "已将望桐桥7号墩明确剥离另行处理",
-            "已同步追问维修框架覆盖清单",
+            "检查和清理拆开了，清理项先空着",
+            "没承诺机械爪一定能清干净",
+            "望桐桥 7 号墩单独分开处理",
+            "追问了维修框架清单",
           ],
           violationsFound: [],
           autoRevised: false,
@@ -775,26 +769,26 @@ export const SCENE_C_INITIAL_VAULT: KnowledgeVault = {
         audienceType: "internal_rd",
         recipient: "沧汀研发团队（工具组）",
         channel: "wechat",
-        title: "【研发评估请示】砚湖水库拦污栅水下杂物清理机械爪可行性",
-        purpose: "向研发提供完整现场上下文，请求评估 S2 选配工具边界与安全风险。",
-        content: `【项目】CT-26114 砚湖大坝水下检查及进水口杂物清理（水库业主 + 沅砺代理）
-【待研发评估诉求】客户进水口拦污栅外侧水下缠有一大团杂物，希望了解 S2 选配机械爪能否清理，或需如何评估定制工具。
+        title: "找研发评估：砚湖拦污栅水下缠绕物机械爪能不能清",
+        purpose: "把水库现场实情同步给研发，确认现有选配爪子能不能用、有什么风险。",
+        content: `项目：CT-26114 砚湖大坝水下检查及进水口杂物清理（水库业主 + 沅砺代理）
+需要评估的事：进水口拦污栅外侧水下缠了一大团杂物，想确认 S2 选配机械爪能不能清，或者要不要定制工具。
 
-【已核实一线的关键信息】
-- 杂物形态：非水面漂浮水草，而是在水下拦污栅外侧“像一床被子一样”的大团缠绕物，可见旧绳子，疑似渔网或大塑料袋（运行班小方脱敏去字后将发局部近照）。
-- 现场反馈：演示视频中夹剪开矿泉水瓶的机械爪被一线运行班评价“太小”；代理另提过展会搬砖案例。
-- 当前未知参数：作业水深（待补）、水流流速、杂物精确材质与缠绕牢固程度。
+目前摸到的现场情况：
+- 杂物样子：不是水面水草，是在拦污栅外侧水下“像一床被子一样”的一团缠绕物，露着旧绳子，疑似渔网或大塑料袋（小方去掉字后会发局部近照过来）。
+- 客户反应：运行班看了演示视频里夹矿泉水瓶的爪子，觉得太小；代理提过咱们展会搬砖的视频。
+- 还没问出来的数：水深、水流速度、杂物具体材质和缠得多紧。
 
-【需要研发协助确认（周四下班前，便于周五给代理分项留白口径）】
-1. 现有 S2 选配机械爪针对“水下网/绳/大塑料袋缠绕拦污栅”场景是否完全不可行或存在高缠桨风险？
-2. 若后续先用 S2 标配相机完成水下探查摸清形态，研发评估定制工具/作业方案还需要业主补充哪些核心参数？
-3. 迎水面大坝接缝定点复拍对照，S2 标准包是否足够，或是否建议预留图像声呐/定位附件选配？`,
+麻烦周四下班前帮我确认 3 件事（周五中午前要回代理）：
+1. 现有 S2 选配机械爪碰上“水下渔网/绳子/塑料袋缠拦污栅”，是不是干不了或者很容易缠桨？
+2. 如果先用 S2 标配相机下水拍清楚，后面研发评估定制方案还需要业主补哪些参数？
+3. 迎水面大坝接缝逐点复拍，S2 标准包够不够用，需不需要预留图像声呐或定位附件？`,
         policyCheck: {
           passed: true,
           checkedRules: [
-            "明确区分已知事实与缺失参数（水深/材质）",
-            "清晰列出需要研发决策的具体问题与截止时间",
-            "符合沧汀内部研发评估流程规范",
+            "写清了已知情况和还没问出来的参数",
+            "列清了需要研发回答的问题和截止时间",
+            "符合内部评估流程",
           ],
           violationsFound: [],
           autoRevised: false,
@@ -825,10 +819,10 @@ export function createEmptyKnowledgeVault(project: {
 }): KnowledgeVault {
   return {
     truthReconciliation: {
-      summary: `已创建「${project.name}（${project.code}）」项目档案。当前尚无拜访材料，请前往 Agent 导入录音转写、表格或粘贴沟通记录，由 Agent 自动提炼项目真相、能力边界与行动清单。`,
+      summary: `已建好「${project.name}（${project.code}）」项目档案。现在还没有拜访材料，把录音转写、表格或聊天记录发给助手，它会自动整理出重点、边界和待办。`,
       projectStage: project.currentStage,
       budgetStatus: project.estimatedAmount || "待确认",
-      timelineOverview: "暂未录入关键时间节点",
+      timelineOverview: "还没录入时间节点",
       conflicts: [],
       crossProjectNoise: [],
     },
@@ -898,10 +892,10 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
     vault: {
       truthReconciliation: {
         summary:
-          "当前仅聚焦望桐桥 7 号与 8 号墩水下巡查，南渡桥暂未纳入；需先交付一页带「样例」字样的视频时间戳目录样表，严禁把巡查与法定检测签章混写，也不得与砚湖水库材料混淆。",
-        projectStage: "样表确认与排期核查",
-        budgetStatus: "6.8 万元为两座桥合并估算，尚未核算差旅，正式报价需拆开重核",
-        timelineOverview: "周一 17:00 前发样表给贺旭转袁工 → 周二例会确认后再议进场排期",
+          "现在只做望桐桥 7 号和 8 号墩水下巡查，南渡桥先不算；要先给一页标着「样例」的视频时间戳目录样表，别把巡查和法定检测签章混在一块，也别和砚湖水库搞混。",
+        projectStage: "确认样表和排期",
+        budgetStatus: "6.8 万是两座桥合在一起估的，还没算差旅，正式报价得拆开重算",
+        timelineOverview: "周一 17:00 前发样表给贺旭转袁工 → 周二例会定下来再谈进场时间",
         conflicts: [
           {
             id: "cf-b-1",
@@ -960,6 +954,18 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
             roleType: "owner_ops",
             stance: "提供脱敏小表字段规范，不外发含联系方式的大表",
             coreConcerns: ["固定文件名防链接过期", "保留原始高清图像"],
+            evidence: [],
+          },
+          {
+            id: "st-b-he",
+            name: "贺旭",
+            org: "沅砺工程服务有限公司",
+            roleType: "channel_partner",
+            stance: "代理对接望桐桥样表转交与打印排版催办，需严格与砚湖水库材料分流隔离",
+            coreConcerns: [
+              "周一 17:00 前拿到望桐桥 7/8 号墩索引样表转交袁工",
+              "7 号墩巡查表修复最右列打印截断后单独发 PDF",
+            ],
             evidence: [],
           },
         ],
@@ -1068,7 +1074,7 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
       },
     },
     welcomeMessage:
-      "已切换到 **北洄河望桐桥桥墩水下巡查（CT-26110）** 工作空间。当前已归档望桐桥踏勘记录与 7/8 号墩样表待办，你可以直接在这里让 Agent 整理新材料、追问进度或修订样表沟通草稿。",
+      "已切换到 **北洄河望桐桥桥墩水下巡查（CT-26110）**。里面存了望桐桥踏勘记录和 7/8 号墩样表待办，你可以直接发新材料、问进度或改样表话术。",
   },
   {
     project: {
@@ -1100,11 +1106,10 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
     vault: {
       truthReconciliation: {
         summary:
-          "高校直签科研项目：核心卡点不是水池借测，而是验证 S2 能否提供未烧录水印的原始帧级时间戳及 Python 可读样片；商务上需先按单机标配+二号机选配拆分报价。",
-        projectStage: "样片时间戳验证与借测登记",
-        budgetStatus:
-          "总预算 48 万含相机/标定架/隔振台，严禁整包报 48 万；先报单套并列二号机为选配",
-        timelineOverview: "周五午饭前回复样片与时钟来源 → 28 号那周协调工程排期水池借测",
+          "高校直签科研项目：眼下最要紧的不是借机下水池，而是先确认 S2 能不能给不带水印的原始帧时间戳和 Python 能读的样片；报价先按单机标配报，二号机列成选配。",
+        projectStage: "先验样片时间戳，再排借测",
+        budgetStatus: "48 万总预算还要买相机和隔振台，别整包报 48 万；先报一套，二号机写选配",
+        timelineOverview: "周五午饭前发样片并确认时钟来源 → 28 号那周找工程排期借测",
         conflicts: [
           {
             id: "cf-a-1",
@@ -1272,6 +1277,6 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
       },
     },
     welcomeMessage:
-      "已切换到 **湾屿理工大学双机科研与时间戳采集（CT-26108）** 工作空间。这里已归档高校访谈要点与时间戳验证任务，随时可向 Agent 提问或继续导入新材料。",
+      "已切换到 **湾屿理工大学双机科研与时间戳采集（CT-26108）**。里面存了课题组访谈重点和时间戳验证待办，随时可以提问或发新材料进来。",
   },
 ];

@@ -1,4 +1,5 @@
 import type { AppType } from "@cangting/server/src/app";
+import { DraftReviewSchema } from "@cangting/shared";
 import type {
   AgentTraceEvent,
   ArchiveJobEventItem,
@@ -31,10 +32,21 @@ export interface LlmOverrideConfig {
 }
 
 export interface ProjectSummaryResponse {
+  attentionEnabled?: boolean;
   stats?: {
     pendingActionCount: number;
+    totalActionCount?: number;
+    completedActionCount?: number;
+    missingParamCount?: number;
+    highConflictCount?: number;
     blockerCount: number;
+    urgentCount?: number;
     materialCount: number;
+    nextDeadline?: string | null;
+    nextActionTitle?: string | null;
+    stageIndex?: number;
+    stageLabel?: string;
+    readinessPct?: number;
     summary: string;
   };
   id: string;
@@ -80,11 +92,30 @@ export interface PersonMentionItem {
   cellRef?: string | null;
 }
 
+export interface PersonManualMemo {
+  text: string;
+  createdAt?: string;
+}
+
+export interface PersonRelatedAction {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  id: string;
+  title: string;
+  deadline: string;
+  urgency: "urgent" | "high" | "normal";
+  completed: boolean;
+  targetParty: string;
+}
+
 export interface PersonDetailResponse {
   person: PersonProfile;
   note: VaultNoteDetail | null;
-  relatedDrafts: IsolatedDraftItem[];
+  relatedDrafts: Array<IsolatedDraftItem & { projectId?: string; projectCode?: string }>;
   recentRevisions: VaultRevisionItem[];
+  manualMemos?: PersonManualMemo[];
+  relatedActions?: PersonRelatedAction[];
   recentMentions?: PersonMentionItem[];
 }
 
@@ -102,13 +133,16 @@ export interface PatchVaultNoteResponse {
     hasRedlineAlert: boolean;
     summary: string;
   }>;
+  resolvedParam?: {
+    paramName: string;
+    whyCritical: string;
+    askWhom: string;
+    blockingStep: string;
+    confirmedValue?: string;
+  };
 }
 
-export interface CheckRedlinesResponse {
-  passed: boolean;
-  checkedRules: string[];
-  violations: string[];
-}
+export type CheckRedlinesResponse = import("@cangting/shared").DraftReview;
 
 export interface SubmitArchiveJobResponse {
   taskId: string;
@@ -206,6 +240,8 @@ export async function fetchProjectDetail(projectId: string, signal?: AbortSignal
 }
 
 export async function submitArchiveJobApi(params: {
+  conversation?: string;
+  entity?: string;
   projectId: string;
   message?: string;
   supplementNote?: string;
@@ -227,11 +263,14 @@ export async function submitArchiveJobApi(params: {
     for (const file of params.files) {
       formData.append("files", file, file.name);
     }
-    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
-      method: "POST",
-      headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
-      body: formData,
-    });
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`,
+      {
+        method: "POST",
+        headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
+        body: formData,
+      },
+    );
   } else {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -239,17 +278,20 @@ export async function submitArchiveJobApi(params: {
     if (params.idempotencyKey) {
       headers["Idempotency-Key"] = params.idempotencyKey;
     }
-    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        message: params.message ?? "",
-        ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
-        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
-        ...(params.fileName ? { fileName: params.fileName } : {}),
-        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
-      }),
-    });
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          message: params.message ?? "",
+          ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
+          ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+          ...(params.fileName ? { fileName: params.fileName } : {}),
+          ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+        }),
+      },
+    );
   }
   const data = (await res.json()) as SubmitArchiveJobResponse & { error?: string };
   if (!res.ok) {
@@ -346,6 +388,20 @@ export async function cancelArchiveJobApi(params: {
   return data;
 }
 
+export function decideBusinessApi(
+  projectId: string,
+  taskId: string,
+  input: import("@cangting/shared").BusinessCommand,
+) {
+  return fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/archive-jobs/${encodeURIComponent(taskId)}/${input.action === "undo" ? "undo" : "decide"}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+  );
+}
 export async function confirmArchiveJobApi(params: {
   projectId: string;
   taskId: string;
@@ -376,11 +432,15 @@ export async function confirmArchiveJobApi(params: {
 
 export async function fetchArchiveJobs(
   projectId: string,
+  conversation = "default",
   signal?: AbortSignal,
 ): Promise<ArchiveJobItem[]> {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/archive-jobs`, {
-    signal,
-  });
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/archive-jobs?conversation=${conversation}`,
+    {
+      signal,
+    },
+  );
   if (!res.ok) {
     throw new Error(`加载归档任务失败 (${res.status})`);
   }
@@ -450,6 +510,8 @@ export async function streamAgentRun(params: {
 }
 
 export async function streamVaultChat(params: {
+  conversation?: string;
+  entity?: string;
   projectId: string;
   message: string;
   mode?: "auto" | "chat" | "ingest";
@@ -459,7 +521,7 @@ export async function streamVaultChat(params: {
   signal: AbortSignal;
   onEvent: (event: ChatStreamEvent) => void;
 }): Promise<void> {
-  const url = `/api/projects/${encodeURIComponent(params.projectId)}/chat/stream`;
+  const url = `/api/projects/${encodeURIComponent(params.projectId)}/chat/stream?conversation=${params.conversation ?? "default"}&target=${encodeURIComponent(params.projectId)}&entity=${encodeURIComponent(params.entity ?? "")}`;
   const hasFiles = Boolean(params.files && params.files.length > 0);
   const mode = params.mode ?? "auto";
 
@@ -514,6 +576,7 @@ export async function fetchPeopleGraph(
     roleType?: PersonRoleType | "";
     onlyUnread?: boolean;
     onlyAlert?: boolean;
+    excludeSales?: boolean;
     q?: string;
   },
   signal?: AbortSignal,
@@ -523,6 +586,7 @@ export async function fetchPeopleGraph(
   if (filters?.roleType) params.set("roleType", filters.roleType);
   if (filters?.onlyUnread) params.set("onlyUnread", "true");
   if (filters?.onlyAlert) params.set("onlyAlert", "true");
+  if (filters?.excludeSales) params.set("excludeSales", "true");
   if (filters?.q?.trim()) params.set("q", filters.q.trim());
 
   const query = params.toString();
@@ -579,6 +643,7 @@ export async function fetchProjectVaultOverview(projectId: string, signal?: Abor
   }
   return (await res.json()) as {
     project: ProjectSummaryResponse;
+    attentionEnabled?: boolean;
     currentRevisionId?: string | null;
     notes: VaultNoteMeta[];
     people: PersonProfile[];
@@ -645,22 +710,36 @@ export async function patchVaultNote(body: {
   return data;
 }
 
-export async function checkDraftRedlines(body: {
-  projectId: string;
-  audienceType: IsolatedDraftItem["audienceType"];
-  recipient: string;
-  title: string;
-  content: string;
-}): Promise<CheckRedlinesResponse> {
+export async function checkDraftRedlines(
+  body: import("@cangting/shared").DraftReviewInput,
+): Promise<CheckRedlinesResponse> {
   const res = await fetch("/api/vault/check-redlines", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(6000),
   });
-  if (!res.ok) {
-    throw new Error(`红线校验失败 (${res.status})`);
-  }
-  return (await res.json()) as CheckRedlinesResponse;
+  if (!res.ok) throw new Error("审核失败");
+  return DraftReviewSchema.parse(await res.json());
+}
+
+export async function prepareCopy(
+  body: import("@cangting/shared").DraftReviewInput,
+  credential: string,
+) {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(body.projectId)}/drafts/${encodeURIComponent(body.draftId)}/prepare-copy`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, credential }),
+      signal: AbortSignal.timeout(6000),
+    },
+  );
+  if (!res.ok) throw new Error("复核失败");
+  const { content } = await res.json();
+  if (content !== body.content) throw new Error("稿件已变化");
+  return content as string;
 }
 
 export async function searchVaultApi(
@@ -683,10 +762,17 @@ export async function searchVaultApi(
   return (await res.json()) as { query: string; hits: VaultSearchHit[] };
 }
 
-export async function fetchChatMessages(projectId: string, signal?: AbortSignal) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/chat/messages`, {
-    signal,
-  });
+export async function fetchChatMessages(
+  projectId: string,
+  conversation = "default",
+  signal?: AbortSignal,
+) {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/chat/messages?conversation=${conversation}`,
+    {
+      signal,
+    },
+  );
   if (!res.ok) {
     throw new Error(`加载对话记录失败 (${res.status})`);
   }
@@ -762,7 +848,7 @@ export async function streamConversationTurn(params: {
   if (hasFiles && params.files) {
     const formData = new FormData();
     formData.append("message", params.input.message);
-    formData.append("mode", params.input.mode ?? "ingest");
+    formData.append("mode", params.input.mode ?? "ask");
     if (params.input.audience) formData.append("audience", params.input.audience);
     if (params.input.page) formData.append("page", JSON.stringify(params.input.page));
     if (params.input.scope) formData.append("scope", JSON.stringify(params.input.scope));
@@ -806,4 +892,17 @@ export async function streamConversationTurn(params: {
     throw new Error(`会话请求失败 (${response.status}): ${text}`);
   }
   await consumeSseStream<ChatStreamEvent>(response, params.onEvent);
+}
+
+export async function updateAttention(
+  item: import("@cangting/shared").Attention,
+  wakeAt: number | null,
+) {
+  const res = await apiClient.api.projects[":projectId"]["archive-jobs"][":taskId"].attention.$post(
+    {
+      param: { projectId: item.projectId, taskId: item.taskId },
+      json: { key: item.key, base: item.base, wakeAt },
+    },
+  );
+  if (!res.ok) throw new Error("更新失败");
 }

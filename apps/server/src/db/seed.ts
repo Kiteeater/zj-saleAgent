@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { KnowledgeCardType, KnowledgeVault } from "@cangting/shared";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import { syncObsidianVaultFromRun } from "../vault/vault-manager.js";
 import { db, ensureTables, getVaultDir } from "./index.js";
 import {
@@ -9,6 +10,7 @@ import {
   chatMessages,
   knowledgeCards,
   peopleProfiles,
+  personProjectMemberships,
   projects,
   sourceMaterials,
   vaultNotes,
@@ -28,27 +30,27 @@ const CARD_META: Array<{
   {
     cardType: "truth_reconciliation",
     key: "truthReconciliation",
-    title: "项目真相与冲突对账卡",
+    title: "项目现状与冲突",
   },
   {
     cardType: "stakeholder_protocol",
     key: "stakeholderProtocol",
-    title: "人物立场与口径红线卡",
+    title: "相关人员与沟通红线",
   },
   {
     cardType: "tech_boundary",
     key: "techBoundary",
-    title: "技术转译与能力边界卡",
+    title: "技术评估与能力边界",
   },
   {
     cardType: "action_roadmap",
     key: "actionRoadmap",
-    title: "分阶段推进路线卡",
+    title: "下一步待办",
   },
   {
     cardType: "isolated_drafts",
     key: "isolatedDrafts",
-    title: "分口径沟通与交付草稿卡",
+    title: "沟通草稿",
   },
 ];
 
@@ -112,7 +114,7 @@ function seedWelcomeChatMessage(
       role: "assistant",
       mode: "ingest",
       content:
-        "已初始化 **砚湖水库（CT-26114）** 项目知识库：归档了 5 份原始材料、4 位关联干系人（[[邱主任]]、[[贺旭]] 存在最新动态与口径红线提醒）及 4 份结构化档案。\n\n你可以直接在这里：\n1. **拖入/导入新文件**（`.docx` / `.xlsx` / `.xls` / `.csv` / `.txt` / `.md`）或粘贴沟通记录，由 Agent 自动归档并更新相关档案与人物蓝点；\n2. **直接追问进度或事实**（如“周五前先回谁？”、“16万是谁说的？”）；\n3. **直接纠错改稿**（如“把水深补充为 12 米，并更新给研发的草稿”）。",
+        "已初始化 **砚湖水库（CT-26114）** 项目档案：收进了 5 份原始材料、4 位相关人员（[[邱主任]]、[[贺旭]] 有新消息和沟通红线提醒）和 4 份整理好的笔记。\n\n你可以直接在这里：\n- **拖文件或贴聊天记录**（支持 `.docx` / `.xlsx` / `.xls` / `.csv` / `.txt` / `.md`），助手会自动整理并更新笔记和人物提醒；\n- **直接问进度和事实**（比如“周五前先回谁？”、“16 万是谁说的？”）；\n- **直接改错或改草稿**（比如“把水深补成 12 米，再更新给研发的草稿”）。",
       attachments: [],
       traceEvents: [],
       updatedNotes,
@@ -152,17 +154,35 @@ export function initializeProjectRecord(params: {
       .from(vaultNotes)
       .where(eq(vaultNotes.projectId, existing.id))
       .all();
-    if (existingNotes.length === 0) {
+    const existingPeopleLinked = db
+      .select()
+      .from(peopleProfiles)
+      .all()
+      .filter((p) => p.linkedProjects.some((lp) => lp.projectId === existing.id));
+    const expectedStakeholders = vault.stakeholderProtocol.stakeholders.length;
+    const needsPeopleBackfill =
+      !skipGlobalPeopleUpsert &&
+      expectedStakeholders > 0 &&
+      existingPeopleLinked.length < expectedStakeholders;
+
+    if (existingNotes.length === 0 || needsPeopleBackfill) {
       const matRows = db
         .select()
         .from(sourceMaterials)
         .where(eq(sourceMaterials.projectId, existing.id))
         .orderBy(asc(sourceMaterials.sortOrder))
         .all();
+      const latestRun = db
+        .select()
+        .from(agentRuns)
+        .where(and(eq(agentRuns.projectId, existing.id), eq(agentRuns.status, "completed")))
+        .orderBy(desc(agentRuns.createdAt))
+        .limit(1)
+        .get();
       syncObsidianVaultFromRun({
         project: existing,
         materials: matRows,
-        vault,
+        vault: latestRun?.vaultSnapshot ?? vault,
         source: "seed",
         resetVault: false,
         skipGlobalPeopleUpsert,
@@ -251,6 +271,56 @@ export function initializeProjectRecord(params: {
   }
 }
 
+function seedSceneCMembers() {
+  const projectId = SCENE_C_PROJECT.id;
+  const materials = db
+    .select()
+    .from(sourceMaterials)
+    .where(eq(sourceMaterials.projectId, projectId))
+    .all()
+    .filter((m) =>
+      SCENE_C_MATERIALS.some((seed) => seed.id === m.id && seed.content === m.content),
+    );
+  const byId = new Map(materials.map((m) => [m.id, m]));
+  const ids = ["person-qiu-zhuren", "person-lv-shifu", "person-he-xu", "person-lin-ke"];
+  for (const person of db
+    .select()
+    .from(peopleProfiles)
+    .where(inArray(peopleProfiles.id, ids))
+    .all()) {
+    const link = person.linkedProjects.find((l) => l.projectId === projectId && !l.isCrossProject);
+    if (!link || !person.name || !materials.length) continue;
+    const evidenceJson = materials.flatMap((m) =>
+      m.content.split("\n").flatMap((quote) => {
+        if (!quote.includes(person.name)) return [];
+        const result = resolveStrictEvidenceQuote(
+          { materialId: m.id, materialTitle: m.title, quote },
+          byId,
+          projectId,
+        );
+        return result.ok ? [result.anchor] : [];
+      }),
+    );
+    if (!evidenceJson.length) continue;
+    db.insert(personProjectMemberships)
+      .values({
+        id: `mem-${person.id}-${projectId}`,
+        personId: person.id,
+        projectId,
+        roleType: person.roleType,
+        relationLabel: link.relationLabel,
+        revisionId: "run-seed-scene-c-v1",
+        hasUnreadUpdate: person.hasUnreadUpdate,
+        hasRedlineAlert: person.hasRedlineAlert,
+        unreadSummary: person.unreadSummary,
+        evidenceJson,
+        updatedAt: person.updatedAt,
+      })
+      .onConflictDoNothing()
+      .run();
+  }
+}
+
 function seedCompanionProjects(forceReset: boolean): void {
   for (const item of COMPANION_PROJECTS) {
     initializeProjectRecord({
@@ -260,7 +330,7 @@ function seedCompanionProjects(forceReset: boolean): void {
       runId: `run-seed-${item.project.id}`,
       triggerReason: "初始预置演示档案",
       welcomeMessage: item.welcomeMessage,
-      skipGlobalPeopleUpsert: true,
+      skipGlobalPeopleUpsert: false,
       resetExisting: forceReset,
     });
   }
@@ -306,6 +376,7 @@ export function seedSceneC(forceReset = false): void {
       });
       seedWelcomeChatMessage(existing.id, syncRes.updatedNotes, syncRes.affectedPeople, Date.now());
     }
+    seedSceneCMembers();
     seedCompanionProjects(false);
     return;
   }
@@ -346,39 +417,39 @@ export function seedSceneC(forceReset = false): void {
       id: initialRunId,
       projectId: SCENE_C_PROJECT.id,
       status: "completed",
-      triggerReason: "初始预置基准分析（可随时修改材料或同步新消息并重跑 Agent）",
+      triggerReason: "初始演示整理（随时可改材料或发新消息重跑）",
       modelName: "seed-baseline",
       traceEvents: [
         {
           type: "stage",
           stage: "ingest",
-          title: "多源信息解析与人物身份还原",
+          title: "读取材料、核对说话人",
           status: "done",
-          detail: "已对齐5份材料，还原4位发言人，识别并剥离1条跨项目串台（望桐桥7号墩）",
+          detail: "读完 5 份材料，认出 4 位说话人，挑出 1 件别的项目的事（望桐桥 7 号墩）",
           timestamp: now - 3200,
         },
         {
           type: "stage",
           stage: "reconcile",
-          title: "真相对账、技术转译与能力边界校验",
+          title: "查出冲突、纠正错字与划清边界",
           status: "done",
-          detail: "检出4项新旧冲突、3处ASR/传话纠错、3项产品边界判断与4项缺失参数",
+          detail: "找出 4 处新旧冲突、3 处听错词、3 项能不能做的判断和 4 个待问参数",
           timestamp: now - 2100,
         },
         {
           type: "stage",
           stage: "synthesize",
-          title: "沉淀知识卡片与分口径草稿",
+          title: "整理项目笔记和沟通草稿",
           status: "done",
-          detail: "已按业主/代理/内部研发三套隔离口径生成可执行草稿与5项推进路线",
+          detail: "按业主、代理、内部研发分别写好 3 份草稿，排出 5 项待办",
           timestamp: now - 1100,
         },
         {
           type: "stage",
           stage: "verify",
-          title: "口径红线自检 Verifier",
+          title: "红线检查",
           status: "done",
-          detail: "3份分口径草稿全部通过5项核心合规红线检查（0违规）",
+          detail: "3 份草稿全部通过 5 条红线检查，没有踩线",
           timestamp: now - 300,
         },
       ],
@@ -404,6 +475,7 @@ export function seedSceneC(forceReset = false): void {
     resetVault: true,
   });
   seedWelcomeChatMessage(SCENE_C_PROJECT.id, syncRes.updatedNotes, syncRes.affectedPeople, now);
+  seedSceneCMembers();
   seedCompanionProjects(forceReset);
 }
 

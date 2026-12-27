@@ -154,11 +154,11 @@ export const peopleProfiles = sqliteTable("people_profiles", {
 });
 
 export const chatMessages = sqliteTable("chat_messages", {
+  conversationId: text("conversation_id").notNull().default("default"),
   id: text("id").primaryKey(),
   projectId: text("project_id")
     .notNull()
     .references(() => projects.id, { onDelete: "cascade" }),
-  conversationId: text("conversation_id"),
   turnId: text("turn_id"),
   scopeJson: text("scope_json", { mode: "json" }).$type<ConversationScope | null>(),
   answerJson: text("answer_json", { mode: "json" }).$type<HarnessAnswerV1 | null>(),
@@ -211,6 +211,7 @@ export const rawMaterials = sqliteTable(
 export const archiveJobs = sqliteTable(
   "archive_jobs",
   {
+    conversationId: text("conversation_id").notNull().default("default"),
     id: text("id").primaryKey(),
     projectId: text("project_id")
       .notNull()

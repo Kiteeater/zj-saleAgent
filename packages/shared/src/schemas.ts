@@ -112,6 +112,8 @@ export const TechBoundaryPayloadSchema = z.object({
   missingParameters: z.array(
     z.object({
       id: z.string(),
+      site: z.string().optional(),
+      precision: z.enum(["range", "exact"]).optional(),
       paramName: z.string(),
       whyCritical: z.string(),
       askWhom: z.string(),
@@ -123,11 +125,18 @@ export const TechBoundaryPayloadSchema = z.object({
 export type TechBoundaryPayload = z.infer<typeof TechBoundaryPayloadSchema>;
 
 // Card 4: 推进路线卡
+export const ActionSideSchema = z.enum(["我方", "客户", "内部", "待确认"]);
+
 export const ActionRoadmapPayloadSchema = z.object({
   actions: z.array(
     z.object({
       id: z.string(),
       title: z.string(),
+      side: ActionSideSchema.optional(),
+      confirmed: z.boolean().optional(),
+      actionVersion: z.number().int().nonnegative().optional(),
+      manual: z.boolean().optional(),
+      sourceKey: z.string().optional(),
       owner: z.string(),
       targetParty: z.string(),
       deadline: z.string(),
@@ -152,7 +161,30 @@ export const PolicyCheckResultSchema = z.object({
 });
 export type PolicyCheckResult = z.infer<typeof PolicyCheckResultSchema>;
 
+export const DraftReviewInputSchema = z.object({
+  projectId: z.string().min(1),
+  draftId: z.string().min(1),
+  audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
+  recipient: z.string().min(1),
+  title: z.string(),
+  content: z.string().refine((s) => s.trim().length > 0),
+  recheck: z.boolean().optional(),
+});
+export type DraftReviewInput = z.infer<typeof DraftReviewInputSchema>;
+export const DraftReviewSchema = z.object({
+  passed: z.boolean(),
+  checkedRules: z.array(z.string()),
+  violations: z.array(z.string()),
+  credential: z.string().optional(),
+  expiresAt: z.number().optional(),
+});
+export type DraftReview = z.infer<typeof DraftReviewSchema>;
 export const IsolatedDraftItemSchema = z.object({
+  memberId: z.string().optional(),
+  dependencies: z.array(z.string()).optional(),
+  invalidReason: z.string().optional(),
+  editVersion: z.string().optional(),
+  dependencyVersion: z.string().optional(),
   id: z.string(),
   audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
   recipient: z.string(),
@@ -365,12 +397,22 @@ export const PeopleGraphProjectNodeSchema = z.object({
 });
 export type PeopleGraphProjectNode = z.infer<typeof PeopleGraphProjectNodeSchema>;
 
+export const PeopleGraphEdgeKindSchema = z.enum([
+  "project",
+  "hierarchy",
+  "conflict",
+  "cross_project",
+  "channel",
+]);
+export type PeopleGraphEdgeKind = z.infer<typeof PeopleGraphEdgeKindSchema>;
+
 export const PeopleGraphEdgeSchema = z.object({
   id: z.string(),
   source: z.string(),
   target: z.string(),
   relation: z.string(),
   isAlert: z.boolean(),
+  kind: PeopleGraphEdgeKindSchema.optional(),
 });
 export type PeopleGraphEdge = z.infer<typeof PeopleGraphEdgeSchema>;
 
@@ -988,7 +1030,79 @@ export const ImpactPlanTargetSchema = z.object({
 });
 export type ImpactPlanTarget = z.infer<typeof ImpactPlanTargetSchema>;
 
+const BusinessValueSchema = z.object({
+  factId: z.string(),
+  basis: z.string(),
+  value: z.string(),
+  cny: z.number().optional(),
+  evidence: z.array(AnchoredEvidenceLocationSchema),
+});
+export const BusinessCommandSchema = z.object({
+  eventId: z.string(),
+  action: z.enum(["accept", "reject", "undo"]),
+  base: z.string(),
+  key: z.string().min(1),
+  reason: z.string().trim().min(1),
+});
+export type BusinessCommand = z.infer<typeof BusinessCommandSchema>;
+export const BusinessEventSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  revisionId: z.string(),
+  kind: z.string(),
+  reads: z.array(z.string()),
+  writes: z.array(z.string()),
+  base: z.string(),
+  recordedAt: z.number(),
+  occurredAt: z.string().nullable(),
+  before: BusinessValueSchema.optional(),
+  after: BusinessValueSchema,
+  deltaCny: z.number().optional(),
+  evidenceIds: z.array(z.string()),
+  state: z.enum(["proposed", "published", "accepted", "rejected", "undone"]),
+});
+export type BusinessEvent = z.infer<typeof BusinessEventSchema>;
+export const AttentionCommandSchema = z.object({
+  key: z.string(),
+  base: z.string(),
+  wakeAt: z.number().int().positive().nullable(),
+});
+export type AttentionCommand = z.infer<typeof AttentionCommandSchema>;
+export const AttentionSchema = AttentionCommandSchema.extend({
+  projectId: z.string(),
+  taskId: z.string(),
+  level: z.enum(["silent", "background", "brief", "todo", "decision"]),
+  reason: z.string(),
+  deadline: z.number().nullable(),
+  actionId: z.string().optional(),
+  urgent: z.boolean(),
+  unread: z.boolean(),
+  deferred: z.boolean(),
+  primary: z.boolean(),
+});
+export type Attention = z.infer<typeof AttentionSchema>;
 export const ArchiveImpactPlanSchema = z.object({
+  attentionState: z
+    .object({
+      base: z.string(),
+      wakeAt: z.number().nullable(),
+      urgent: z.boolean(),
+      actor: z.string(),
+      at: z.number(),
+    })
+    .optional(),
+  decisions: z
+    .array(
+      BusinessCommandSchema.extend({
+        actor: z.string(),
+        at: z.number(),
+        previous: z.string(),
+        result: z.string(),
+        revision: z.string(),
+      }),
+    )
+    .optional(),
+  businessFactIds: z.array(z.string()).optional(),
   taskId: z.string(),
   projectId: z.string(),
   baseRevisionId: z.string().nullable(),
@@ -1094,7 +1208,34 @@ export const ArchiveJobResultSummarySchema = z.object({
 });
 export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
 
+export const ImpactAnswerSchema = z.object({
+  schemaVersion: z.literal(1),
+  conversationId: z.string(),
+  turnId: z.string(),
+  fallbackText: z.string(),
+  parts: z.array(
+    z.discriminatedUnion("type", [
+      z.object({ type: z.literal("change"), claimIds: z.array(z.string()), text: z.string() }),
+      z.object({ type: z.literal("risk"), claimIds: z.array(z.string()), text: z.string() }),
+      z.object({
+        type: z.literal("confirmation"),
+        itemId: z.string(),
+        baseRevision: z.string(),
+        actions: z.array(z.enum(["accept", "reject", "undo"])),
+      }),
+      z.object({
+        type: z.literal("evidence"),
+        claimIds: z.array(z.string()),
+        evidenceIds: z.array(z.string()),
+      }),
+    ]),
+  ),
+});
 export const ArchiveJobItemSchema = z.object({
+  conversationId: z.string().optional(),
+  answer: ImpactAnswerSchema.optional(),
+  attention: AttentionSchema.optional(),
+  businessEvents: z.array(BusinessEventSchema).optional(),
   id: z.string(),
   projectId: z.string(),
   idempotencyKey: z.string().nullable(),
@@ -1172,6 +1313,14 @@ export const ExtractedArchiveFactSchema = z.object({
   subject: z.string().min(1),
   predicate: z.string().min(1),
   value: z.string().min(1),
+  commitment: z
+    .object({
+      owner: z.string(),
+      targetParty: z.string(),
+      side: ActionSideSchema,
+      deadline: z.string(),
+    })
+    .optional(),
   category: DeterministicFactCategorySchema.default("confirmed_fact"),
   status: z.enum(["verified", "inferred", "pending", "disputed"]).default("verified"),
   validFrom: z.string().optional(),

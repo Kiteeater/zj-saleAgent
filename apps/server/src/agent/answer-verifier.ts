@@ -626,6 +626,7 @@ export function verifyAndFinalizeHarnessAnswer(params: {
       ),
     ];
 
+    if (cand.kind === "audit" && scope.allowedMaterialIds) continue;
     if (cand.kind === "audit") {
       const auditId = cand.auditId?.trim();
       const validDecision = auditId
@@ -1056,7 +1057,11 @@ export function verifyAndFinalizeHarnessAnswer(params: {
     });
   }
 
-  if (draft.includePendingConfirmations !== false) {
+  if (
+    !scope.allowedMaterialIds &&
+    scope.audience === "internal" &&
+    draft.includePendingConfirmations !== false
+  ) {
     const serverConfirmations = buildServerPendingConfirmationParts(scope.projectId);
     for (const confPart of serverConfirmations) {
       finalizedParts.push(confPart);

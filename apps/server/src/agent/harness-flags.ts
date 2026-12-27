@@ -101,11 +101,13 @@ export function resolveOperatorContext(
   }
 
   const envAllow = process.env.HARNESS_ALLOWED_PROJECTS?.trim();
+  const salesScope = process.env.SALES_ATTENTION_SCOPE?.split(",");
   const allProjectIds = db
     .select({ id: projects.id })
     .from(projects)
     .all()
-    .map((p) => p.id);
+    .map((p) => p.id)
+    .filter((id) => !salesScope || salesScope.includes(id));
 
   if (envAllow) {
     const configured = new Set(

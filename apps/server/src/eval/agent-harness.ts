@@ -150,7 +150,7 @@ async function runSuite(suite: SuiteName): Promise<void> {
   const { createVaultChatTools, setVaultChatResponderForTest } = await import(
     "../agent/vault-chat-runner.js"
   );
-  const { processArchiveJob } = await import("../vault/archive-jobs.js");
+  const { processArchiveJob, subscribeArchiveJobEvents } = await import("../vault/archive-jobs.js");
   const {
     readMaterialSegmentContext,
     resolveScopedEvidence,
@@ -228,7 +228,13 @@ async function runSuite(suite: SuiteName): Promise<void> {
     });
     assert.equal(sub.status, 202);
     const { taskId, materialId } = sub.json as { taskId: string; materialId: string };
-    const job = await processArchiveJob(taskId);
+    const delivered: string[] = [];
+    const off = subscribeArchiveJobEvents(taskId, (event) => {
+      if (event.payload.revisionId) delivered.push(event.eventType);
+    });
+    const job = await processArchiveJob(taskId).finally(off);
+    if (job?.publishedRevisionId && job.status === "waiting")
+      assert.deepEqual(delivered, ["vault_updated", "waiting"]);
     assert.ok(job);
     return { taskId, materialId, job };
   };
