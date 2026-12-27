@@ -6,6 +6,9 @@ import type {
   ChatMessage,
   ChatStreamEvent,
   ConfirmArchiveJobInput,
+  ConversationItem,
+  CreateConversationInput,
+  CreateConversationTurnInput,
   IsolatedDraftItem,
   PeopleGraphEdge,
   PeopleGraphProjectNode,
@@ -688,4 +691,119 @@ export async function fetchChatMessages(projectId: string, signal?: AbortSignal)
     throw new Error(`加载对话记录失败 (${res.status})`);
   }
   return (await res.json()) as { messages: ChatMessage[] };
+}
+
+export async function fetchConversations(
+  projectId?: string,
+  signal?: AbortSignal,
+): Promise<ConversationItem[]> {
+  const sp = new URLSearchParams();
+  if (projectId) sp.set("projectId", projectId);
+  const qs = sp.toString();
+  const res = await fetch(`/api/conversations${qs ? `?${qs}` : ""}`, { signal });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `加载会话列表失败 (${res.status})`);
+  }
+  const data = (await res.json()) as { conversations: ConversationItem[] };
+  return data.conversations;
+}
+
+export async function createConversationApi(
+  input: Partial<CreateConversationInput>,
+): Promise<ConversationItem> {
+  const res = await fetch("/api/conversations", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    conversation?: ConversationItem;
+    error?: string;
+  };
+  if (!res.ok || !data.conversation) {
+    throw new Error(data.error ?? `新建会话失败 (${res.status})`);
+  }
+  return data.conversation;
+}
+
+export async function fetchConversationMessages(
+  conversationId: string,
+  signal?: AbortSignal,
+): Promise<{ conversation: ConversationItem; messages: ChatMessage[] }> {
+  const res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/messages`, {
+    signal,
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    conversation?: ConversationItem;
+    messages?: ChatMessage[];
+    error?: string;
+  };
+  if (!res.ok || !data.conversation) {
+    throw new Error(data.error ?? `加载会话消息失败 (${res.status})`);
+  }
+  return {
+    conversation: data.conversation,
+    messages: data.messages ?? [],
+  };
+}
+
+export async function streamConversationTurn(params: {
+  conversationId: string;
+  input: CreateConversationTurnInput;
+  files?: File[];
+  signal: AbortSignal;
+  onEvent: (event: ChatStreamEvent) => void;
+}): Promise<void> {
+  const url = `/api/conversations/${encodeURIComponent(params.conversationId)}/turns`;
+  const hasFiles = Boolean(params.files && params.files.length > 0);
+
+  let response: Response;
+  if (hasFiles && params.files) {
+    const formData = new FormData();
+    formData.append("message", params.input.message);
+    formData.append("mode", params.input.mode ?? "ingest");
+    if (params.input.audience) formData.append("audience", params.input.audience);
+    if (params.input.page) formData.append("page", JSON.stringify(params.input.page));
+    if (params.input.scope) formData.append("scope", JSON.stringify(params.input.scope));
+    if (params.input.supplementNote) {
+      formData.append("supplementNote", params.input.supplementNote);
+    }
+    if (params.input.idempotencyKey) {
+      formData.append("idempotencyKey", params.input.idempotencyKey);
+    }
+    if (params.input.llmOverride?.apiKey) {
+      formData.append("llmOverride", JSON.stringify(params.input.llmOverride));
+    }
+    for (const file of params.files) {
+      formData.append("files", file, file.name);
+    }
+    response = await fetch(url, {
+      method: "POST",
+      headers: { Accept: "text/event-stream" },
+      body: formData,
+      signal: params.signal,
+    });
+  } else {
+    response = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        ...(params.input.idempotencyKey ? { "Idempotency-Key": params.input.idempotencyKey } : {}),
+      },
+      body: JSON.stringify(params.input),
+      signal: params.signal,
+    });
+  }
+
+  if (!response.ok) {
+    const errPayload = (await response.json().catch(() => null)) as { error?: string } | null;
+    if (errPayload?.error) {
+      throw new Error(errPayload.error);
+    }
+    const text = await response.text().catch(() => "");
+    throw new Error(`会话请求失败 (${response.status}): ${text}`);
+  }
+  await consumeSseStream<ChatStreamEvent>(response, params.onEvent);
 }

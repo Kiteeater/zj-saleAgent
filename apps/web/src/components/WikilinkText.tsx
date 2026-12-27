@@ -12,10 +12,21 @@ function isPersonTarget(target: string): boolean {
   );
 }
 
+function stripUnsafeRawHtml(input: string): string {
+  return input
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<\/?[a-zA-Z][^>\n]*>/g, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\(\s*(?:javascript|data|vbscript|file):[^)]*\)/gi, "$1");
+}
+
 function renderInlineRich(text: string, keyPrefix: string) {
   const { jumpToPerson, jumpToVaultNote } = useWorkspaceStore.getState();
+  const safeText = stripUnsafeRawHtml(text);
   const tokenRegex = /(\[\[[^\]|]+(?:\|[^\]]+)?\]\]|\*\*[^*]+\*\*|`[^`]+`)/g;
-  const parts = text.split(tokenRegex);
+  const parts = safeText.split(tokenRegex);
 
   return parts.map((part, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -68,11 +79,12 @@ function renderInlineRich(text: string, keyPrefix: string) {
 }
 
 export function WikilinkText({ text, multiline = false }: { text: string; multiline?: boolean }) {
+  const cleaned = stripUnsafeRawHtml(text);
   if (!multiline) {
-    return <>{renderInlineRich(text, "inline")}</>;
+    return <>{renderInlineRich(cleaned, "inline")}</>;
   }
 
-  const lines = text.split("\n");
+  const lines = cleaned.split("\n");
   return (
     <div className="rich-text-block">
       {lines.map((line, lineIdx) => {

@@ -1,26 +1,35 @@
-import type { AgentTraceEvent, ArchiveJobItem, ChatMessage } from "@cangting/shared";
+import type {
+  AgentTraceEvent,
+  ArchiveJobItem,
+  ChatMessage,
+  ConversationAudience,
+} from "@cangting/shared";
 import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
+  Eye,
   FilePlus2,
   FileText,
   FolderKanban,
   FolderPlus,
   Loader2,
+  MessageSquarePlus,
+  MessagesSquare,
   Paperclip,
   Send,
+  Shield,
   SlidersHorizontal,
   Sparkles,
   Square,
   Upload,
-  Wrench,
   X,
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { HarnessAnswerRenderer } from "./HarnessAnswerRenderer";
 import { WikilinkText } from "./WikilinkText";
 
 const ACCEPTED_EXT = ".docx,.xlsx,.xls,.csv,.txt,.md";
@@ -107,15 +116,29 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 function AgentTurn({ message }: { message: ChatMessage }) {
   const { focusChatCitation, jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
   const isUser = message.role === "user";
+  const hasRichAnswer = !isUser && Boolean(message.answer);
+  const answerHasEvidenceBlock = Boolean(
+    message.answer?.richRenderEnabled && message.answer.parts.some((p) => p.type === "evidence"),
+  );
 
   return (
-    <article className={`agent-turn ${isUser ? "is-user" : "is-assistant"}`}>
+    <article
+      className={`agent-turn ${isUser ? "is-user" : "is-assistant"}`}
+      data-turn-id={message.turnId ?? undefined}
+      data-conversation-id={message.conversationId ?? undefined}
+    >
       <div className="agent-turn-meta">
         <span className="agent-turn-author">
           {!isUser && <Sparkles size={13} className="agent-turn-spark" aria-hidden="true" />}
           {isUser ? "林可" : "Agent"}
         </span>
         {message.mode === "ingest" && <span className="meta-pill">材料归档</span>}
+        {message.scope?.label && (
+          <span className="meta-pill is-scope" title="本轮锁定范围">
+            {message.scope.label}
+            {message.scope.revisionId ? ` @ ${message.scope.revisionId}` : ""}
+          </span>
+        )}
         <span className="agent-turn-time num-tabular">{formatClock(message.createdAt)}</span>
       </div>
 
@@ -132,10 +155,14 @@ function AgentTurn({ message }: { message: ChatMessage }) {
       )}
 
       <div className="agent-turn-body">
-        <WikilinkText text={message.content} multiline />
+        {hasRichAnswer && message.answer ? (
+          <HarnessAnswerRenderer answer={message.answer} />
+        ) : (
+          <WikilinkText text={message.content} multiline />
+        )}
       </div>
 
-      {!isUser && message.citations && message.citations.length > 0 && (
+      {!isUser && !answerHasEvidenceBlock && message.citations && message.citations.length > 0 && (
         <div className="chat-citations-row">
           {message.citations.map((cit, idx) => (
             <button
@@ -260,6 +287,70 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
 
       {job.stageDetail && job.stageDetail !== job.errorMessage && (
         <p className="archive-job-detail">{job.stageDetail}</p>
+      )}
+      {job.groupCounts &&
+        (job.groupCounts.publishedCount > 0 ||
+          job.groupCounts.pendingCount > 0 ||
+          job.groupCounts.linkOnlyCount > 0 ||
+          job.groupCounts.noOpCount > 0 ||
+          job.groupCounts.failedCount > 0) && (
+          <div className="archive-group-counts" aria-label="增量分组发布统计">
+            {job.groupCounts.publishedCount > 0 && (
+              <span className="badge badge-ok num-grouped num-tabular">
+                已自动发布 {job.groupCounts.publishedCount} 项
+              </span>
+            )}
+            {job.groupCounts.pendingCount > 0 && (
+              <span className="badge badge-warn num-grouped num-tabular">
+                待确认 {job.groupCounts.pendingCount} 项
+              </span>
+            )}
+            {job.groupCounts.linkOnlyCount > 0 && (
+              <span className="badge badge--constant num-grouped num-tabular">
+                仅补链 {job.groupCounts.linkOnlyCount} 项
+              </span>
+            )}
+            {job.groupCounts.noOpCount > 0 && (
+              <span className="badge badge-neutral num-grouped num-tabular">
+                已跳过 {job.groupCounts.noOpCount} 项
+              </span>
+            )}
+            {job.groupCounts.failedCount > 0 && (
+              <span className="badge badge-danger num-grouped num-tabular">
+                已拦截 {job.groupCounts.failedCount} 项
+              </span>
+            )}
+          </div>
+        )}
+      {job.planItems && job.planItems.length > 0 && (
+        <ul className="archive-plan-items-list" aria-label="同批归档分组明细">
+          {job.planItems.map((item) => {
+            const statusMeta =
+              item.status === "published" || item.status === "auto_approved"
+                ? { label: "已发布", cls: "badge-ok" }
+                : item.status === "pending_confirmation"
+                  ? { label: "挂起待确认", cls: "badge-warn" }
+                  : item.status === "link_only"
+                    ? { label: "补链出处", cls: "badge--constant" }
+                    : item.status === "failed"
+                      ? { label: "安全拦截", cls: "badge-danger" }
+                      : { label: "无变更跳过", cls: "badge-neutral" };
+            return (
+              <li key={item.id} className="archive-plan-item-row">
+                <div className="archive-plan-item-top">
+                  <span className={`badge ${statusMeta.cls}`}>{statusMeta.label}</span>
+                  <strong className="archive-plan-item-title">{item.title}</strong>
+                  {item.publishedRevisionId && (
+                    <span className="archive-plan-item-rev num-tabular">
+                      {item.publishedRevisionId}
+                    </span>
+                  )}
+                </div>
+                <p className="archive-plan-item-summary">{item.summary}</p>
+              </li>
+            );
+          })}
+        </ul>
       )}
       {job.errorMessage && (
         <div className="archive-job-error">
@@ -513,6 +604,14 @@ export function AgentChatView() {
   const {
     project,
     projectsList,
+    vaultOverview,
+    conversations,
+    activeConversationId,
+    conversationAudience,
+    activeTurnProgress,
+    createNewConversation,
+    selectConversation,
+    setConversationAudience,
     archiveJobs,
     pendingProjectCreation,
     requestProjectCreationFromChat,
@@ -563,7 +662,7 @@ export function AgentChatView() {
   );
   const isSceneC = project?.id === "scene-c-yanhu";
 
-  const autoScrollKey = `${archiveJobs.length}:${!!pendingProjectCreation}:${chatMessages.length}:${streamingText.length}:${streamingTrace.length}`;
+  const autoScrollKey = `${activeConversationId ?? "none"}:${archiveJobs.length}:${!!pendingProjectCreation}:${chatMessages.length}:${activeTurnProgress?.seq ?? 0}:${streamingTrace.length}`;
   useEffect(() => {
     if (!autoScrollKey) return;
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -648,12 +747,45 @@ export function AgentChatView() {
         <div className="agent-header-inner">
           <div className="agent-header-left">
             <h1 className="agent-page-title">Agent</h1>
+
+            <div className="agent-conv-controls">
+              <div className="agent-project-select-wrap">
+                <MessagesSquare size={13} className="agent-project-icon" aria-hidden="true" />
+                <select
+                  className="agent-project-select"
+                  aria-label="切换当前会话"
+                  value={activeConversationId ?? ""}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      void selectConversation(e.target.value);
+                    }
+                  }}
+                >
+                  {conversations.length === 0 && <option value="">新对话（待发起）</option>}
+                  {conversations.map((conv) => (
+                    <option key={conv.id} value={conv.id}>
+                      {conv.title} ({conv.messageCount})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void createNewConversation()}
+                title="新建独立会话（互不串话）"
+              >
+                <MessageSquarePlus size={13} aria-hidden="true" />
+                <span>新建会话</span>
+              </button>
+            </div>
+
             {projectsList.length > 0 && project && (
               <div className="agent-project-select-wrap">
                 <FolderKanban size={13} className="agent-project-icon" aria-hidden="true" />
                 <select
                   className="agent-project-select"
-                  aria-label="选择 Agent 作用项目"
+                  aria-label="选择下一轮作用项目范围"
                   value={project.id}
                   onChange={(e) => {
                     setInputText("");
@@ -686,25 +818,42 @@ export function AgentChatView() {
             <SlidersHorizontal size={12} aria-hidden="true" />
           </button>
         </div>
-        <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
-          {(
-            [
-              { id: "auto", label: "自动识别" },
-              { id: "ingest", label: "材料入库" },
-              { id: "chat", label: "问答 / 纠错" },
-            ] as const
-          ).map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
-              aria-pressed={mode === m.id}
-              onClick={() => setMode(m.id)}
+
+        <div className="agent-header-subbar">
+          <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
+            {(
+              [
+                { id: "auto", label: "自动识别" },
+                { id: "ingest", label: "材料入库" },
+                { id: "chat", label: "只读问答" },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
+                aria-pressed={mode === m.id}
+                onClick={() => setMode(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </fieldset>
+
+          <div className="agent-audience-select-wrap">
+            <Shield size={13} aria-hidden="true" />
+            <select
+              className="agent-audience-select"
+              aria-label="选择本轮回答受众口径"
+              value={conversationAudience}
+              onChange={(e) => setConversationAudience(e.target.value as ConversationAudience)}
             >
-              {m.label}
-            </button>
-          ))}
-        </fieldset>
+              <option value="internal">受众：内部复盘口径</option>
+              <option value="owner">受众：对业主口径</option>
+              <option value="channel_partner">受众：对渠道代理口径</option>
+            </select>
+          </div>
+        </div>
       </header>
 
       {(stagedFiles.length > 0 || mode === "ingest") && (
@@ -803,11 +952,29 @@ export function AgentChatView() {
               <div className="agent-turn-meta">
                 <span className="agent-turn-author">
                   <Loader2 size={13} className="spin" aria-hidden="true" />
-                  Agent 正在处理…
+                  <span>
+                    {activeTurnProgress
+                      ? `阶段：${activeTurnProgress.message}`
+                      : "正在锁定范围与执行核验…"}
+                  </span>
                 </span>
+                {activeTurnProgress && (
+                  <span className="badge badge--constant num-tabular">
+                    #{activeTurnProgress.seq} · {activeTurnProgress.stage}
+                  </span>
+                )}
               </div>
+              {activeTurnProgress?.counts && (
+                <div className="harness-progress-counts">
+                  {Object.entries(activeTurnProgress.counts).map(([k, v]) => (
+                    <span key={k} className="badge badge-neutral num-grouped num-tabular">
+                      {k}: {v}
+                    </span>
+                  ))}
+                </div>
+              )}
               {streamingTrace.length > 0 && <TraceAccordion events={streamingTrace} />}
-              {streamingText && (
+              {streamingText && !activeTurnProgress && (
                 <div className="agent-turn-body">
                   <WikilinkText text={streamingText} multiline />
                 </div>
@@ -865,6 +1032,42 @@ export function AgentChatView() {
 
       <div className="agent-composer-wrap">
         <div className="agent-composer-inner">
+          <div
+            className="harness-scope-bar"
+            data-testid="harness-scope-bar"
+            aria-label="本轮范围栏"
+          >
+            <span className="harness-scope-chip">
+              <FolderKanban size={12} aria-hidden="true" />
+              <span>
+                本轮范围：
+                {project
+                  ? `${project.code} · ${project.name}${
+                      vaultOverview?.currentRevisionId
+                        ? ` (${vaultOverview.currentRevisionId})`
+                        : ""
+                    }`
+                  : "未选择项目"}
+              </span>
+            </span>
+            <span className="harness-scope-chip">
+              <Shield size={12} aria-hidden="true" />
+              <span>
+                {conversationAudience === "owner"
+                  ? "对业主口径"
+                  : conversationAudience === "channel_partner"
+                    ? "对渠道口径"
+                    : "内部复盘口径"}
+              </span>
+            </span>
+            <span className="harness-scope-chip">
+              <Eye size={12} aria-hidden="true" />
+              <span>
+                {mode === "ingest" || stagedFiles.length > 0 ? "后台增量归档" : "只读核验问答"}
+              </span>
+            </span>
+          </div>
+
           {!isStreamingChat && (
             <div className="agent-prompt-chips" aria-label="快捷指令">
               {isSceneC ? (

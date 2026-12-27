@@ -10,6 +10,8 @@ import type {
   ChatNoteChange,
   ChatPersonAlertChange,
   ConfirmArchiveJobInput,
+  ConversationAudience,
+  ConversationItem,
   DeterministicFactItem,
   EvidenceQuote,
   IsolatedDraftsPayload,
@@ -34,10 +36,13 @@ import {
   apiClient,
   cancelArchiveJobApi,
   confirmArchiveJobApi,
+  createConversationApi,
   createProjectApi,
   fetchArchiveJobDetail,
   fetchArchiveJobs,
   fetchChatMessages,
+  fetchConversationMessages,
+  fetchConversations,
   fetchPeopleGraph,
   fetchPersonDetail,
   fetchProjectDetail,
@@ -50,7 +55,7 @@ import {
   retryArchiveJobApi,
   searchVaultApi,
   streamArchiveJobEvents,
-  streamVaultChat,
+  streamConversationTurn,
   submitArchiveJobApi,
 } from "../lib/api";
 
@@ -267,6 +272,27 @@ function isAbortError(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
 
+function looksLikeRawMaterialPasteClient(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 180) return false;
+  const hmsCount = (trimmed.match(/\b\d{2}:\d{2}:\d{2}\b/g) ?? []).length;
+  if (hmsCount >= 2) return true;
+  const speakerLines = (
+    trimmed.match(/^\s*(?:\d{1,2}:\d{2}\s+)?[\u4e00-\u9fa5A-Za-z0-9（）()]{2,14}[：:]\s*\S+/gm) ??
+    []
+  ).length;
+  return speakerLines >= 2;
+}
+
+export interface TurnProgressSnapshot {
+  conversationId: string;
+  turnId: string;
+  seq: number;
+  stage: string;
+  message: string;
+  counts?: Record<string, number>;
+}
+
 interface WorkspaceState {
   loading: boolean;
   error: string | null;
@@ -309,6 +335,13 @@ interface WorkspaceState {
   loadingPersonDetail: boolean;
 
   chatMessages: ChatMessage[];
+  conversations: ConversationItem[];
+  activeConversationId: string | null;
+  messagesByConversation: Record<string, ChatMessage[]>;
+  conversationAudience: ConversationAudience;
+  activeTurnProgress: TurnProgressSnapshot | null;
+  streamingConversationIds: Record<string, boolean>;
+  conversationAbortControllers: Record<string, AbortController>;
   archiveJobs: ArchiveJobItem[];
   archiveJobEventsByTask: Record<string, ArchiveJobEventItem[]>;
   activeArchiveJobId: string | null;
@@ -375,6 +408,14 @@ interface WorkspaceState {
   loadPeopleGraph: (seq?: number) => Promise<void>;
   loadVaultOverview: (projectId: string, seq?: number, signal?: AbortSignal) => Promise<void>;
   loadChatMessages: (projectId: string, seq?: number, signal?: AbortSignal) => Promise<void>;
+  loadConversations: () => Promise<ConversationItem[]>;
+  createNewConversation: (opts?: {
+    title?: string;
+    projectId?: string | null;
+    audience?: ConversationAudience;
+  }) => Promise<ConversationItem | null>;
+  selectConversation: (conversationId: string) => Promise<void>;
+  setConversationAudience: (audience: ConversationAudience) => void;
   loadArchiveJobs: (
     projectId: string,
     seq?: number,
@@ -491,6 +532,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   loadingPersonDetail: false,
 
   chatMessages: [],
+  conversations: [],
+  activeConversationId: null,
+  messagesByConversation: {},
+  conversationAudience: "internal",
+  activeTurnProgress: null,
+  streamingConversationIds: {},
+  conversationAbortControllers: {},
   archiveJobs: [],
   archiveJobEventsByTask: {},
   activeArchiveJobId: null,
@@ -698,7 +746,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     prev.projectAbortController?.abort();
     prev.noteAbortController?.abort();
     prev.jobStreamAbortController?.abort();
-    prev.chatAbortController?.abort();
 
     const nextSeq = prev.projectSwitchSeq + 1;
     const controller = new AbortController();
@@ -708,24 +755,23 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       ? (prev.projectsList.find((p) => p.id === projectId) ?? null)
       : null;
 
+    const currentConvId = prev.activeConversationId;
+    const preservedChatMessages = currentConvId
+      ? (prev.messagesByConversation[currentConvId] ?? prev.chatMessages)
+      : [];
+
     set({
       activeProjectId: projectId,
       projectSwitchSeq: nextSeq,
       projectAbortController: controller,
       noteAbortController: null,
       jobStreamAbortController: null,
-      chatAbortController: null,
-      isStreamingChat: false,
-      streamingText: "",
-      streamingTrace: [],
-      streamingNotes: [],
-      streamingPeople: [],
       chatError: null,
       project: nextProjectSummary,
       materials: [],
       cards: [],
       runHistory: [],
-      chatMessages: [],
+      chatMessages: preservedChatMessages,
       archiveJobs: [],
       archiveJobEventsByTask: {},
       activeArchiveJobId: null,
@@ -746,7 +792,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     });
 
     if (!projectId) {
-      await get().loadPeopleGraph(nextSeq);
+      await Promise.all([get().loadPeopleGraph(nextSeq), get().loadConversations()]);
       return;
     }
 
@@ -757,6 +803,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         get().loadChatMessages(projectId, nextSeq, controller.signal),
         get().loadArchiveJobs(projectId, nextSeq, controller.signal),
         get().loadPeopleGraph(nextSeq),
+        get().loadConversations(),
       ]);
 
       if (get().projectSwitchSeq !== nextSeq || controller.signal.aborted) {
@@ -861,9 +908,120 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   loadChatMessages: async (projectId, seq, signal) => {
     const expectedSeq = seq ?? get().projectSwitchSeq;
+    const activeConvId = get().activeConversationId;
+    if (activeConvId) {
+      const res = await fetchConversationMessages(activeConvId, signal);
+      if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
+      set((s) => ({
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [activeConvId]: res.messages,
+        },
+        ...(s.activeConversationId === activeConvId ? { chatMessages: res.messages } : {}),
+      }));
+      return;
+    }
     const res = await fetchChatMessages(projectId, signal);
     if (get().projectSwitchSeq !== expectedSeq || signal?.aborted) return;
-    set({ chatMessages: res.messages });
+    if (!get().activeConversationId) {
+      set({ chatMessages: res.messages });
+    }
+  },
+
+  loadConversations: async () => {
+    try {
+      const list = await fetchConversations();
+      const currId = get().activeConversationId;
+      const stillExists = currId ? list.some((c) => c.id === currId) : false;
+      const nextActiveId = stillExists ? currId : (list[0]?.id ?? null);
+      set({
+        conversations: list,
+        activeConversationId: nextActiveId,
+      });
+      if (nextActiveId && !stillExists) {
+        const detail = await fetchConversationMessages(nextActiveId);
+        set((s) => ({
+          conversationAudience: detail.conversation.audience,
+          messagesByConversation: {
+            ...s.messagesByConversation,
+            [nextActiveId]: detail.messages,
+          },
+          ...(s.activeConversationId === nextActiveId ? { chatMessages: detail.messages } : {}),
+        }));
+      }
+      return list;
+    } catch {
+      return get().conversations;
+    }
+  },
+
+  createNewConversation: async (opts) => {
+    try {
+      const projectId = opts?.projectId !== undefined ? opts.projectId : get().activeProjectId;
+      const audience = opts?.audience ?? get().conversationAudience;
+      const created = await createConversationApi({
+        title: opts?.title,
+        projectId,
+        audience,
+      });
+      const isTargetStreaming = Boolean(get().streamingConversationIds[created.id]);
+      set((s) => ({
+        conversations: [created, ...s.conversations.filter((c) => c.id !== created.id)],
+        activeConversationId: created.id,
+        conversationAudience: created.audience,
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [created.id]: [],
+        },
+        chatMessages: [],
+        activeTurnProgress:
+          s.activeTurnProgress?.conversationId === created.id ? s.activeTurnProgress : null,
+        isStreamingChat: isTargetStreaming,
+        chatError: null,
+      }));
+      return created;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ chatError: msg });
+      get().pushToast("error", msg);
+      return null;
+    }
+  },
+
+  selectConversation: async (conversationId) => {
+    const cached = get().messagesByConversation[conversationId];
+    const isTargetStreaming = Boolean(get().streamingConversationIds[conversationId]);
+    const matchedConv = get().conversations.find((c) => c.id === conversationId);
+    set((s) => ({
+      activeConversationId: conversationId,
+      ...(matchedConv ? { conversationAudience: matchedConv.audience } : {}),
+      chatMessages: cached ?? [],
+      isStreamingChat: isTargetStreaming,
+      activeTurnProgress:
+        s.activeTurnProgress?.conversationId === conversationId ? s.activeTurnProgress : null,
+      chatError: null,
+    }));
+    try {
+      const detail = await fetchConversationMessages(conversationId);
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === conversationId ? detail.conversation : c,
+        ),
+        messagesByConversation: {
+          ...s.messagesByConversation,
+          [conversationId]: detail.messages,
+        },
+        ...(s.activeConversationId === conversationId ? { chatMessages: detail.messages } : {}),
+      }));
+    } catch (err) {
+      if (get().activeConversationId === conversationId) {
+        set({ chatError: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  },
+
+  setConversationAudience: (audience) => {
+    set({ conversationAudience: audience });
   },
 
   loadArchiveJobs: async (projectId, seq, signal) => {
@@ -1133,6 +1291,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   focusChatCitation: async (citation) => {
+    const targetProjectId = citation.projectId ?? get().activeProjectId;
+    const authorizedProjects = get().projectsList;
+    if (!targetProjectId || !authorizedProjects.some((p) => p.id === targetProjectId)) {
+      get().pushToast("error", "无权定位未授权项目的原始材料");
+      return;
+    }
+
+    if (targetProjectId !== get().activeProjectId) {
+      await get().switchProject(targetProjectId, {
+        navigateTo: "projects",
+        noteKey: "facts",
+        projectTab: "verify",
+        verifySection: "materials",
+      });
+    }
+
+    const projectMaterials = get().vaultOverview?.materials ?? get().materials;
+    if (
+      projectMaterials.length > 0 &&
+      !projectMaterials.some((m) => m.id === citation.materialId)
+    ) {
+      get().pushToast("error", "目标原件不在当前授权项目范围内");
+      return;
+    }
+
     set({
       activeNav: "projects",
       projectsSubView: "detail",
@@ -1143,7 +1326,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       localPersonFallback: null,
       selectedMaterialId: citation.materialId,
       focusedAnchor: {
-        factId: citation.factId ?? "chat-citation",
+        factId: citation.factId ?? citation.evidenceId ?? "chat-citation",
         factTitle: citation.materialTitle,
         materialId: citation.materialId,
         quote: citation.quote,
@@ -1459,127 +1642,210 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   sendChatTurn: async ({ message, supplementNote, files, mode = "auto", idempotencyKey }) => {
-    const { project, isStreamingChat, llmOverride, projectSwitchSeq } = get();
-    if (!project || isStreamingChat) return;
+    const { project, llmOverride, conversationAudience } = get();
+    if (!project) return;
     const hasFiles = Boolean(files && files.length > 0);
     if (!message.trim() && !hasFiles) return;
 
-    if (mode === "ingest" || hasFiles) {
+    const shouldIngest =
+      mode === "ingest" ||
+      hasFiles ||
+      (mode === "auto" && looksLikeRawMaterialPasteClient(message));
+
+    if (shouldIngest) {
       await get().submitArchiveInput({ message, supplementNote, files, idempotencyKey });
       return;
     }
 
+    let targetConvId = get().activeConversationId;
+    if (!targetConvId) {
+      const created = await get().createNewConversation({
+        projectId: project.id,
+        audience: conversationAudience,
+      });
+      if (!created) return;
+      targetConvId = created.id;
+    }
+
+    if (get().streamingConversationIds[targetConvId]) {
+      return;
+    }
+
     const controller = new AbortController();
-    set({
-      isStreamingChat: true,
-      streamingText: "",
-      streamingTrace: [],
-      streamingNotes: [],
-      streamingPeople: [],
-      chatError: null,
-      chatAbortController: controller,
-    });
+    const scopedMaterialId =
+      get().activeNav === "projects" &&
+      get().projectsSubView === "detail" &&
+      get().projectTab === "verify" &&
+      get().verifySection === "materials"
+        ? get().selectedMaterialId
+        : null;
+
+    const currentRevisionId =
+      get().vaultOverview?.currentRevisionId ?? project.currentRevisionId ?? null;
+
+    set((s) => ({
+      isStreamingChat: s.activeConversationId === targetConvId ? true : s.isStreamingChat,
+      streamingConversationIds: {
+        ...s.streamingConversationIds,
+        [targetConvId]: true,
+      },
+      conversationAbortControllers: {
+        ...s.conversationAbortControllers,
+        [targetConvId]: controller,
+      },
+      ...(s.activeConversationId === targetConvId
+        ? {
+            streamingText: "",
+            streamingTrace: [],
+            streamingNotes: [],
+            streamingPeople: [],
+            activeTurnProgress: null,
+            chatError: null,
+          }
+        : {}),
+      chatAbortController:
+        s.activeConversationId === targetConvId ? controller : s.chatAbortController,
+    }));
+
+    let boundTurnId: string | null = null;
+    let lastSeq = 0;
 
     try {
-      let sawVaultUpdate = false;
-      let archiveTaskId = "";
-      await streamVaultChat({
-        projectId: project.id,
-        message,
-        mode,
-        idempotencyKey,
-        files,
-        llmOverride,
+      await streamConversationTurn({
+        conversationId: targetConvId,
+        input: {
+          message,
+          mode: "ask",
+          audience: conversationAudience,
+          page: {
+            nav: get().activeNav,
+            projectId: project.id,
+            materialId: scopedMaterialId,
+            personId: get().selectedPersonId,
+          },
+          scope: {
+            kind: "project",
+            ids: [project.id],
+            projectId: project.id,
+            label: `${project.code} · ${project.name}`,
+            revisionId: currentRevisionId,
+          },
+          supplementNote,
+          idempotencyKey,
+          ...(llmOverride.apiKey ? { llmOverride } : {}),
+        },
         signal: controller.signal,
         onEvent: (ev) => {
-          if (get().projectSwitchSeq !== projectSwitchSeq) return;
-          if (ev.type === "archive_job") {
-            if (!archiveTaskId) {
-              archiveTaskId = ev.taskId;
-              set({ activeArchiveJobId: ev.taskId });
-              void get()
-                .loadArchiveJobs(project.id, projectSwitchSeq, controller.signal)
-                .catch(() => undefined);
+          if (controller.signal.aborted) return;
+          if ("conversationId" in ev && ev.conversationId && ev.conversationId !== targetConvId) {
+            return;
+          }
+          if ("turnId" in ev && ev.turnId) {
+            if (!boundTurnId) {
+              boundTurnId = ev.turnId;
+            } else if (ev.turnId !== boundTurnId) {
+              return;
             }
-            set((s) => ({
-              archiveJobEventsByTask: {
-                ...s.archiveJobEventsByTask,
-                [ev.taskId]: [
-                  ...(s.archiveJobEventsByTask[ev.taskId] ?? []).filter(
-                    (item) => item.seq !== ev.seq,
-                  ),
-                  {
-                    id: ev.seq,
-                    taskId: ev.taskId,
-                    seq: ev.seq,
-                    eventType: ev.eventType as ArchiveJobEventItem["eventType"],
-                    payload: { message: ev.message, status: ev.status },
-                    createdAt: ev.timestamp,
-                  },
-                ],
-              },
-            }));
-            sawVaultUpdate = true;
-          } else if (ev.type === "trace") {
-            set((s) => ({ streamingTrace: [...s.streamingTrace, ev.event] }));
-          } else if (ev.type === "text_delta") {
-            set((s) => ({ streamingText: s.streamingText + ev.delta }));
-          } else if (ev.type === "vault_updated") {
-            sawVaultUpdate = true;
-            set({
-              streamingNotes: ev.updatedNotes,
-              streamingPeople: ev.affectedPeople,
-            });
-          } else if (ev.type === "error") {
-            set({ chatError: ev.message });
-          } else if (ev.type === "done") {
-            set((s) => ({
-              chatMessages: [
-                ...s.chatMessages.filter(
+          }
+          if ("seq" in ev && typeof ev.seq === "number") {
+            if (ev.seq <= lastSeq) return;
+            lastSeq = ev.seq;
+          }
+
+          if (ev.type === "progress") {
+            const snap: TurnProgressSnapshot = {
+              conversationId: ev.conversationId,
+              turnId: ev.turnId,
+              seq: ev.seq,
+              stage: ev.stage,
+              message: ev.message,
+              counts: ev.counts,
+            };
+            if (get().activeConversationId === targetConvId) {
+              set({ activeTurnProgress: snap });
+            }
+          } else if (ev.type === "answer") {
+            set((s) => {
+              const prevMsgs = s.messagesByConversation[targetConvId] ?? [];
+              const nextMsgs = [
+                ...prevMsgs.filter(
                   (m) => m.id !== ev.userMessage.id && m.id !== ev.assistantMessage.id,
                 ),
                 ev.userMessage,
                 ev.assistantMessage,
-              ],
-              streamingText: "",
-              streamingTrace: [],
-              streamingNotes: [],
-              streamingPeople: [],
-            }));
+              ];
+              const isCurrent = s.activeConversationId === targetConvId;
+              return {
+                messagesByConversation: {
+                  ...s.messagesByConversation,
+                  [targetConvId]: nextMsgs,
+                },
+                ...(isCurrent
+                  ? {
+                      chatMessages: nextMsgs,
+                      activeTurnProgress: null,
+                      streamingText: "",
+                      streamingTrace: [],
+                    }
+                  : {}),
+              };
+            });
+          } else if (ev.type === "error") {
+            if (get().activeConversationId === targetConvId) {
+              set({ chatError: ev.message, activeTurnProgress: null });
+            }
           }
         },
       });
 
-      if (get().projectSwitchSeq !== projectSwitchSeq) return;
-      if (sawVaultUpdate) {
-        await get().loadArchiveJobs(project.id, projectSwitchSeq);
-        await get().loadProjectsList();
-        await Promise.all([
-          get().loadProject(project.id, projectSwitchSeq),
-          get().loadPeopleGraph(projectSwitchSeq),
-          get().loadVaultOverview(project.id, projectSwitchSeq),
-          get().loadChatMessages(project.id, projectSwitchSeq),
-        ]);
-        const personId = get().selectedPersonId;
-        if (personId) await get().selectPerson(personId);
-        const notePath = get().selectedNotePath;
-        if (notePath) await get().selectVaultNote(notePath, get().projectViewMode);
-      } else {
-        await get().loadChatMessages(project.id, projectSwitchSeq);
-      }
+      await get().loadConversations();
     } catch (err) {
-      if (!isAbortError(err) && get().projectSwitchSeq === projectSwitchSeq) {
+      if (!isAbortError(err) && get().activeConversationId === targetConvId) {
         set({ chatError: err instanceof Error ? err.message : String(err) });
       }
     } finally {
-      if (get().projectSwitchSeq === projectSwitchSeq)
-        set({ isStreamingChat: false, chatAbortController: null });
+      set((s) => {
+        const nextStreaming = { ...s.streamingConversationIds };
+        delete nextStreaming[targetConvId];
+        const nextCtrls = { ...s.conversationAbortControllers };
+        delete nextCtrls[targetConvId];
+        const isCurrent = s.activeConversationId === targetConvId;
+        return {
+          streamingConversationIds: nextStreaming,
+          conversationAbortControllers: nextCtrls,
+          ...(isCurrent
+            ? {
+                isStreamingChat: false,
+                activeTurnProgress: null,
+                chatAbortController: null,
+              }
+            : {}),
+        };
+      });
     }
   },
 
   cancelChatTurn: () => {
+    const activeConvId = get().activeConversationId;
+    if (activeConvId && get().conversationAbortControllers[activeConvId]) {
+      get().conversationAbortControllers[activeConvId]?.abort();
+    }
     get().chatAbortController?.abort();
-    set({ isStreamingChat: false, chatAbortController: null });
+    set((s) => {
+      const nextStreaming = { ...s.streamingConversationIds };
+      const nextCtrls = { ...s.conversationAbortControllers };
+      if (activeConvId) {
+        delete nextStreaming[activeConvId];
+        delete nextCtrls[activeConvId];
+      }
+      return {
+        streamingConversationIds: nextStreaming,
+        conversationAbortControllers: nextCtrls,
+        isStreamingChat: false,
+        activeTurnProgress: null,
+        chatAbortController: null,
+      };
+    });
   },
 
   toggleActionItem: async (actionId, completed) => {
