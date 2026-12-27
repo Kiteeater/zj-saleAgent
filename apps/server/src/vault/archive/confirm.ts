@@ -194,6 +194,14 @@ export function confirmArchiveJob(
     return { ok: false, status: 409, error: "缺少可确认的提取结果，请先重试任务" };
   }
 
+  if (
+    input.action === "select_candidate" &&
+    input.selectedCandidateId?.startsWith("override:") &&
+    !job.pendingConfirmationJson?.candidates.some((c) => c.id === input.selectedCandidateId)
+  ) {
+    return { ok: false, status: 409, error: "待替换的事实已变化，请重新核对" };
+  }
+
   appendArchiveJobEvent(taskId, "confirmed", {
     taskId,
     action: input.action,

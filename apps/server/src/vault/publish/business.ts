@@ -68,7 +68,7 @@ export function decideBusiness(
       )
         return null;
       const snapshot = run.vaultSnapshot;
-      const previous = snapshot.truthReconciliation.budgetStatus;
+      const previous = snapshot.truthReconciliation.budgetStatus.replace(/ · 待确认上限 .*$/, "");
       const last = history.filter((h) => h.eventId === event.id).at(-1);
       const undo = command.action === "undo";
       if (

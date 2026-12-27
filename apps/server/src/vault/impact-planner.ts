@@ -1573,16 +1573,6 @@ export function planGroupedArchiveExtraction(params: {
     }
   }
 
-  const activeBudgetFact = activeFacts.find((af) =>
-    /预算|报价|上限|总价|底价/.test(`${af.subject} ${af.predicate} ${af.title}`),
-  );
-  const batchBudgetFacts = validFactsForGrouping.filter(({ fact }) =>
-    /预算|报价|上限|总价|底价/.test(`${fact.subject} ${fact.predicate} ${fact.title}`),
-  );
-  const batchBudgetDistinctVals = new Set(
-    batchBudgetFacts.map(({ fact }) => canonicalizeFactComparableValue(fact.value)),
-  );
-
   const conflictCandidatesByItemId = new Map<string, DeferCandidateOption[]>();
   const manualCandidatesByItemId = new Map<string, DeferCandidateOption[]>();
   const crossQuotes: EvidenceQuote[] = [];
@@ -1849,18 +1839,25 @@ export function planGroupedArchiveExtraction(params: {
       continue;
     }
 
-    const isBudgetTopic =
-      !fact.predicate.startsWith("业务原话/") &&
-      /预算|报价|上限|总价|底价/.test(`${fact.subject} ${fact.predicate} ${fact.title}`);
+    const field = moneyField(fact);
+    const isBudgetTopic = field !== null;
+    const batchBudgetFacts = field
+      ? validFactsForGrouping.filter(({ fact: other }) => moneyField(other) === field)
+      : [];
+    const batchBudgetDistinctVals = new Set(
+      batchBudgetFacts.map(({ fact: other }) => canonicalizeFactComparableValue(other.value)),
+    );
     const isPromiseOrAuthorityTopic = /承诺|保证|交付期|决策权|审批权|拍板人/.test(
       `${fact.subject} ${fact.predicate} ${fact.title}`,
     );
     const conflictFact =
-      sameSubjectPred[0] ?? (isBudgetTopic ? activeBudgetFact : undefined) ?? null;
+      sameSubjectPred.find((af) => moneyField(af) === field) ??
+      (field ? activeFacts.find((af) => moneyField(af) === field) : undefined) ??
+      null;
 
     const projectEstClean = project.estimatedAmount?.trim() || "";
     const differsFromProjectEstimate =
-      isBudgetTopic &&
+      field === "estimate" &&
       Boolean(projectEstClean) &&
       canonicalizeFactComparableValue(projectEstClean) !== incomingCanonical;
     const isBudgetModificationPhrase =
@@ -1891,7 +1888,8 @@ export function planGroupedArchiveExtraction(params: {
         confirmation &&
         (confirmation.action === "confirm" ||
           (confirmation.action === "select_candidate" &&
-            confirmation.selectedCandidateId?.startsWith("override:")));
+            conflictFact &&
+            confirmation.selectedCandidateId === `override:${conflictFact.id}`));
 
       if (!canAutoSupersedeMeasurement && !confirmedOverride) {
         const waitReason: ArchivePlanWaitReason = isBudgetTopic
@@ -2267,6 +2265,20 @@ export function attentionEnabled(projectId: string) {
   return process.env.SALES_ATTENTION_PROJECT?.split(",").includes(projectId) === true;
 }
 
+function moneyField(f: { subject: string; predicate: string; title: string; value: string }) {
+  if (
+    f.predicate.startsWith("业务原话/") ||
+    !/(?:\d|[零一二三四五六七八九十百]+[百千万亿])/u.test(f.value)
+  )
+    return null;
+  const field = `${f.subject} ${f.predicate} ${f.title}`;
+  if (/审批人|负责人|审批状态|是否通过|审批通过|尚未获批|审批进度/.test(f.predicate)) return null;
+  if (/底价/.test(field)) return "floor";
+  if (/报价/.test(field)) return "quote";
+  if (/上限/.test(field)) return "limit";
+  return /预算|总价/.test(field) ? "estimate" : null;
+}
+
 type Statement = ArchiveExtractionOutput["facts"][number];
 function splitStatements(projectId: string, facts: Statement[]) {
   const out = new Map<string, Statement>();
@@ -2304,6 +2316,8 @@ function splitStatements(projectId: string, facts: Statement[]) {
         const limit = m[0].includes("上限");
         add(limit ? "新上限（待裁决）" : "原估", `${Number(m[1])} 万`, limit);
       }
+      if (m && /预算(?:上限)?[^\n]{0,20}(?:还没|尚未|未)审批通过/.test(q))
+        add("预算审批状态", "还没审批通过");
       if (/希望做清理/.test(q)) add("清理意向", "未承诺");
       const request = q.match(/请(周[一二三四五六日]前)回复/);
       if (request) add("客户请求", `${request[1]}回复 · 负责人未定`);

@@ -102,6 +102,13 @@ export function commitSnapshot(
         if (index >= 0) missing.splice(index, 1);
       }
     }
+    const newLimit = candidate.facts.find(
+      (f) => f.predicate.startsWith("业务原话/新上限") && f.status === "pending",
+    );
+    if (newLimit) {
+      const current = compatVault.truthReconciliation.budgetStatus.split(" · 待确认上限")[0];
+      compatVault.truthReconciliation.budgetStatus = `${current} · 待确认上限 ${newLimit.value}`;
+    }
     applyReplies(
       candidate.projectId,
       compatVault.actionRoadmap.actions,

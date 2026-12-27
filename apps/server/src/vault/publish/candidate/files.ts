@@ -206,7 +206,7 @@ export function buildCandidateFiles(
       const lines = validatedFacts
         .filter((f) =>
           moduleKey === "progress"
-            ? /业务原话\/(查坝范围|清理范围|原估)/.test(f.predicate)
+            ? /业务原话\/(查坝范围|清理范围|原估|新上限|预算审批状态)/.test(f.predicate)
             : f.relatedPeople.length && f.predicate.startsWith("业务原话/"),
         )
         .map(
