@@ -66,8 +66,44 @@ export interface LocalPersonFallback {
   projectCode?: string;
   projectName?: string;
 }
-export type ProjectDetailTab = "overview" | "drafts" | "verify";
+export type ProjectDetailTab = "overview" | "drafts" | "boundary" | "materials" | "verify";
 export type VerifySubSection = "boundary" | "knowledge" | "materials";
+
+export interface OnboardingState {
+  inspectedProgress: boolean;
+  resolvedParam: boolean;
+  copiedSafeDraft: boolean;
+  dismissed: boolean;
+}
+
+const ONBOARDING_STORAGE_KEY = "cangting_onboarding_v1";
+
+function loadOnboardingState(): OnboardingState {
+  try {
+    const raw = localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<OnboardingState>;
+      return {
+        inspectedProgress: Boolean(parsed.inspectedProgress),
+        resolvedParam: Boolean(parsed.resolvedParam),
+        copiedSafeDraft: Boolean(parsed.copiedSafeDraft),
+        dismissed: Boolean(parsed.dismissed),
+      };
+    }
+  } catch {}
+  return {
+    inspectedProgress: false,
+    resolvedParam: false,
+    copiedSafeDraft: false,
+    dismissed: false,
+  };
+}
+
+function saveOnboardingState(state: OnboardingState): void {
+  try {
+    localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(state));
+  } catch {}
+}
 
 export const DEFAULT_PROJECT_ID = "scene-c-yanhu";
 export function getProjectNotePaths(project?: { id: string; code: string } | null) {
@@ -151,6 +187,7 @@ export interface GraphFilters {
   roleType: PersonRoleType | "";
   onlyUnread: boolean;
   onlyAlert: boolean;
+  excludeSales: boolean;
   q: string;
 }
 
@@ -303,10 +340,14 @@ interface WorkspaceState {
   runHistory: RunHistoryItemDTO[];
 
   peopleGraph: PeopleGraphResponse | null;
+  globalPeopleStats: { totalPeople: number; unreadCount: number; redlineAlertCount: number };
   graphFilters: GraphFilters;
   selectedPersonId: string | null;
   selectedPersonDetail: PersonDetailResponse | null;
   loadingPersonDetail: boolean;
+
+  onboarding: OnboardingState;
+  pendingAgentPrompt: string | null;
 
   chatMessages: ChatMessage[];
   archiveJobs: ArchiveJobItem[];
@@ -409,9 +450,15 @@ interface WorkspaceState {
   focusChatCitation: (citation: ChatCitationItem) => Promise<void>;
 
   setGraphFilters: (patch: Partial<GraphFilters>) => Promise<void>;
+  openPeopleGraphForProject: (projectId: string) => Promise<void>;
   selectPerson: (personId: string | null) => Promise<void>;
   markPersonRead: (personId: string) => Promise<void>;
   markAllRead: () => Promise<void>;
+  completeOnboardingStep: (step: "inspectedProgress" | "resolvedParam" | "copiedSafeDraft") => void;
+  dismissOnboarding: () => void;
+  replayOnboarding: () => void;
+  openAgentWithPrompt: (prompt?: string) => void;
+  consumePendingAgentPrompt: () => string | null;
 
   selectProjectModule: (
     moduleKey: ProjectModuleKey,
@@ -479,16 +526,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   runHistory: [],
 
   peopleGraph: null,
+  globalPeopleStats: { totalPeople: 0, unreadCount: 0, redlineAlertCount: 0 },
   graphFilters: {
     projectId: "",
     roleType: "",
     onlyUnread: false,
     onlyAlert: false,
+    excludeSales: true,
     q: "",
   },
   selectedPersonId: null,
   selectedPersonDetail: null,
   loadingPersonDetail: false,
+
+  onboarding: loadOnboardingState(),
+  pendingAgentPrompt: null,
 
   chatMessages: [],
   archiveJobs: [],
@@ -640,14 +692,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   openProjectDetail: async (projectId, tab = "overview", verifySection = undefined) => {
     const activeId = get().project?.id;
-    const noteKey = tab === "verify" ? "facts" : tab === "drafts" ? "progress" : "background";
+    const normalizedTab: ProjectDetailTab =
+      tab === "verify" ? (verifySection === "materials" ? "materials" : "boundary") : tab;
+    const noteKey =
+      normalizedTab === "materials"
+        ? "facts"
+        : normalizedTab === "drafts"
+          ? "progress"
+          : "background";
     const nextVerifySection =
-      verifySection ?? (tab === "verify" ? "boundary" : get().verifySection);
+      verifySection ??
+      (normalizedTab === "materials"
+        ? "materials"
+        : normalizedTab === "boundary"
+          ? "boundary"
+          : get().verifySection);
     if (activeId === projectId) {
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: tab,
+        projectTab: normalizedTab,
         verifySection: nextVerifySection,
         activeDraftIdHint: null,
         projectViewMode: "structured",
@@ -656,15 +720,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         localPersonFallback: null,
         loadingPersonDetail: false,
       });
+      get().completeOnboardingStep("inspectedProgress");
       await get().selectProjectModule(noteKey, "structured");
       return;
     }
     await get().switchProject(projectId, {
       navigateTo: "projects",
       noteKey,
-      projectTab: tab,
+      projectTab: normalizedTab,
       verifySection: nextVerifySection,
     });
+    get().completeOnboardingStep("inspectedProgress");
   },
 
   createNewProject: async (input) => {
@@ -739,10 +805,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       focusedAnchor: null,
       selectedPersonId: null,
       selectedPersonDetail: null,
-      graphFilters: {
-        ...prev.graphFilters,
-        projectId: projectId ?? "",
-      },
     });
 
     if (!projectId) {
@@ -826,9 +888,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const expectedSeq = seq ?? get().projectSwitchSeq;
     set({ peopleGraphAbortController: ctrl });
     try {
-      const graph = await fetchPeopleGraph(get().graphFilters, ctrl.signal);
+      const filters = get().graphFilters;
+      const [graph, globalGraph] = await Promise.all([
+        fetchPeopleGraph(filters, ctrl.signal),
+        filters.projectId ||
+        filters.roleType ||
+        filters.onlyUnread ||
+        filters.onlyAlert ||
+        filters.q
+          ? fetchPeopleGraph({ excludeSales: true }, ctrl.signal)
+          : Promise.resolve(null),
+      ]);
       if (get().projectSwitchSeq !== expectedSeq || ctrl.signal.aborted) return;
-      set({ peopleGraph: graph });
+      set({
+        peopleGraph: graph,
+        globalPeopleStats: globalGraph ? globalGraph.stats : graph.stats,
+      });
     } catch (err) {
       if (!isAbortError(err)) {
         throw err;
@@ -1136,7 +1211,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1163,6 +1238,59 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       graphFilters: { ...s.graphFilters, ...patch },
     }));
     await get().loadPeopleGraph();
+  },
+
+  openPeopleGraphForProject: async (projectId) => {
+    set((s) => ({
+      activeNav: "people",
+      graphFilters: {
+        ...s.graphFilters,
+        projectId,
+        roleType: "",
+        onlyUnread: false,
+        onlyAlert: false,
+        q: "",
+      },
+    }));
+    await get().loadPeopleGraph();
+  },
+
+  completeOnboardingStep: (step) => {
+    const current = get().onboarding;
+    if (current[step]) return;
+    const next: OnboardingState = { ...current, [step]: true };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  dismissOnboarding: () => {
+    const next: OnboardingState = { ...get().onboarding, dismissed: true };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  replayOnboarding: () => {
+    const next: OnboardingState = {
+      inspectedProgress: false,
+      resolvedParam: false,
+      copiedSafeDraft: false,
+      dismissed: false,
+    };
+    saveOnboardingState(next);
+    set({ onboarding: next });
+  },
+
+  openAgentWithPrompt: (prompt) => {
+    set({
+      activeNav: "chat",
+      pendingAgentPrompt: prompt ?? null,
+    });
+  },
+
+  consumePendingAgentPrompt: () => {
+    const prompt = get().pendingAgentPrompt;
+    if (prompt) set({ pendingAgentPrompt: null });
+    return prompt;
   },
 
   selectPerson: async (personId) => {
@@ -1275,7 +1403,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1326,7 +1454,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "verify",
+      projectTab: "materials",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
@@ -1419,7 +1547,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean === "facts" ? "verify" : "overview",
+        projectTab: clean === "facts" ? "materials" : "overview",
         verifySection: "materials",
       });
       await get().selectProjectModule(clean, mode ?? "structured");
@@ -1436,7 +1564,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean.includes("事实") ? "verify" : "overview",
+        projectTab: clean.includes("事实") ? "materials" : "overview",
         verifySection: "materials",
       });
       await get().selectProjectModule("background", mode ?? "structured");
@@ -1452,7 +1580,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: clean.includes("事实") ? "verify" : "overview",
+      projectTab: clean.includes("事实") ? "materials" : "overview",
       verifySection: "materials",
     });
     await get().selectVaultNote(targetPath, mode);
@@ -1601,6 +1729,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
                 : c,
             ),
     }));
+    void get().loadProjectsList();
   },
 
   resetDemoProject: async () => {

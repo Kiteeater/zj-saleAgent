@@ -14,10 +14,12 @@ const NAV_ITEMS: Array<{
 ];
 
 export function ObsidianRail() {
-  const { activeNav, setActiveNav, peopleGraph, isStreamingChat } = useWorkspaceStore();
+  const { activeNav, setActiveNav, globalPeopleStats, peopleGraph, isStreamingChat } =
+    useWorkspaceStore();
 
-  const unreadCount = peopleGraph?.stats.unreadCount ?? 0;
-  const redlineCount = peopleGraph?.stats.redlineAlertCount ?? 0;
+  const unreadCount = globalPeopleStats.unreadCount || (peopleGraph?.stats.unreadCount ?? 0);
+  const redlineCount =
+    globalPeopleStats.redlineAlertCount || (peopleGraph?.stats.redlineAlertCount ?? 0);
 
   return (
     <nav className="obsidian-rail" aria-label="主视图导航">

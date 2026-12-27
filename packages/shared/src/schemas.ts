@@ -371,12 +371,22 @@ export const PeopleGraphProjectNodeSchema = z.object({
 });
 export type PeopleGraphProjectNode = z.infer<typeof PeopleGraphProjectNodeSchema>;
 
+export const PeopleGraphEdgeKindSchema = z.enum([
+  "project",
+  "hierarchy",
+  "conflict",
+  "cross_project",
+  "channel",
+]);
+export type PeopleGraphEdgeKind = z.infer<typeof PeopleGraphEdgeKindSchema>;
+
 export const PeopleGraphEdgeSchema = z.object({
   id: z.string(),
   source: z.string(),
   target: z.string(),
   relation: z.string(),
   isAlert: z.boolean(),
+  kind: PeopleGraphEdgeKindSchema.optional(),
 });
 export type PeopleGraphEdge = z.infer<typeof PeopleGraphEdgeSchema>;
 

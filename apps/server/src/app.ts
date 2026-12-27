@@ -185,6 +185,46 @@ function isDemoSeedEnabled(): boolean {
   return process.env.ENABLE_DEMO_SEED === "1" || process.env.ENABLE_DEMO_SEED === "true";
 }
 
+function computeProjectPipelineMeta(params: {
+  stageText: string;
+  materialCount: number;
+  missingCount: number;
+  totalActions: number;
+  completedActions: number;
+}): {
+  stageIndex: number;
+  stageLabel: string;
+  readinessPct: number;
+} {
+  const { stageText, materialCount, missingCount, totalActions, completedActions } = params;
+  if (materialCount === 0) {
+    return { stageIndex: 1, stageLabel: "初次摸底", readinessPct: 10 };
+  }
+  let stageIndex = 2;
+  if (/(签约|合同|交付|验收|成交)/.test(stageText)) {
+    stageIndex = 5;
+  } else if (/(排期|借测|进场|演示)/.test(stageText) && missingCount === 0) {
+    stageIndex = 4;
+  } else if (/(报价|估价|商务)/.test(stageText) && missingCount === 0 && !/暂缓/.test(stageText)) {
+    stageIndex = 3;
+  } else if (missingCount === 0 && totalActions > 0 && completedActions === totalActions) {
+    stageIndex = 3;
+  } else {
+    stageIndex = 2;
+  }
+  const labels = ["", "初次摸底", "纠偏补参", "分项报价", "工程排期", "签约交付"];
+  const actionRatio = totalActions > 0 ? completedActions / totalActions : 0;
+  const paramRatio = missingCount === 0 ? 1 : Math.max(0.15, 1 - missingCount * 0.2);
+  const stageBase = (stageIndex - 1) * 20;
+  const withinStage = Math.round((actionRatio * 0.6 + paramRatio * 0.4) * 20);
+  const readinessPct = Math.min(98, Math.max(12, stageBase + withinStage));
+  return {
+    stageIndex,
+    stageLabel: labels[stageIndex] ?? "纠偏补参",
+    readinessPct,
+  };
+}
+
 function collectUploadedFiles(body: Record<string, unknown>): File[] {
   const files: File[] = [];
   for (const val of Object.values(body)) {
@@ -271,40 +311,82 @@ const apiRoutes = new Hono()
       else cardsByProject.set(card.projectId, [card]);
     }
 
-    const enriched = list.map((p) => {
-      const pCards = cardsByProject.get(p.id) ?? [];
-      const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
-      const techCard = pCards.find((card) => card.cardType === "tech_boundary");
-      const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
+    const enriched = list
+      .map((p) => {
+        const pCards = cardsByProject.get(p.id) ?? [];
+        const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
+        const techCard = pCards.find((card) => card.cardType === "tech_boundary");
+        const roadmapCard = pCards.find((card) => card.cardType === "action_roadmap");
 
-      const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
-      const tech = techCard?.payload as unknown as TechBoundaryPayload | undefined;
-      const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
+        const truth = truthCard?.payload as unknown as TruthReconciliationPayload | undefined;
+        const tech = techCard?.payload as unknown as TechBoundaryPayload | undefined;
+        const roadmap = roadmapCard?.payload as unknown as ActionRoadmapPayload | undefined;
 
-      const pendingActionCount = Array.isArray(roadmap?.actions)
-        ? roadmap.actions.filter((a) => !a.completed).length
-        : 0;
-      const missingCount = Array.isArray(tech?.missingParameters)
-        ? tech.missingParameters.length
-        : 0;
-      const highConflictCount = Array.isArray(truth?.conflicts)
-        ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
-        : 0;
+        const actions = Array.isArray(roadmap?.actions) ? roadmap.actions : [];
+        const pendingActions = actions.filter((a) => !a.completed);
+        const pendingActionCount = pendingActions.length;
+        const totalActionCount = actions.length;
+        const completedActionCount = totalActionCount - pendingActionCount;
+        const missingParamCount = Array.isArray(tech?.missingParameters)
+          ? tech.missingParameters.length
+          : 0;
+        const highConflictCount = Array.isArray(truth?.conflicts)
+          ? truth.conflicts.filter((conflict) => conflict.severity === "high").length
+          : 0;
+        const materialCount = materialCountByProject.get(p.id) ?? 0;
 
-      return {
-        ...p,
-        materialCount: materialCountByProject.get(p.id) ?? 0,
-        noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
-        peopleCount: getPeopleGraph({ projectId: p.id }).people.length,
-        currentRevisionId: getProjectCurrentRevisionId(p.id),
-        stats: {
-          pendingActionCount,
-          blockerCount: missingCount + highConflictCount,
-          materialCount: materialCountByProject.get(p.id) ?? 0,
-          summary: typeof truth?.summary === "string" ? truth.summary : "",
-        },
-      };
-    });
+        const urgencyRank = { urgent: 0, high: 1, normal: 2 } as const;
+        const topPending = [...pendingActions].sort(
+          (a, b) => (urgencyRank[a.urgency] ?? 2) - (urgencyRank[b.urgency] ?? 2),
+        )[0];
+
+        const stageText = truth?.projectStage || p.currentStage;
+        const pipeline = computeProjectPipelineMeta({
+          stageText,
+          materialCount,
+          missingCount: missingParamCount,
+          totalActions: totalActionCount,
+          completedActions: completedActionCount,
+        });
+
+        const urgentCount = pendingActions.filter((a) => a.urgency === "urgent").length;
+
+        return {
+          ...p,
+          materialCount,
+          noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
+          peopleCount: getPeopleGraph({ projectId: p.id, excludeSales: true }).people.length,
+          currentRevisionId: getProjectCurrentRevisionId(p.id),
+          stats: {
+            pendingActionCount,
+            totalActionCount,
+            completedActionCount,
+            missingParamCount,
+            highConflictCount,
+            blockerCount: missingParamCount,
+            urgentCount,
+            materialCount,
+            nextDeadline: topPending?.deadline ?? null,
+            nextActionTitle: topPending?.title ?? null,
+            stageIndex: pipeline.stageIndex,
+            stageLabel: pipeline.stageLabel,
+            readinessPct: pipeline.readinessPct,
+            summary: typeof truth?.summary === "string" ? truth.summary : "",
+          },
+        };
+      })
+      .sort((a, b) => {
+        const aUrg =
+          (a.stats.urgentCount ?? 0) * 10 +
+          (a.stats.missingParamCount ?? 0) * 2 +
+          (a.stats.pendingActionCount ?? 0);
+        const bUrg =
+          (b.stats.urgentCount ?? 0) * 10 +
+          (b.stats.missingParamCount ?? 0) * 2 +
+          (b.stats.pendingActionCount ?? 0);
+        if (bUrg !== aUrg) return bUrg - aUrg;
+        return b.updatedAt - a.updatedAt;
+      });
 
     return c.json({ projects: enriched });
   })
@@ -718,9 +800,11 @@ const apiRoutes = new Hono()
     const roleType = roleParsed?.success ? roleParsed.data : undefined;
     const onlyUnread = c.req.query("onlyUnread") === "true" || c.req.query("onlyUnread") === "1";
     const onlyAlert = c.req.query("onlyAlert") === "true" || c.req.query("onlyAlert") === "1";
+    const excludeSales =
+      c.req.query("excludeSales") === "true" || c.req.query("excludeSales") === "1";
     const q = c.req.query("q") || undefined;
 
-    const graph = getPeopleGraph({ projectId, roleType, onlyUnread, onlyAlert, q });
+    const graph = getPeopleGraph({ projectId, roleType, onlyUnread, onlyAlert, excludeSales, q });
     return c.json(graph);
   })
   .post("/people/mark-all-read", async (c) => {

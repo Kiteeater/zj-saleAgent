@@ -962,6 +962,18 @@ export const COMPANION_PROJECTS: CompanionProjectSeed[] = [
             coreConcerns: ["固定文件名防链接过期", "保留原始高清图像"],
             evidence: [],
           },
+          {
+            id: "st-b-he",
+            name: "贺旭",
+            org: "沅砺工程服务有限公司",
+            roleType: "channel_partner",
+            stance: "代理对接望桐桥样表转交与打印排版催办，需严格与砚湖水库材料分流隔离",
+            coreConcerns: [
+              "周一 17:00 前拿到望桐桥 7/8 号墩索引样表转交袁工",
+              "7 号墩巡查表修复最右列打印截断后单独发 PDF",
+            ],
+            evidence: [],
+          },
         ],
         communicationRedlines: [
           {

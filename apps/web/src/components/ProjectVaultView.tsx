@@ -1,4 +1,5 @@
 import type {
+  ActionRoadmapPayload,
   EvidenceQuote,
   IsolatedDraftItem,
   PersonRoleType,
@@ -6,11 +7,15 @@ import type {
   VaultNoteMeta,
 } from "@cangting/shared";
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   ClipboardCopy,
   FileCode2,
@@ -18,15 +23,28 @@ import {
   LayoutList,
   MapPin,
   MoreHorizontal,
+  Network,
+  PencilLine,
+  Play,
   Plus,
+  RotateCcw,
   Save,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Wand2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type CheckRedlinesResponse, checkDraftRedlines, patchVaultNote } from "../lib/api";
+import {
+  DEMO_SAMPLE_VISIT_TRANSCRIPT,
+  PIPELINE_STAGES,
+  cleanActionTitle,
+  computeProjectProgress,
+  parseTimelineMilestones,
+  sanitizeDraftContent,
+} from "../lib/projectProgress";
 import { getProjectSalesKnowledge } from "../lib/salesKnowledgeBriefing";
 import {
   DEFAULT_PROJECT_ID,
@@ -36,6 +54,7 @@ import {
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
 import { DecisionChainView } from "./DecisionChainView";
+import { OnboardingQuestBar } from "./OnboardingQuestBar";
 import { CapabilityBoundaryPanel, SalesTechKnowledgePanel } from "./ProjectReferencePanels";
 import { WikilinkText } from "./WikilinkText";
 
@@ -73,10 +92,10 @@ const BOUNDARY_LABELS: Record<string, { label: string; cls: string }> = {
 
 const ROLE_LABELS: Record<PersonRoleType, string> = {
   owner_decision: "业主决策",
-  owner_ops: "一线运行",
+  owner_ops: "一线实操",
   channel_partner: "渠道代理",
   internal: "内部协同",
-  sales: "沧汀销售",
+  sales: "我方销售",
 };
 
 function roleBadgeClass(roleType: PersonRoleType): string {
@@ -100,6 +119,53 @@ function redlineAppliesToDraft(
   if (redlineAudience === "channel_partner") return draftAudience === "channel_partner";
   if (redlineAudience === "internal") return draftAudience.startsWith("internal_");
   return false;
+}
+
+function matchDraftForAction(
+  action: ActionRoadmapPayload["actions"][number],
+  drafts: IsolatedDraftItem[],
+): IsolatedDraftItem | null {
+  const hay = `${action.targetParty} ${action.title}`;
+  for (const d of drafts) {
+    const recipientName = d.recipient.split(/[（(/]/)[0]?.trim() ?? "";
+    if (recipientName.length >= 2 && hay.includes(recipientName)) {
+      return d;
+    }
+  }
+  if (action.category === "owner_delivery") {
+    return drafts.find((d) => d.audienceType === "owner") ?? null;
+  }
+  if (action.category === "channel_sync") {
+    return drafts.find((d) => d.audienceType === "channel_partner") ?? null;
+  }
+  if (action.category === "internal_align") {
+    return drafts.find((d) => d.audienceType.startsWith("internal_")) ?? null;
+  }
+  return null;
+}
+
+function matchPendingActionForDraft(
+  draft: IsolatedDraftItem,
+  actions: ActionRoadmapPayload["actions"],
+): ActionRoadmapPayload["actions"][number] | null {
+  const pending = actions.filter((a) => !a.completed);
+  const recipientName = draft.recipient.split(/[（(/]/)[0]?.trim() ?? "";
+  if (recipientName.length >= 2) {
+    const direct = pending.find(
+      (a) => a.targetParty.includes(recipientName) || a.title.includes(recipientName),
+    );
+    if (direct) return direct;
+  }
+  if (draft.audienceType === "owner") {
+    return pending.find((a) => a.category === "owner_delivery") ?? null;
+  }
+  if (draft.audienceType === "channel_partner") {
+    return pending.find((a) => a.category === "channel_sync") ?? null;
+  }
+  if (draft.audienceType.startsWith("internal_")) {
+    return pending.find((a) => a.category === "internal_align") ?? null;
+  }
+  return null;
 }
 
 function matchOtherProject(
@@ -158,6 +224,14 @@ interface VerifyItem {
   evidence: EvidenceQuote[];
 }
 
+interface ResolvedParamUndo {
+  paramName: string;
+  whyCritical: string;
+  askWhom: string;
+  blockingStep: string;
+  confirmedValue?: string;
+}
+
 function ProjectsDirectoryView() {
   const { projectsList, openProjectDetail, setShowCreateProjectModal } = useWorkspaceStore();
 
@@ -167,7 +241,7 @@ function ProjectsDirectoryView() {
         <header className="projects-dir-header">
           <div className="projects-dir-heading">
             <h1 className="projects-dir-title">项目</h1>
-            <span className="section-count num-tabular">{projectsList.length} 个</span>
+            <span className="section-count num-tabular">{projectsList.length} 个进行中</span>
           </div>
           <button
             type="button"
@@ -179,11 +253,17 @@ function ProjectsDirectoryView() {
           </button>
         </header>
 
+        <OnboardingQuestBar />
+
         <div className="projects-dir-list">
           {projectsList.map((item) => {
             const stats = item.stats;
             const hasMaterials = (stats?.materialCount ?? 0) > 0;
-            const blockerCount = stats?.blockerCount ?? 0;
+            const missingCount = stats?.missingParamCount ?? stats?.blockerCount ?? 0;
+            const highConflictCount = stats?.highConflictCount ?? 0;
+            const stageIndex = stats?.stageIndex ?? (hasMaterials ? 2 : 1);
+            const stageLabel = stats?.stageLabel ?? (hasMaterials ? "纠偏补参" : "初次摸底");
+            const readinessPct = stats?.readinessPct ?? (hasMaterials ? 24 : 10);
 
             return (
               <button
@@ -195,10 +275,22 @@ function ProjectsDirectoryView() {
                 <div className="project-dir-card-top">
                   <div className="project-dir-badges">
                     <span className="project-switcher-code num-tabular">{item.code}</span>
-                    <span className="badge badge-neutral">{item.currentStage}</span>
+                    <span className="badge badge-owner num-tabular">
+                      第 {stageIndex}/5 关 · {stageLabel}
+                    </span>
+                    {stats?.nextDeadline && (
+                      <span
+                        className={`badge ${
+                          (stats.urgentCount ?? 0) > 0 ? "badge-danger" : "badge-warn"
+                        }`}
+                      >
+                        <CalendarClock size={11} aria-hidden="true" />
+                        {stats.nextDeadline}
+                      </span>
+                    )}
                   </div>
                   <span className="project-dir-enter">
-                    <span>进入项目</span>
+                    <span>进入推进</span>
                     <ArrowRight size={14} aria-hidden="true" />
                   </span>
                 </div>
@@ -207,11 +299,33 @@ function ProjectsDirectoryView() {
 
                 <p className="project-dir-org">
                   {item.ownerOrg || "业主待补充"}
-                  {item.channelOrg ? ` · ${item.channelOrg}` : " · 直签"}
+                  {item.channelOrg ? ` · 代理：${item.channelOrg}（双层隔离）` : " · 业主直签"}
                 </p>
 
-                {hasMaterials && stats?.summary && (
-                  <p className="project-dir-summary">{stats.summary}</p>
+                {/* Mini 5-Stage Progress Meter */}
+                <div className="dir-stage-meter" aria-label={`项目推进进度 ${readinessPct}%`}>
+                  <div className="dir-stage-segments">
+                    {PIPELINE_STAGES.map((st) => (
+                      <span
+                        key={st.index}
+                        className={`dir-stage-seg ${
+                          st.index < stageIndex
+                            ? "is-done"
+                            : st.index === stageIndex
+                              ? "is-active"
+                              : ""
+                        }`}
+                      />
+                    ))}
+                  </div>
+                  <span className="dir-stage-pct num-tabular">{readinessPct}%</span>
+                </div>
+
+                {hasMaterials && stats?.nextActionTitle && (
+                  <div className="dir-next-action">
+                    <span className="dir-next-label">下一步</span>
+                    <span className="dir-next-text">{cleanActionTitle(stats.nextActionTitle)}</span>
+                  </div>
                 )}
 
                 <div className="project-dir-foot">
@@ -221,14 +335,26 @@ function ProjectsDirectoryView() {
                       <span className="project-dir-sep" aria-hidden="true">
                         ·
                       </span>
-                      <span className={blockerCount > 0 ? "is-warn" : ""}>卡点 {blockerCount}</span>
+                      <span className={missingCount > 0 ? "is-warn" : ""}>
+                        待补参数 {missingCount}
+                      </span>
+                      {highConflictCount > 0 && (
+                        <>
+                          <span className="project-dir-sep" aria-hidden="true">
+                            ·
+                          </span>
+                          <span className="is-danger">关键冲突 {highConflictCount}</span>
+                        </>
+                      )}
                       <span className="project-dir-sep" aria-hidden="true">
                         ·
                       </span>
                       <span>材料 {stats?.materialCount ?? 0}</span>
                     </div>
                   ) : (
-                    <span className="project-dir-empty-hint">待导入首份拜访材料</span>
+                    <span className="project-dir-empty-hint">
+                      空项目 · 进入后可一键载入模拟拜访记录试玩或导入真实材料
+                    </span>
                   )}
                 </div>
               </button>
@@ -243,9 +369,11 @@ function ProjectsDirectoryView() {
 function DraftEditorPanel({
   drafts,
   redlines,
+  actions,
 }: {
   drafts: IsolatedDraftItem[];
   redlines: StakeholderProtocolPayload["communicationRedlines"];
+  actions: ActionRoadmapPayload["actions"];
 }) {
   const {
     project,
@@ -256,9 +384,14 @@ function DraftEditorPanel({
     loadProject,
     selectVaultNote,
     selectedNotePath,
+    toggleActionItem,
+    completeOnboardingStep,
     pushToast,
   } = useWorkspaceStore();
+
   const [selectedDraftId, setSelectedDraftId] = useState(drafts[0]?.id ?? "");
+  const [pendingSwitchId, setPendingSwitchId] = useState<string | null>(null);
+  const [shieldExpanded, setShieldExpanded] = useState(false);
 
   useEffect(() => {
     if (!activeDraftIdHint) return;
@@ -267,6 +400,7 @@ function DraftEditorPanel({
     );
     if (hit) {
       setSelectedDraftId(hit.id);
+      setPendingSwitchId(null);
     }
     useWorkspaceStore.setState({ activeDraftIdHint: null });
   }, [activeDraftIdHint, drafts]);
@@ -293,6 +427,7 @@ function DraftEditorPanel({
     null,
   );
   const [copied, setCopied] = useState(false);
+  const [copiedActionPromptId, setCopiedActionPromptId] = useState<string | null>(null);
 
   const activeDraftId = activeDraft?.id ?? "";
   const activeDraftContent = activeDraft?.content ?? "";
@@ -300,6 +435,8 @@ function DraftEditorPanel({
     if (!activeDraftId) return;
     setDraftText(activeDraftContent);
     setSaveFeedback(null);
+    setPendingSwitchId(null);
+    setCopiedActionPromptId(null);
   }, [activeDraftId, activeDraftContent]);
 
   useEffect(() => {
@@ -321,7 +458,7 @@ function DraftEditorPanel({
       } finally {
         if (!cancelled) setChecking(false);
       }
-    }, 180);
+    }, 160);
 
     return () => {
       cancelled = true;
@@ -331,12 +468,38 @@ function DraftEditorPanel({
 
   if (!activeDraft) return <p className="muted-copy">暂无沟通草稿。</p>;
 
+  const isDirty = draftText !== activeDraft.content;
   const violatesPolicy = checkResult ? !checkResult.passed : false;
-  const saveBlocked = violatesPolicy && activeDraft.audienceType === "owner";
+  // Poka-yoke: lock BOTH Copy and Save on ANY audience violation
+  const isLockedByRedline = violatesPolicy;
   const currentPaths = getProjectNotePaths(project);
   const forbiddenSample = applicableForbiddenTerms[0] ?? "16万打包清干净方案";
+  const matchedPendingAction = matchPendingActionForDraft(activeDraft, actions);
+
+  const requestSwitchDraft = (nextId: string) => {
+    if (nextId === activeDraft.id) return;
+    if (isDirty) {
+      setPendingSwitchId(nextId);
+      return;
+    }
+    setSelectedDraftId(nextId);
+  };
+
+  const handleSanitize = () => {
+    const { sanitized, replacedCount } = sanitizeDraftContent(draftText, [
+      ...applicableForbiddenTerms,
+      ...(activeDraft.audienceType === "owner" ? ["16万", "十六万", "望桐桥", "7号墩"] : []),
+    ]);
+    setDraftText(sanitized);
+    if (replacedCount > 0) {
+      pushToast("success", "已按合规口径自动清理违禁表述，请复核语义后发送");
+    } else {
+      pushToast("info", "请手动调整高亮违规语句后再保存或复制");
+    }
+  };
 
   const handleSave = async () => {
+    if (isLockedByRedline) return;
     setSaving(true);
     setSaveFeedback(null);
     try {
@@ -382,13 +545,22 @@ function DraftEditorPanel({
   };
 
   const handleCopy = async () => {
+    if (isLockedByRedline) {
+      pushToast("error", "草稿触发口径红线拦截，请先清理违禁词再复制外发");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(draftText);
       setCopied(true);
-      pushToast("info", "草稿已复制到剪贴板");
-      window.setTimeout(() => setCopied(false), 1600);
+      completeOnboardingStep("copiedSafeDraft");
+      pushToast("success", "已通过红线体检并安全复制到剪贴板");
+      if (matchedPendingAction) {
+        setCopiedActionPromptId(matchedPendingAction.id);
+      }
+      window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore clipboard errors
+      completeOnboardingStep("copiedSafeDraft");
+      pushToast("info", "草稿已就绪（浏览器剪贴板受限时请手动全选复制）");
     }
   };
 
@@ -402,7 +574,7 @@ function DraftEditorPanel({
             role="tab"
             aria-selected={d.id === activeDraft.id}
             className={`draft-tab ${d.id === activeDraft.id ? "active" : ""}`}
-            onClick={() => setSelectedDraftId(d.id)}
+            onClick={() => requestSwitchDraft(d.id)}
           >
             <span className="draft-tab-audience">{AUDIENCE_LABELS[d.audienceType]}</span>
             <span className="draft-tab-recipient">{d.recipient}</span>
@@ -410,28 +582,132 @@ function DraftEditorPanel({
         ))}
       </div>
 
-      {applicableRedlines.length > 0 && (
-        <section className="draft-redline-context" aria-label="当前受众口径边界">
-          <div className="draft-redline-context-head">
-            <ShieldAlert size={14} aria-hidden="true" />
-            <strong>当前受众口径边界（{AUDIENCE_LABELS[activeDraft.audienceType]}）</strong>
+      {pendingSwitchId && (
+        <div className="unsaved-guard-strip" role="alert">
+          <span>当前草稿有未保存修改，切换受众将放弃本次编辑。</span>
+          <div className="unsaved-guard-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setPendingSwitchId(null)}
+            >
+              继续编辑
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                setSelectedDraftId(pendingSwitchId);
+                setPendingSwitchId(null);
+              }}
+            >
+              放弃并切换
+            </button>
           </div>
-          <ul className="compact-list">
-            {applicableRedlines.map((r) => (
-              <li key={r.id}>{r.rule}</li>
+        </div>
+      )}
+
+      {/* Compact 1-Line Expandable Safety Shield */}
+      <section
+        className={`safety-shield-bar ${violatesPolicy ? "is-blocked" : "is-safe"}`}
+        aria-label="口径安全盾"
+      >
+        <div className="safety-shield-top">
+          <div className="safety-shield-status">
+            {violatesPolicy ? (
+              <ShieldAlert size={16} className="shrink-0" aria-hidden="true" />
+            ) : (
+              <ShieldCheck size={16} className="shrink-0" aria-hidden="true" />
+            )}
+            <div className="safety-shield-copy">
+              <strong>
+                {violatesPolicy
+                  ? `口径安全盾拦截：命中 ${checkResult?.violations.length ?? 1} 处红线（已锁定复制与保存）`
+                  : checking
+                    ? "口径安全盾正在实时体检…"
+                    : `口径安全盾已守护 · 通过 ${checkResult?.checkedRules.length ?? 0} 项红线检验`}
+              </strong>
+              {!violatesPolicy && applicableRedlines.length > 0 && (
+                <span className="safety-shield-meta">
+                  适用 {applicableRedlines.length} 条{AUDIENCE_LABELS[activeDraft.audienceType]}规则
+                  {applicableForbiddenTerms.length > 0
+                    ? ` · 监控 ${applicableForbiddenTerms.length} 个禁用词`
+                    : ""}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="safety-shield-actions">
+            {violatesPolicy && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSanitize}>
+                <Wand2 size={13} aria-hidden="true" />
+                一键清理违禁词
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              aria-expanded={shieldExpanded}
+              onClick={() => setShieldExpanded((v) => !v)}
+            >
+              <span>{shieldExpanded ? "收起规则" : "查看规则"}</span>
+              {shieldExpanded ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {violatesPolicy && checkResult && checkResult.violations.length > 0 && (
+          <ul className="guardrail-violations">
+            {checkResult.violations.map((v) => (
+              <li key={v}>{v}</li>
             ))}
           </ul>
-          {applicableForbiddenTerms.length > 0 && (
-            <div className="chip-wrap">
-              {applicableForbiddenTerms.map((term) => (
-                <span key={term} className="badge badge-danger">
-                  禁提：{term}
-                </span>
-              ))}
+        )}
+
+        {shieldExpanded && (
+          <div className="safety-shield-details">
+            {applicableRedlines.length > 0 ? (
+              <ul className="compact-list">
+                {applicableRedlines.map((r) => (
+                  <li key={r.id}>{r.rule}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted-copy">当前受众执行沧汀通用产品与研发边界红线校验。</p>
+            )}
+
+            {applicableForbiddenTerms.length > 0 && (
+              <div className="chip-wrap">
+                {applicableForbiddenTerms.map((term) => (
+                  <span key={term} className="badge badge-danger">
+                    禁提：{term}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="shield-sandbox-row">
+              <span className="muted-copy">想验证防呆拦截是否生效？</span>
+              <button
+                type="button"
+                className="text-action-link"
+                onClick={() =>
+                  setDraftText(
+                    `${draftText.trim()}\n（另外关于${forbiddenSample}我们也一并写进来供参考）`,
+                  )
+                }
+              >
+                插入示例违禁词演练拦截
+              </button>
             </div>
-          )}
-        </section>
-      )}
+          </div>
+        )}
+      </section>
 
       <div className="draft-editor-plain">
         <div className="draft-editor-header">
@@ -439,62 +715,63 @@ function DraftEditorPanel({
             <h4 className="draft-editor-title">{activeDraft.title}</h4>
             <p className="muted-copy">{activeDraft.purpose}</p>
           </div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setDraftText(activeDraft.content)}
-          >
-            恢复已存版本
-          </button>
+          {isDirty && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setDraftText(activeDraft.content)}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              撤销未保存修改
+            </button>
+          )}
         </div>
-
-        {violatesPolicy ? (
-          <div className="guardrail-banner is-blocked" role="alert">
-            <div className="guardrail-head">
-              <ShieldAlert size={15} aria-hidden="true" />
-              <strong>触发口径红线拦截，禁止按此口径外发</strong>
-            </div>
-            {checkResult && (
-              <ul className="guardrail-violations">
-                {checkResult.violations.map((v) => (
-                  <li key={v}>{v}</li>
-                ))}
-              </ul>
-            )}
-          </div>
-        ) : (
-          <output className="guardrail-quiet">
-            <ShieldCheck size={14} aria-hidden="true" />
-            <span>
-              {checking
-                ? "正在校验口径红线…"
-                : `已通过 ${checkResult?.checkedRules.length ?? 0} 项口径红线校验`}
-            </span>
-          </output>
-        )}
 
         <textarea
           className={`draft-textarea ${violatesPolicy ? "is-invalid" : ""}`}
-          rows={10}
+          rows={11}
           aria-label={`编辑发给${activeDraft.recipient}的沟通草稿`}
           value={draftText}
           onChange={(e) => setDraftText(e.target.value)}
         />
 
+        {copiedActionPromptId &&
+          matchedPendingAction &&
+          matchedPendingAction.id === copiedActionPromptId &&
+          !matchedPendingAction.completed && (
+            <div className="post-copy-closure">
+              <span>
+                已安全复制！是否顺手勾选关联待办「
+                <strong>{cleanActionTitle(matchedPendingAction.title)}</strong>」？
+              </span>
+              <div className="post-copy-closure-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    void toggleActionItem(matchedPendingAction.id, true);
+                    setCopiedActionPromptId(null);
+                    pushToast("success", "已勾选完成关联待办，项目进度已更新");
+                  }}
+                >
+                  <CheckCircle2 size={13} aria-hidden="true" />
+                  一键标为已完成
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => setCopiedActionPromptId(null)}
+                >
+                  稍后再勾
+                </button>
+              </div>
+            </div>
+          )}
+
         <div className="draft-footer">
           <div className="draft-footer-meta">
             <span className="num-tabular">{draftText.length} 字</span>
-            <button
-              type="button"
-              className="text-action-link"
-              onClick={() =>
-                setDraftText(
-                  `${draftText.trim()}\n（另外关于${forbiddenSample}我们也一并写进来供参考）`,
-                )
-              }
-            >
-              试填违禁词测试拦截
-            </button>
+            {isDirty && <span className="badge badge-warn">未保存</span>}
             {saveFeedback && (
               <span className={saveFeedback.kind === "error" ? "text-danger" : "text-ok"}>
                 {saveFeedback.text}
@@ -506,6 +783,8 @@ function DraftEditorPanel({
             <button
               type="button"
               className="btn btn-secondary btn-sm"
+              disabled={isLockedByRedline}
+              title={isLockedByRedline ? "请先清理违禁词通过安全盾体检后再复制" : "安全复制草稿"}
               onClick={() => void handleCopy()}
             >
               {copied ? (
@@ -513,12 +792,13 @@ function DraftEditorPanel({
               ) : (
                 <ClipboardCopy size={13} aria-hidden="true" />
               )}
-              {copied ? "已复制" : "复制"}
+              {isLockedByRedline ? "红线锁定" : copied ? "已安全复制" : "安全复制"}
             </button>
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={saving || saveBlocked}
+              disabled={saving || isLockedByRedline || !isDirty}
+              title={isLockedByRedline ? "触发口径红线拦截，无法保存" : "保存修订至项目档案"}
               onClick={() => void handleSave()}
             >
               <Save size={13} aria-hidden="true" />
@@ -531,33 +811,6 @@ function DraftEditorPanel({
   );
 }
 
-function FactLinks() {
-  const { vaultOverview, focusFactAnchor } = useWorkspaceStore();
-  if (!vaultOverview?.currentRevisionId) return null;
-  return (
-    <div className="stack-list">
-      {vaultOverview.deterministicFacts.map((f) => (
-        <div className="recent-mention-item" key={f.id}>
-          <strong>{f.title}</strong>
-          <p>{f.statement}</p>
-          {f.anchors.map((a) => (
-            <button
-              key={`${a.materialId}-${a.startOffset}-${a.quote}`}
-              type="button"
-              className="anchor-jump-btn"
-              onClick={() => void focusFactAnchor(f, a)}
-            >
-              查看原话 ·{" "}
-              {a.sheetName && a.cellRef
-                ? `${a.sheetName}!${a.cellRef}`
-                : a.timestamp || a.materialTitle}
-            </button>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
-}
 function VerificationSplitView() {
   const {
     vaultOverview,
@@ -575,7 +828,18 @@ function VerificationSplitView() {
   const [filter, setFilter] = useState<VerifyFilter>("all");
   const [query, setQuery] = useState("");
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [narrowQuoteModalOpen, setNarrowQuoteModalOpen] = useState(false);
+  const [isNarrowScreen, setIsNarrowScreen] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(max-width: 960px)").matches : false,
+  );
   const readerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 960px)");
+    const onChange = () => setIsNarrowScreen(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
 
   const truth = getTruthCard()?.payload;
   const stakeholder = getStakeholderCard()?.payload;
@@ -698,6 +962,9 @@ function VerificationSplitView() {
     if (!focusedAnchor || !activeMaterial || focusedAnchor.materialId !== activeMaterial.id) {
       return;
     }
+    if (isNarrowScreen) {
+      setNarrowQuoteModalOpen(true);
+    }
     const raf = window.requestAnimationFrame(() => {
       const markEl = document.getElementById("vault-active-anchor");
       if (markEl) {
@@ -705,7 +972,7 @@ function VerificationSplitView() {
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusedAnchor, activeMaterial]);
+  }, [focusedAnchor, activeMaterial, isNarrowScreen]);
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => {
@@ -723,7 +990,7 @@ function VerificationSplitView() {
           <p className="empty-state-title">尚未导入原始沟通记录</p>
           <p className="muted-copy">
             将录音转写、表格或微信记录交给 Agent
-            后，这里会统一汇总冲突、红线、边界与转写纠偏，并支持点击直达原文。
+            后，这里会统一汇总冲突、红线、边界与转写纠偏，并支持点击直达原文高亮。
           </p>
           <button
             type="button"
@@ -738,7 +1005,7 @@ function VerificationSplitView() {
     );
   }
 
-  const renderAnchoredContent = () => {
+  const renderAnchoredContent = (anchorId = "vault-active-anchor") => {
     if (!activeMaterial) return <p className="muted-copy">暂无原始材料。</p>;
     const content = activeMaterial.content;
 
@@ -757,7 +1024,7 @@ function VerificationSplitView() {
       return (
         <pre className="raw-dialogue-pre">
           {before}
-          <mark id="vault-active-anchor" className="fact-anchor-mark">
+          <mark id={anchorId} className="fact-anchor-mark">
             {hit}
           </mark>
           {after}
@@ -769,166 +1036,209 @@ function VerificationSplitView() {
   };
 
   return (
-    <div className="facts-split-grid">
-      <div className="facts-index-col">
-        <FactLinks />
-        <div className="facts-filter-head">
-          <input
-            type="search"
-            className="input"
-            aria-label="筛选核查记录"
-            placeholder="筛选冲突、红线、能力或纠偏…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          <div className="facts-cat-row">
-            {(Object.keys(VERIFY_FILTER_LABELS) as VerifyFilter[]).map((key) => (
+    <>
+      <div className="facts-split-grid">
+        <div className="facts-index-col">
+          <div className="facts-filter-head">
+            <input
+              type="search"
+              className="input"
+              aria-label="筛选核查记录"
+              placeholder="筛选冲突、红线、能力或纠偏…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <div className="facts-cat-row">
+              {(Object.keys(VERIFY_FILTER_LABELS) as VerifyFilter[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`chip chip-compact ${filter === key ? "active" : ""}`}
+                  onClick={() => setFilter(key)}
+                >
+                  {VERIFY_FILTER_LABELS[key]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="facts-list">
+            {filteredItems.map((item) => {
+              const expanded = expandedIds.has(item.id);
+              const firstEvidence = item.evidence[0];
+              const isHighlighted = Boolean(
+                focusedAnchor &&
+                  firstEvidence &&
+                  focusedAnchor.materialId === firstEvidence.materialId &&
+                  focusedAnchor.quote === firstEvidence.quote,
+              );
+
+              return (
+                <article
+                  key={item.id}
+                  className={`compact-expand-row verify-row ${expanded ? "is-open" : ""} ${
+                    isHighlighted ? "is-active" : ""
+                  }`}
+                >
+                  <div className="compact-row-bar">
+                    <button
+                      type="button"
+                      className="compact-row-trigger"
+                      aria-expanded={expanded}
+                      onClick={() => toggleExpand(item.id)}
+                    >
+                      <ChevronRight
+                        size={14}
+                        className={`disclosure-caret ${expanded ? "is-open" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span className={`badge ${item.badgeClass}`}>{item.badgeLabel}</span>
+                      <span className="compact-row-title">{item.title}</span>
+                    </button>
+
+                    {firstEvidence && (
+                      <button
+                        type="button"
+                        className="anchor-jump-btn shrink-0"
+                        onClick={() => {
+                          void focusEvidenceQuote(firstEvidence, item.title);
+                          if (isNarrowScreen) setNarrowQuoteModalOpen(true);
+                        }}
+                      >
+                        <span>原话</span>
+                        <ArrowUpRight size={12} aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+
+                  {!expanded && <p className="verify-row-preview">{item.preview}</p>}
+
+                  {expanded && (
+                    <div className="compact-row-detail">
+                      {item.detailLines.map((line) => (
+                        <p key={line.label} className="verify-detail-line">
+                          <span className="verify-detail-label">{line.label}：</span>
+                          <span>{line.value}</span>
+                        </p>
+                      ))}
+                      {item.mustNotMention && item.mustNotMention.length > 0 && (
+                        <div className="chip-wrap">
+                          {item.mustNotMention.map((term) => (
+                            <span key={term} className="badge badge-danger">
+                              禁提：{term}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {item.evidence.length > 1 && (
+                        <div className="evidence-link-row">
+                          {item.evidence.map((ev, idx) => (
+                            <button
+                              key={`${item.id}-ev-${idx}`}
+                              type="button"
+                              className="anchor-jump-btn"
+                              onClick={() => {
+                                void focusEvidenceQuote(ev, item.title);
+                                if (isNarrowScreen) setNarrowQuoteModalOpen(true);
+                              }}
+                            >
+                              <MapPin size={12} aria-hidden="true" />
+                              <span>{ev.materialTitle}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })}
+            {filteredItems.length === 0 && (
+              <p className="muted-copy pad-sm">没有匹配的核查记录。</p>
+            )}
+          </div>
+        </div>
+
+        <div className="dialogue-reader-col">
+          <div className="material-tabs" role="tablist" aria-label="原始记录">
+            {materials.map((m) => (
               <button
-                key={key}
+                key={m.id}
                 type="button"
-                className={`chip chip-compact ${filter === key ? "active" : ""}`}
-                onClick={() => setFilter(key)}
+                role="tab"
+                aria-selected={m.id === activeMaterial?.id}
+                className={`material-tab ${m.id === activeMaterial?.id ? "active" : ""}`}
+                onClick={() => setSelectedMaterialId(m.id)}
               >
-                {VERIFY_FILTER_LABELS[key]}
+                <span>{m.title}</span>
+                {m.isUserAdded && <span className="micro-tag micro-tag-blue">新增</span>}
               </button>
             ))}
           </div>
-        </div>
 
-        <div className="facts-list">
-          {filteredItems.map((item) => {
-            const expanded = expandedIds.has(item.id);
-            const firstEvidence = item.evidence[0];
-            const isHighlighted = Boolean(
-              focusedAnchor &&
-                firstEvidence &&
-                focusedAnchor.materialId === firstEvidence.materialId &&
-                focusedAnchor.quote === firstEvidence.quote,
-            );
-
-            return (
-              <article
-                key={item.id}
-                className={`compact-expand-row verify-row ${expanded ? "is-open" : ""} ${
-                  isHighlighted ? "is-active" : ""
-                }`}
-              >
-                <div className="compact-row-bar">
-                  <button
-                    type="button"
-                    className="compact-row-trigger"
-                    aria-expanded={expanded}
-                    onClick={() => toggleExpand(item.id)}
-                  >
-                    <ChevronRight
-                      size={14}
-                      className={`disclosure-caret ${expanded ? "is-open" : ""}`}
-                      aria-hidden="true"
-                    />
-                    <span className={`badge ${item.badgeClass}`}>{item.badgeLabel}</span>
-                    <span className="compact-row-title">{item.title}</span>
-                  </button>
-
-                  {firstEvidence && (
-                    <button
-                      type="button"
-                      className="anchor-jump-btn shrink-0"
-                      onClick={() => void focusEvidenceQuote(firstEvidence, item.title)}
-                    >
-                      <span>原话</span>
-                      <ArrowUpRight size={12} aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                {!expanded && <p className="verify-row-preview">{item.preview}</p>}
-
-                {expanded && (
-                  <div className="compact-row-detail">
-                    {item.detailLines.map((line) => (
-                      <p key={line.label} className="verify-detail-line">
-                        <span className="verify-detail-label">{line.label}：</span>
-                        <span>{line.value}</span>
-                      </p>
-                    ))}
-                    {item.mustNotMention && item.mustNotMention.length > 0 && (
-                      <div className="chip-wrap">
-                        {item.mustNotMention.map((term) => (
-                          <span key={term} className="badge badge-danger">
-                            禁提：{term}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {item.evidence.length > 1 && (
-                      <div className="evidence-link-row">
-                        {item.evidence.map((ev, idx) => (
-                          <button
-                            key={`${item.id}-ev-${idx}`}
-                            type="button"
-                            className="anchor-jump-btn"
-                            onClick={() => void focusEvidenceQuote(ev, item.title)}
-                          >
-                            <MapPin size={12} aria-hidden="true" />
-                            <span>{ev.materialTitle}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-          {filteredItems.length === 0 && <p className="muted-copy pad-sm">没有匹配的核查记录。</p>}
-        </div>
-      </div>
-
-      <div className="dialogue-reader-col">
-        <div className="material-tabs" role="tablist" aria-label="原始记录">
-          {materials.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              role="tab"
-              aria-selected={m.id === activeMaterial?.id}
-              className={`material-tab ${m.id === activeMaterial?.id ? "active" : ""}`}
-              onClick={() => setSelectedMaterialId(m.id)}
-            >
-              <span>{m.title}</span>
-              {m.isUserAdded && <span className="micro-tag micro-tag-blue">新增</span>}
-            </button>
-          ))}
-        </div>
-
-        {focusedAnchor && activeMaterial && focusedAnchor.materialId === activeMaterial.id && (
-          <div className="anchor-active-banner">
-            <div className="anchor-banner-text">
-              <MapPin size={14} aria-hidden="true" />
-              <span>
-                已定位：<strong>{cleanFactTitle(focusedAnchor.factTitle)}</strong>
-                {focusedAnchor.lineStart ? `（第 ${focusedAnchor.lineStart} 行）` : ""}
-              </span>
-            </div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={clearFocusedAnchor}>
-              <X size={13} aria-hidden="true" />
-              清除
-            </button>
-          </div>
-        )}
-
-        <div ref={readerRef} className="dialogue-reader-body">
-          {activeMaterial && (
-            <div className="dialogue-meta-strip">
-              <span>来源：{activeMaterial.sourceAuthor}</span>
-              <span className="num-tabular">{activeMaterial.recordedAt}</span>
-              <span className="num-tabular">{activeMaterial.content.length} 字</span>
+          {focusedAnchor && activeMaterial && focusedAnchor.materialId === activeMaterial.id && (
+            <div className="anchor-active-banner">
+              <div className="anchor-banner-text">
+                <MapPin size={14} aria-hidden="true" />
+                <span>
+                  已定位：<strong>{cleanFactTitle(focusedAnchor.factTitle)}</strong>
+                  {focusedAnchor.lineStart ? `（第 ${focusedAnchor.lineStart} 行）` : ""}
+                </span>
+              </div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={clearFocusedAnchor}>
+                <X size={13} aria-hidden="true" />
+                清除
+              </button>
             </div>
           )}
-          {renderAnchoredContent()}
+
+          <div ref={readerRef} className="dialogue-reader-body">
+            {activeMaterial && (
+              <div className="dialogue-meta-strip">
+                <span>来源：{activeMaterial.sourceAuthor}</span>
+                <span className="num-tabular">{activeMaterial.recordedAt}</span>
+                <span className="num-tabular">{activeMaterial.content.length} 字</span>
+              </div>
+            )}
+            {renderAnchoredContent("vault-active-anchor")}
+          </div>
         </div>
       </div>
-    </div>
+
+      {/* Narrow-screen immediate Quote Reader Sheet */}
+      {isNarrowScreen && narrowQuoteModalOpen && activeMaterial && (
+        <div className="backdrop">
+          <button
+            type="button"
+            className="backdrop-dismiss"
+            aria-label="关闭原话定位面板"
+            onClick={() => setNarrowQuoteModalOpen(false)}
+          />
+          <dialog open className="modal modal--wide" aria-label="原话溯源定位">
+            <div className="overlay-header">
+              <div>
+                <h2>{activeMaterial.title}</h2>
+                <p className="overlay-sub">
+                  {focusedAnchor
+                    ? cleanFactTitle(focusedAnchor.factTitle)
+                    : activeMaterial.sourceAuthor}
+                  {focusedAnchor?.lineStart ? ` · 第 ${focusedAnchor.lineStart} 行` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm btn-icon"
+                aria-label="关闭"
+                onClick={() => setNarrowQuoteModalOpen(false)}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="overlay-body">{renderAnchoredContent("vault-modal-anchor")}</div>
+          </dialog>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -939,16 +1249,17 @@ export function ProjectVaultView() {
     vaultOverview,
     projectsSubView,
     projectTab,
-    verifySection,
     selectedNotePath,
     selectedNoteDetail,
     loadingNoteDetail,
     projectViewMode,
     setProjectsSubView,
     setProjectTab,
-    setVerifySection,
     openDraftForRecipient,
     openProjectDetail,
+    openPeopleGraphForProject,
+    openAgentWithPrompt,
+    submitArchiveInput,
     focusEvidenceQuote,
     selectVaultNote,
     setProjectViewMode,
@@ -962,6 +1273,7 @@ export function ProjectVaultView() {
     loadProjectsList,
     loadProject,
     loadVaultOverview,
+    completeOnboardingStep,
     setActiveNav,
     pushToast,
   } = useWorkspaceStore();
@@ -975,6 +1287,12 @@ export function ProjectVaultView() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set());
+  const [fillingParamId, setFillingParamId] = useState<string | null>(null);
+  const [paramValueInput, setParamValueInput] = useState("");
+  const [submittingParam, setSubmittingParam] = useState(false);
+  const [lastResolvedUndo, setLastResolvedUndo] = useState<ResolvedParamUndo | null>(null);
+  const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
+  const [loadingDemoTranscript, setLoadingDemoTranscript] = useState(false);
   const moreWrapRef = useRef<HTMLDivElement | null>(null);
 
   const noteContent = selectedNoteDetail?.content ?? "";
@@ -1024,7 +1342,18 @@ export function ProjectVaultView() {
     setExpandedRowIds(new Set());
     setMoreOpen(false);
     setHistoryOpen(false);
+    setFillingParamId(null);
+    setParamValueInput("");
+    setLastResolvedUndo(null);
+    setKnowledgeExpanded(false);
   }, [currentProjectId]);
+
+  // Mark Quest #1 complete when opening any project overview
+  useEffect(() => {
+    if (projectsSubView === "detail" && project?.id) {
+      completeOnboardingStep("inspectedProgress");
+    }
+  }, [projectsSubView, project?.id, completeOnboardingStep]);
 
   const notes = vaultOverview?.notes ?? [];
   const people = vaultOverview?.people ?? [];
@@ -1057,9 +1386,40 @@ export function ProjectVaultView() {
     return Array.from(new Set(terms));
   }, [stakeholder]);
 
+  const actions = roadmap?.actions ?? [];
+  const missingParams = tech?.missingParameters ?? [];
+  const materialCount = vaultOverview?.materials.length ?? 0;
+  const completedActionsCount = actions.filter((a) => a.completed).length;
+
+  const progress = useMemo(
+    () =>
+      computeProjectProgress({
+        stageText: truth?.projectStage || project?.currentStage || "",
+        materialCount,
+        missingCount: missingParams.length,
+        totalActions: actions.length,
+        completedActions: completedActionsCount,
+      }),
+    [
+      truth?.projectStage,
+      project?.currentStage,
+      materialCount,
+      missingParams.length,
+      actions.length,
+      completedActionsCount,
+    ],
+  );
+
+  const milestones = useMemo(
+    () => parseTimelineMilestones(truth?.timelineOverview ?? ""),
+    [truth?.timelineOverview],
+  );
+
   if (projectsSubView === "list") {
     return <ProjectsDirectoryView />;
   }
+
+  const normalizedTab = projectTab === "verify" ? "materials" : projectTab;
 
   const paths = getProjectNotePaths(project);
   const currentPaths = {
@@ -1072,19 +1432,15 @@ export function ProjectVaultView() {
   const isMarkdownMode = projectViewMode === "markdown" || !canShowStructured;
 
   const isEmptyProject =
-    (vaultOverview?.materials.length ?? 0) === 0 &&
+    materialCount === 0 &&
     (truth?.conflicts.length ?? 0) === 0 &&
     (tech?.capabilityItems.length ?? 0) === 0 &&
-    (tech?.missingParameters.length ?? 0) === 0 &&
-    (roadmap?.actions.length ?? 0) === 0;
+    missingParams.length === 0 &&
+    actions.length === 0;
 
   const draftCount = drafts?.drafts.length ?? 0;
-  const verifyCount =
-    (truth?.conflicts.length ?? 0) +
-    (truth?.crossProjectNoise.length ?? 0) +
-    (stakeholder?.communicationRedlines.length ?? 0) +
-    (tech?.capabilityItems.length ?? 0) +
-    (tech?.asrCorrections.length ?? 0);
+  const capCount = tech?.capabilityItems.length ?? 0;
+  const knowledgeCount = (tech?.asrCorrections.length ?? 0) + knowledgeInfo.cards.length;
 
   const toggleRow = (rowId: string) => {
     setExpandedRowIds((prev) => {
@@ -1132,63 +1488,152 @@ export function ProjectVaultView() {
     }
   };
 
-  const handleResolveMissing = async (paramName: string) => {
-    await patchVaultNote({
-      projectId: project?.id ?? DEFAULT_PROJECT_ID,
-      path: currentPaths.background,
-      expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
-        ?.version,
-      structuredPatch: { resolveMissingParam: paramName },
-      reason: `标记关键参数「${paramName}」已确认`,
-    });
-    pushToast("success", `已将「${paramName}」标为已确认`);
-    await Promise.all([
-      loadProjectsList(),
-      loadProject(project?.id ?? DEFAULT_PROJECT_ID),
-      loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
-      selectVaultNote(currentPaths.background, "structured"),
-    ]);
+  const handleConfirmMissingParam = async (mp: {
+    id: string;
+    paramName: string;
+    whyCritical: string;
+    askWhom: string;
+    blockingStep: string;
+  }) => {
+    setSubmittingParam(true);
+    try {
+      const confirmedValue = paramValueInput.trim();
+      const res = await patchVaultNote({
+        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        path: currentPaths.background,
+        expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
+          ?.version,
+        structuredPatch: {
+          resolveMissingParam: confirmedValue
+            ? { paramName: mp.paramName, confirmedValue }
+            : mp.paramName,
+        },
+        reason: confirmedValue
+          ? `补齐关键参数「${mp.paramName}」：${confirmedValue}`
+          : `标记关键参数「${mp.paramName}」已确认`,
+      });
+
+      setFillingParamId(null);
+      setParamValueInput("");
+      setLastResolvedUndo(
+        res.resolvedParam ?? {
+          paramName: mp.paramName,
+          whyCritical: mp.whyCritical,
+          askWhom: mp.askWhom,
+          blockingStep: mp.blockingStep,
+          confirmedValue: confirmedValue || undefined,
+        },
+      );
+      completeOnboardingStep("resolvedParam");
+      pushToast(
+        "success",
+        confirmedValue
+          ? `已补齐「${mp.paramName}」：${confirmedValue}，进度条已更新`
+          : `已确认「${mp.paramName}」，进度条已更新`,
+      );
+      await Promise.all([
+        loadProjectsList(),
+        loadProject(project?.id ?? DEFAULT_PROJECT_ID),
+        loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
+        selectVaultNote(currentPaths.background, "structured"),
+      ]);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "补齐参数失败");
+    } finally {
+      setSubmittingParam(false);
+    }
   };
 
-  const shellWidthClass = !isMarkdownMode && projectTab === "verify" ? "is-wide" : "is-narrow";
+  const handleUndoResolvedParam = async () => {
+    if (!lastResolvedUndo) return;
+    const item = lastResolvedUndo;
+    setLastResolvedUndo(null);
+    try {
+      await patchVaultNote({
+        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        path: currentPaths.background,
+        expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
+          ?.version,
+        structuredPatch: {
+          upsertMissingParam: {
+            paramName: item.paramName,
+            whyCritical: item.whyCritical,
+            askWhom: item.askWhom,
+            blockingStep: item.blockingStep,
+          },
+        },
+        reason: `撤销恢复待补参数「${item.paramName}」`,
+      });
+      pushToast("info", `已恢复待补参数「${item.paramName}」`);
+      await Promise.all([
+        loadProjectsList(),
+        loadProject(project?.id ?? DEFAULT_PROJECT_ID),
+        loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
+        selectVaultNote(currentPaths.background, "structured"),
+      ]);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "撤销失败");
+    }
+  };
+
+  const handleLoadDemoVisit = async () => {
+    setLoadingDemoTranscript(true);
+    try {
+      await submitArchiveInput({
+        message: DEMO_SAMPLE_VISIT_TRANSCRIPT,
+      });
+      setActiveNav("chat");
+    } finally {
+      setLoadingDemoTranscript(false);
+    }
+  };
+
+  const shellWidthClass =
+    !isMarkdownMode && normalizedTab === "materials" ? "is-wide" : "is-narrow";
   const requestedPath =
-    projectTab === "verify"
+    normalizedTab === "materials"
       ? currentPaths.facts
-      : projectTab === "drafts"
+      : normalizedTab === "drafts"
         ? currentPaths.progress
         : currentPaths.background;
 
   const currentTabNotePath = vaultOverview?.notes.some((n) => n.path === requestedPath)
     ? requestedPath
     : currentPaths.background;
+
   const renderOverview = () => {
     if (isEmptyProject) {
       return (
         <div className="doc-paper">
           <div className="empty-state-panel">
-            <p className="empty-state-title">项目档案已就绪，等待导入第一份材料</p>
+            <p className="empty-state-title">第 1/5 关：初次摸底 — 等待首份拜访材料</p>
             <p className="muted-copy">
-              你可以直接去 Agent 拖入录音转写、需求表格，或粘贴一段微信沟通记录。Agent
-              会自动梳理项目背景、识别能力边界、列明缺失参数与干系人红线。
+              把录音转写、需求表格或微信聊天记录交给
+              Agent，系统会自动提炼项目进度、能力边界、缺失参数、干系人关系与分口径防呆草稿。
             </p>
             <div className="empty-state-actions">
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
+                disabled={loadingDemoTranscript}
+                onClick={() => void handleLoadDemoVisit()}
+              >
+                <Play size={13} aria-hidden="true" />
+                {loadingDemoTranscript ? "正在载入模拟记录…" : "一键载入模拟拜访记录试玩"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
                 onClick={() => setActiveNav("chat")}
               >
-                <Sparkles size={14} aria-hidden="true" />
-                前往 Agent 导入材料
+                <Sparkles size={14} aria-hidden="true" />去 Agent 粘贴真实材料
               </button>
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
-                onClick={() => {
-                  setVerifySection("boundary");
-                  setProjectTab("verify");
-                }}
+                onClick={() => setProjectTab("boundary")}
               >
-                先看 S2 能力边界与摸底清单
+                先看 S2 能力边界
                 <ArrowRight size={13} aria-hidden="true" />
               </button>
             </div>
@@ -1197,30 +1642,307 @@ export function ProjectVaultView() {
       );
     }
 
-    const actions = roadmap?.actions ?? [];
-    const missingParams = tech?.missingParameters ?? [];
-    const pendingActionCount = actions.filter((a) => !a.completed).length;
+    const pendingActions = actions.filter((a) => !a.completed);
+    const urgencyRank = { urgent: 0, high: 1, normal: 2 } as const;
+    const topAction = [...pendingActions].sort(
+      (a, b) => (urgencyRank[a.urgency] ?? 2) - (urgencyRank[b.urgency] ?? 2),
+    )[0];
+    const draftItems = drafts?.drafts ?? [];
+    const topActionDraft = topAction ? matchDraftForAction(topAction, draftItems) : null;
+
     const conflicts = truth?.conflicts ?? [];
     const crossNoise = truth?.crossProjectNoise ?? [];
     const stakeholders = stakeholder?.stakeholders.length
       ? stakeholder.stakeholders
-      : people.map((p) => ({ ...p, speakerAlias: "" }));
+      : people.filter((p) => p.roleType !== "sales").map((p) => ({ ...p, speakerAlias: "" }));
     const redlines = stakeholder?.communicationRedlines ?? [];
-    const draftItems = drafts?.drafts ?? [];
 
     return (
       <div className="doc-paper">
-        {/* 1. 待办与卡点（进项目第一眼） */}
-        <section className="paper-section">
+        <OnboardingQuestBar compact />
+
+        {/* 1. 3-Second Progress Dashboard: 5-Stage Pipeline + Readiness + Visual Timeline */}
+        <section className="paper-section progress-hero-section">
+          <div className="progress-hero-top">
+            <div>
+              <h2 className="paper-h2">
+                当前关卡：第 {progress.stageIndex}/5 关 · {progress.stageLabel}
+              </h2>
+              <p className="progress-unlock-hint">{progress.unlockHint}</p>
+            </div>
+            <div className="progress-pct-box">
+              <span className="progress-pct-num num-tabular">{progress.readinessPct}%</span>
+              <span className="progress-pct-label">推进就绪度</span>
+            </div>
+          </div>
+
+          <ol className="pipeline-stepper" aria-label="销售推进五阶段进度">
+            {PIPELINE_STAGES.map((stage) => {
+              const isDone = stage.index < progress.stageIndex;
+              const isActive = stage.index === progress.stageIndex;
+              return (
+                <li
+                  key={stage.index}
+                  className={`pipeline-step ${isDone ? "is-done" : ""} ${
+                    isActive ? "is-active" : ""
+                  }`}
+                >
+                  <span className="pipeline-step-dot" aria-hidden="true">
+                    {isDone ? (
+                      <Check size={12} />
+                    ) : (
+                      <span className="num-tabular">{stage.index}</span>
+                    )}
+                  </span>
+                  <span className="pipeline-step-text">
+                    <span className="pipeline-step-name">{stage.label}</span>
+                    <span className="pipeline-step-desc">{stage.shortDesc}</span>
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+
+          <div className="readiness-track" aria-hidden="true">
+            <div className="readiness-fill" style={{ width: `${progress.readinessPct}%` }} />
+          </div>
+
+          {milestones.length > 0 && (
+            <div className="milestone-strip" aria-label="关键时间节点">
+              {milestones.map((ms) => (
+                <div key={ms.id} className={`milestone-chip ${ms.isUrgent ? "is-urgent" : ""}`}>
+                  <span className="milestone-time">
+                    <CalendarClock size={12} aria-hidden="true" />
+                    {ms.timeLabel}
+                  </span>
+                  <span className="milestone-detail">{ms.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 2. Next Best Action Hero Card */}
+        {topAction && (
+          <section className="next-action-hero" aria-label="当前头号任务">
+            <div className="next-action-hero-head">
+              <div className="next-action-hero-badges">
+                <span className="badge badge-danger">当前头号任务</span>
+                <span className="badge badge-neutral">
+                  <CalendarClock size={11} aria-hidden="true" />
+                  {topAction.deadline}
+                </span>
+                <span className="muted-copy">对接：{topAction.targetParty}</span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => void toggleActionItem(topAction.id, true)}
+              >
+                <CheckCircle2 size={14} aria-hidden="true" />
+                标为已完成
+              </button>
+            </div>
+
+            <h3 className="next-action-hero-title">{cleanActionTitle(topAction.title)}</h3>
+            <p className="next-action-hero-desc">{topAction.details}</p>
+
+            <div className="next-action-hero-cta">
+              {topActionDraft ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => openDraftForRecipient(topActionDraft.id)}
+                >
+                  <ShieldCheck size={14} aria-hidden="true" />
+                  查看合规草稿并发送
+                  <ArrowRight size={13} aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() =>
+                    openAgentWithPrompt(
+                      `请帮我推进当前头号任务：「${cleanActionTitle(topAction.title)}」（截止：${topAction.deadline}），给出一份可直接发送的沟通话术与核查要点。`,
+                    )
+                  }
+                >
+                  <Sparkles size={14} aria-hidden="true" />让 Agent 帮我推进
+                </button>
+              )}
+              {topAction.evidence[0] && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    const ev = topAction.evidence[0];
+                    if (ev) void focusEvidenceQuote(ev, topAction.title);
+                  }}
+                >
+                  查对应原话
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* 3. Poka-Yoke Missing Parameters (卡点补参 + 一键撤销) */}
+        <section id="project-missing-params" className="paper-section">
           <div className="paper-section-head">
-            <h2 className="paper-h2">待办与卡点</h2>
+            <h2 className="paper-h2">待补关键参数（卡点）</h2>
             <span className="section-count num-tabular">
-              {pendingActionCount} 项待办 · {missingParams.length} 项卡点
+              {missingParams.length > 0
+                ? `还差 ${missingParams.length} 项解锁下一关`
+                : "已全部补齐"}
             </span>
           </div>
 
-          {actions.length === 0 && missingParams.length === 0 ? (
-            <p className="muted-copy">当前暂无待办事项或缺失参数。</p>
+          {lastResolvedUndo && (
+            <output className="undo-param-banner">
+              <div className="undo-param-text">
+                <CheckCircle2 size={15} className="text-ok shrink-0" aria-hidden="true" />
+                <span>
+                  已补齐「<strong>{lastResolvedUndo.paramName}</strong>」
+                  {lastResolvedUndo.confirmedValue
+                    ? `（已记入：${lastResolvedUndo.confirmedValue}）`
+                    : ""}
+                  ，推进就绪度已更新。
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleUndoResolvedParam()}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                撤销恢复
+              </button>
+            </output>
+          )}
+
+          {missingParams.length === 0 ? (
+            <p className="muted-copy">当前没有阻塞报价或研发评估的缺失参数。</p>
+          ) : (
+            <div className="compact-list-rows">
+              {missingParams.map((mp) => {
+                const rowId = `mp-${mp.id}`;
+                const expanded = expandedRowIds.has(rowId);
+                const isFilling = fillingParamId === mp.id;
+                const firstEvidence = mp.evidence[0];
+
+                return (
+                  <div
+                    key={mp.id}
+                    className={`compact-expand-row ${expanded || isFilling ? "is-open" : ""}`}
+                  >
+                    <div className="compact-row-bar">
+                      <button
+                        type="button"
+                        className="compact-row-trigger"
+                        aria-expanded={expanded}
+                        onClick={() => toggleRow(rowId)}
+                      >
+                        <span className="badge badge-warn shrink-0">待补卡点</span>
+                        <span className="compact-row-title">{mp.paramName}</span>
+                        <span className="muted-copy shrink-0">问 {mp.askWhom}</span>
+                        <ChevronRight
+                          size={14}
+                          className={`disclosure-caret ${expanded ? "is-open" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </button>
+
+                      {!isFilling && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm shrink-0"
+                          onClick={() => {
+                            setFillingParamId(mp.id);
+                            setParamValueInput("");
+                          }}
+                        >
+                          <PencilLine size={13} aria-hidden="true" />
+                          填入数值
+                        </button>
+                      )}
+                    </div>
+
+                    {isFilling && (
+                      <div className="inline-param-fill-box">
+                        <input
+                          type="text"
+                          className="input"
+                          aria-label={`填入「${mp.paramName}」确认结果`}
+                          placeholder="输入确认结果（例如：实测 12 米 / 已确认无异常），留空也可直接标记已核实…"
+                          value={paramValueInput}
+                          onChange={(e) => setParamValueInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") void handleConfirmMissingParam(mp);
+                            if (e.key === "Escape") setFillingParamId(null);
+                          }}
+                        />
+                        <div className="inline-param-fill-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            disabled={submittingParam}
+                            onClick={() => void handleConfirmMissingParam(mp)}
+                          >
+                            <CheckCircle2 size={13} aria-hidden="true" />
+                            {submittingParam ? "保存中…" : "确认补齐"}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setFillingParamId(null)}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {expanded && (
+                      <div className="compact-row-detail">
+                        <p className="muted-copy">为什么关键：{mp.whyCritical}</p>
+                        <span className="action-item-meta">
+                          阻塞环节：{mp.blockingStep} · 追问对象：
+                          <WikilinkText text={`[[${mp.askWhom}]]`} />
+                        </span>
+                        {firstEvidence && (
+                          <div className="evidence-link-row">
+                            <button
+                              type="button"
+                              className="anchor-jump-btn"
+                              onClick={() => void focusEvidenceQuote(firstEvidence, mp.paramName)}
+                            >
+                              <span>查原话</span>
+                              <ArrowUpRight size={12} aria-hidden="true" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 4. Full Action Checklist */}
+        <section className="paper-section">
+          <div className="paper-section-head">
+            <h2 className="paper-h2">全部行动清单</h2>
+            <span className="section-count num-tabular">
+              已完成 {completedActionsCount} / {actions.length} 项
+            </span>
+          </div>
+
+          {actions.length === 0 ? (
+            <p className="muted-copy">当前暂无待办事项。</p>
           ) : (
             <div className="compact-list-rows">
               {actions.map((action) => {
@@ -1231,6 +1953,7 @@ export function ProjectVaultView() {
                   projectsList,
                   project?.id,
                 );
+                const matchedDraft = matchDraftForAction(action, draftItems);
                 const firstEvidence = action.evidence[0];
 
                 return (
@@ -1245,7 +1968,7 @@ export function ProjectVaultView() {
                         type="checkbox"
                         className="compact-row-check"
                         checked={action.completed}
-                        aria-label={`完成待办：${action.title}`}
+                        aria-label={`完成待办：${cleanActionTitle(action.title)}`}
                         onChange={(e) => void toggleActionItem(action.id, e.target.checked)}
                       />
                       <button
@@ -1257,7 +1980,7 @@ export function ProjectVaultView() {
                         {action.category === "cross_project" && (
                           <span className="badge badge-warn shrink-0">跨项目分流</span>
                         )}
-                        <span className="compact-row-title">{action.title}</span>
+                        <span className="compact-row-title">{cleanActionTitle(action.title)}</span>
                         <span
                           className={`badge shrink-0 ${
                             action.urgency === "urgent" ? "badge-danger" : "badge-neutral"
@@ -1280,8 +2003,18 @@ export function ProjectVaultView() {
                           <WikilinkText text={`[[${action.owner}]]`} /> · 对接：{action.targetParty}
                           {action.dependsOn ? ` · 前置依赖：${action.dependsOn}` : ""}
                         </span>
-                        {(linkedOtherProj || firstEvidence) && (
+                        {(matchedDraft || linkedOtherProj || firstEvidence) && (
                           <div className="evidence-link-row">
+                            {matchedDraft && (
+                              <button
+                                type="button"
+                                className="anchor-jump-btn"
+                                onClick={() => openDraftForRecipient(matchedDraft.id)}
+                              >
+                                <span>对应草稿</span>
+                                <ArrowRight size={12} aria-hidden="true" />
+                              </button>
+                            )}
                             {linkedOtherProj && (
                               <button
                                 type="button"
@@ -1300,65 +2033,10 @@ export function ProjectVaultView() {
                                 className="anchor-jump-btn"
                                 onClick={() => void focusEvidenceQuote(firstEvidence, action.title)}
                               >
-                                <span>原话</span>
+                                <span>查原话</span>
                                 <ArrowUpRight size={12} aria-hidden="true" />
                               </button>
                             )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {missingParams.map((mp) => {
-                const rowId = `mp-${mp.id}`;
-                const expanded = expandedRowIds.has(rowId);
-                const firstEvidence = mp.evidence[0];
-                return (
-                  <div key={mp.id} className={`compact-expand-row ${expanded ? "is-open" : ""}`}>
-                    <div className="compact-row-bar">
-                      <button
-                        type="button"
-                        className="compact-row-trigger"
-                        aria-expanded={expanded}
-                        onClick={() => toggleRow(rowId)}
-                      >
-                        <span className="badge badge-warn shrink-0">待补卡点</span>
-                        <span className="compact-row-title">{mp.paramName}</span>
-                        <ChevronRight
-                          size={14}
-                          className={`disclosure-caret ${expanded ? "is-open" : ""}`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm shrink-0"
-                        onClick={() => void handleResolveMissing(mp.paramName)}
-                      >
-                        <CheckCircle2 size={13} aria-hidden="true" />
-                        已确认
-                      </button>
-                    </div>
-                    {expanded && (
-                      <div className="compact-row-detail">
-                        <p className="muted-copy">影响：{mp.whyCritical}</p>
-                        <span className="action-item-meta">
-                          阻塞环节：{mp.blockingStep} · 追问：
-                          <WikilinkText text={`[[${mp.askWhom}]]`} />
-                        </span>
-                        {firstEvidence && (
-                          <div className="evidence-link-row">
-                            <button
-                              type="button"
-                              className="anchor-jump-btn"
-                              onClick={() => void focusEvidenceQuote(firstEvidence, mp.paramName)}
-                            >
-                              <span>原话</span>
-                              <ArrowUpRight size={12} aria-hidden="true" />
-                            </button>
                           </div>
                         )}
                       </div>
@@ -1370,44 +2048,32 @@ export function ProjectVaultView() {
           )}
         </section>
 
-        {/* 2. 项目进展（含原项目卡 vs 拜访后实情 & 双层报价隔离） */}
+        {/* 5. Visit Changes & Business Summary */}
         {truth && (
           <section className="paper-section">
             <div className="paper-section-head">
-              <h2 className="paper-h2">项目进展</h2>
-              <div className="progress-head-badges">
-                <span className="badge badge-neutral">{truth.projectStage}</span>
-                {project?.channelOrg ? (
-                  <span className="badge badge-channel">渠道协同 · 双层报价隔离</span>
-                ) : (
-                  <span className="badge badge-neutral">业主直签</span>
-                )}
-              </div>
+              <h2 className="paper-h2">拜访核心变化与口径摘要</h2>
+              <span className="section-count">
+                {project?.channelOrg ? "渠道协同 · 双层口径隔离" : "业主直签"}
+              </span>
             </div>
 
             <p className="lead-summary">{truth.summary}</p>
-            <FactLinks />
 
-            <dl className="brief-kv-grid">
-              <div className="meta-dl-item">
-                <dt>预算与商务口径</dt>
-                <dd>{truth.budgetStatus}</dd>
-              </div>
-              <div className="meta-dl-item">
-                <dt>关键推进节点</dt>
-                <dd>{truth.timelineOverview}</dd>
-              </div>
-            </dl>
+            <div className="budget-strip-box">
+              <span className="budget-strip-label">预算与报价口径</span>
+              <span className="budget-strip-value">{truth.budgetStatus}</span>
+            </div>
 
             {project?.channelOrg && (
               <div className="isolation-callout-strip">
                 <ShieldAlert size={14} aria-hidden="true" />
                 <span>
-                  本项目存在渠道代理（<strong>{project.channelOrg}</strong>
-                  ），对外须执行双层报价与口径隔离
+                  存在渠道代理（<strong>{project.channelOrg}</strong>
+                  ），须严格执行双层口径隔离
                   {ownerForbiddenTerms.length > 0
                     ? `，对业主严禁混入：${ownerForbiddenTerms.slice(0, 3).join("、")}`
-                    : "，未经业主确认的代理估价与框架清单不得直接对业主复述"}
+                    : "，未经业主确认的代理估价不得直接对业主复述"}
                   。
                 </span>
               </div>
@@ -1416,7 +2082,7 @@ export function ProjectVaultView() {
             {(conflicts.length > 0 || crossNoise.length > 0) && (
               <div className="calibration-block">
                 <div className="sub-block-head">
-                  <h3 className="paper-h3">原记录 vs 拜访后实情</h3>
+                  <h3 className="paper-h3">原记录 vs 拜访后核实</h3>
                   <span className="section-count num-tabular">
                     {conflicts.length + crossNoise.length} 项纠偏与隔离
                   </span>
@@ -1533,11 +2199,23 @@ export function ProjectVaultView() {
           </section>
         )}
 
-        {/* 3. 参与人员 */}
+        {/* 6. Stakeholders Quick Roster + Jump to Faction Graph */}
         <section className="paper-section">
           <div className="paper-section-head">
-            <h2 className="paper-h2">参与人员</h2>
-            <span className="section-count num-tabular">{stakeholders.length} 位干系人</span>
+            <h2 className="paper-h2">参与干系人</h2>
+            <div className="progress-head-badges">
+              <span className="section-count num-tabular">{stakeholders.length} 位关键人</span>
+              {project?.id && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void openPeopleGraphForProject(project.id)}
+                >
+                  <Network size={13} aria-hidden="true" />
+                  在阵营关系网查看
+                </button>
+              )}
+            </div>
           </div>
 
           {currentProjectId && vaultOverview?.project.id === currentProjectId && (
@@ -1615,7 +2293,7 @@ export function ProjectVaultView() {
                         className="btn btn-ghost btn-sm shrink-0 stakeholder-draft-btn"
                         onClick={() => openDraftForRecipient(matchedDraft.id)}
                       >
-                        沟通草稿
+                        发消息草稿
                         <ArrowRight size={13} aria-hidden="true" />
                       </button>
                     )}
@@ -1637,12 +2315,13 @@ export function ProjectVaultView() {
           <DraftEditorPanel
             drafts={draftItems}
             redlines={stakeholder?.communicationRedlines ?? []}
+            actions={actions}
           />
         ) : (
           <div className="empty-state-panel">
             <p className="empty-state-title">暂无隔离沟通草稿</p>
             <p className="muted-copy">
-              前往 Agent 导入拜访材料后，会自动按业主、渠道代理和内部团队生成隔离口径草稿。
+              前往 Agent 导入拜访材料后，会自动按业主、渠道代理和内部团队生成通过安全盾体检的草稿。
             </p>
             <button
               type="button"
@@ -1658,62 +2337,47 @@ export function ProjectVaultView() {
     );
   };
 
-  const renderVerifyTab = () => {
-    const capCount = tech?.capabilityItems.length ?? 0;
-    const knowledgeCount = (tech?.asrCorrections.length ?? 0) + knowledgeInfo.cards.length;
-    const materialCount = vaultOverview?.materials.length ?? 0;
-
+  const renderBoundaryTab = () => {
     return (
-      <div className="verify-tab-shell">
-        <div className="verify-subnav-bar">
-          <div className="seg-group verify-seg-group" role="tablist" aria-label="材料与核查子视图">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={verifySection === "boundary"}
-              className={`seg-tab ${verifySection === "boundary" ? "seg-tab--active" : ""}`}
-              onClick={() => setVerifySection("boundary")}
-            >
-              <span>S2 能力与归口</span>
-              <span className="tab-count num-tabular">{capCount}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={verifySection === "knowledge"}
-              className={`seg-tab ${verifySection === "knowledge" ? "seg-tab--active" : ""}`}
-              onClick={() => setVerifySection("knowledge")}
-            >
-              <span>技术与业务知识</span>
-              <span className="tab-count num-tabular">{knowledgeCount}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={verifySection === "materials"}
-              className={`seg-tab ${verifySection === "materials" ? "seg-tab--active" : ""}`}
-              onClick={() => setVerifySection("materials")}
-            >
-              <span>原始材料与核查</span>
-              <span className="tab-count num-tabular">{materialCount} 份</span>
-            </button>
-          </div>
-        </div>
+      <div className="boundary-flat-stack">
+        <CapabilityBoundaryPanel
+          capabilityItems={tech?.capabilityItems ?? []}
+          onJumpQuote={(q, hint) => void focusEvidenceQuote(q, hint)}
+        />
 
-        {verifySection === "boundary" ? (
-          <CapabilityBoundaryPanel
-            capabilityItems={tech?.capabilityItems ?? []}
-            onJumpQuote={(q, hint) => void focusEvidenceQuote(q, hint)}
-          />
-        ) : verifySection === "knowledge" ? (
-          <SalesTechKnowledgePanel
-            project={project}
-            asrCorrections={tech?.asrCorrections ?? []}
-            onJumpQuote={(q, hint) => void focusEvidenceQuote(q, hint)}
-          />
-        ) : (
-          <VerificationSplitView />
-        )}
+        <div className="knowledge-drawer-card">
+          <button
+            type="button"
+            className="knowledge-drawer-toggle"
+            aria-expanded={knowledgeExpanded}
+            onClick={() => setKnowledgeExpanded((v) => !v)}
+          >
+            <span className="knowledge-drawer-left">
+              <BookOpen size={15} aria-hidden="true" />
+              <strong>行业避坑与现场术语小抄</strong>
+              <span className="badge badge-neutral num-tabular">{knowledgeCount} 条速查</span>
+              <span className="muted-copy">{knowledgeInfo.sceneLabel}</span>
+            </span>
+            <span className="knowledge-drawer-cta">
+              <span>{knowledgeExpanded ? "收起小抄" : "展开查看"}</span>
+              {knowledgeExpanded ? (
+                <ChevronDown size={14} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={14} aria-hidden="true" />
+              )}
+            </span>
+          </button>
+
+          {knowledgeExpanded && (
+            <div className="knowledge-drawer-body">
+              <SalesTechKnowledgePanel
+                project={project}
+                asrCorrections={tech?.asrCorrections ?? []}
+                onJumpQuote={(q, hint) => void focusEvidenceQuote(q, hint)}
+              />
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -1733,16 +2397,22 @@ export function ProjectVaultView() {
                 <span>所有项目</span>
               </button>
               <span className="project-switcher-code num-tabular">{project?.code}</span>
-              {project?.currentStage && (
-                <span className="badge badge-neutral">{project.currentStage}</span>
-              )}
+              <span className="badge badge-owner num-tabular">
+                第 {progress.stageIndex}/5 关 · {progress.stageLabel}
+              </span>
             </div>
 
             <div className="project-detail-actions">
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
-                onClick={() => setActiveNav("chat")}
+                onClick={() =>
+                  openAgentWithPrompt(
+                    missingParams[0]
+                      ? `请围绕「${project?.name ?? ""}」当前卡点「${missingParams[0].paramName}」，帮我整理向 ${missingParams[0].askWhom} 追问的简洁话术。`
+                      : `请总结「${project?.name ?? ""}」当前最紧急的推进事项与风险提醒。`,
+                  )
+                }
               >
                 <Sparkles size={13} aria-hidden="true" />
                 交给 Agent 整理
@@ -1820,26 +2490,36 @@ export function ProjectVaultView() {
             <nav className="vault-module-bar is-detail" aria-label="项目详情视图">
               <button
                 type="button"
-                className={`vault-module-tab ${projectTab === "overview" ? "active" : ""}`}
+                className={`vault-module-tab ${normalizedTab === "overview" ? "active" : ""}`}
                 onClick={() => setProjectTab("overview")}
               >
-                项目概览
+                项目进度
               </button>
               <button
                 type="button"
-                className={`vault-module-tab ${projectTab === "drafts" ? "active" : ""}`}
+                className={`vault-module-tab ${normalizedTab === "drafts" ? "active" : ""}`}
                 onClick={() => setProjectTab("drafts")}
               >
-                沟通草稿
+                发消息
                 {draftCount > 0 && <span className="tab-count num-tabular">{draftCount}</span>}
               </button>
               <button
                 type="button"
-                className={`vault-module-tab ${projectTab === "verify" ? "active" : ""}`}
-                onClick={() => setProjectTab("verify")}
+                className={`vault-module-tab ${normalizedTab === "boundary" ? "active" : ""}`}
+                onClick={() => setProjectTab("boundary")}
               >
-                材料与核查
-                {verifyCount > 0 && <span className="tab-count num-tabular">{verifyCount}</span>}
+                能力边界
+                {capCount > 0 && <span className="tab-count num-tabular">{capCount}</span>}
+              </button>
+              <button
+                type="button"
+                className={`vault-module-tab ${normalizedTab === "materials" ? "active" : ""}`}
+                onClick={() => setProjectTab("materials")}
+              >
+                查原话
+                {materialCount > 0 && (
+                  <span className="tab-count num-tabular">{materialCount}</span>
+                )}
               </button>
             </nav>
           )}
@@ -1905,9 +2585,11 @@ export function ProjectVaultView() {
                 onChange={(e) => setRawContent(e.target.value)}
               />
             </div>
-          ) : projectTab === "verify" ? (
-            renderVerifyTab()
-          ) : projectTab === "drafts" ? (
+          ) : normalizedTab === "materials" ? (
+            <VerificationSplitView />
+          ) : normalizedTab === "boundary" ? (
+            renderBoundaryTab()
+          ) : normalizedTab === "drafts" ? (
             renderDraftsTab()
           ) : (
             renderOverview()
@@ -1965,6 +2647,7 @@ export function ProjectVaultView() {
                           <div className="snapshot-head-right">
                             {snap.policyViolationsIntercepted > 0 && (
                               <span className="badge badge-warn num-tabular">
+                                <AlertTriangle size={11} aria-hidden="true" />
                                 拦截 {snap.policyViolationsIntercepted} 次
                               </span>
                             )}

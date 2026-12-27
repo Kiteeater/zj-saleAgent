@@ -30,8 +30,18 @@ export interface LlmOverrideConfig {
 export interface ProjectSummaryResponse {
   stats?: {
     pendingActionCount: number;
+    totalActionCount?: number;
+    completedActionCount?: number;
+    missingParamCount?: number;
+    highConflictCount?: number;
     blockerCount: number;
+    urgentCount?: number;
     materialCount: number;
+    nextDeadline?: string | null;
+    nextActionTitle?: string | null;
+    stageIndex?: number;
+    stageLabel?: string;
+    readinessPct?: number;
     summary: string;
   };
   id: string;
@@ -77,11 +87,30 @@ export interface PersonMentionItem {
   cellRef?: string | null;
 }
 
+export interface PersonManualMemo {
+  text: string;
+  createdAt?: string;
+}
+
+export interface PersonRelatedAction {
+  projectId: string;
+  projectCode: string;
+  projectName: string;
+  id: string;
+  title: string;
+  deadline: string;
+  urgency: "urgent" | "high" | "normal";
+  completed: boolean;
+  targetParty: string;
+}
+
 export interface PersonDetailResponse {
   person: PersonProfile;
   note: VaultNoteDetail | null;
-  relatedDrafts: IsolatedDraftItem[];
+  relatedDrafts: Array<IsolatedDraftItem & { projectId?: string; projectCode?: string }>;
   recentRevisions: VaultRevisionItem[];
+  manualMemos?: PersonManualMemo[];
+  relatedActions?: PersonRelatedAction[];
   recentMentions?: PersonMentionItem[];
 }
 
@@ -99,6 +128,13 @@ export interface PatchVaultNoteResponse {
     hasRedlineAlert: boolean;
     summary: string;
   }>;
+  resolvedParam?: {
+    paramName: string;
+    whyCritical: string;
+    askWhom: string;
+    blockingStep: string;
+    confirmedValue?: string;
+  };
 }
 
 export interface CheckRedlinesResponse {
@@ -511,6 +547,7 @@ export async function fetchPeopleGraph(
     roleType?: PersonRoleType | "";
     onlyUnread?: boolean;
     onlyAlert?: boolean;
+    excludeSales?: boolean;
     q?: string;
   },
   signal?: AbortSignal,
@@ -520,6 +557,7 @@ export async function fetchPeopleGraph(
   if (filters?.roleType) params.set("roleType", filters.roleType);
   if (filters?.onlyUnread) params.set("onlyUnread", "true");
   if (filters?.onlyAlert) params.set("onlyAlert", "true");
+  if (filters?.excludeSales) params.set("excludeSales", "true");
   if (filters?.q?.trim()) params.set("q", filters.q.trim());
 
   const query = params.toString();

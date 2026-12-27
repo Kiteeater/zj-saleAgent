@@ -536,6 +536,8 @@ export function AgentChatView() {
     setShowSettingsModal,
     jumpToPerson,
     jumpToVaultNote,
+    pendingAgentPrompt,
+    consumePendingAgentPrompt,
   } = useWorkspaceStore();
 
   const [inputText, setInputText] = useState("");
@@ -551,6 +553,14 @@ export function AgentChatView() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const draftIdempotencyKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingAgentPrompt) return;
+    const consumed = consumePendingAgentPrompt();
+    if (consumed) {
+      setInputText(consumed);
+    }
+  }, [pendingAgentPrompt, consumePendingAgentPrompt]);
 
   useEffect(() => {
     if (!pendingProjectCreation) return;
