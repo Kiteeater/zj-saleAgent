@@ -19,6 +19,7 @@ import {
   runArchiveExtractionAgent,
 } from "../agent/archive-extractor.js";
 import type { RuntimeLlmSettings } from "../agent/harness-runner.js";
+import { routeAttention } from "../attention.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   type ArchiveJobAttachmentRow,
@@ -129,7 +130,7 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     .orderBy(asc(archiveJobAttachments.ordinal))
     .all()
     .map(toAttachmentItem);
-  return {
+  const job: ArchiveJobItem = {
     id: row.id,
     projectId: row.projectId,
     idempotencyKey: row.idempotencyKey,
@@ -170,6 +171,8 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     updatedAt: row.updatedAt,
     completedAt: row.completedAt,
   };
+  job.attention = routeAttention(job);
+  return job;
 }
 
 function toEventItem(row: ArchiveJobEventRow): ArchiveJobEventItem {

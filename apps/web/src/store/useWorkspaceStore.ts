@@ -1195,6 +1195,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!id) return;
     try {
       const res = await decideBusinessApi(id, taskId, input);
+      window.dispatchEvent(new Event("attention-change"));
       if (seq !== get().projectSwitchSeq) return;
       if (!res.ok) get().pushToast("warn", "基线或人工内容已变化，请展开原话重新比较");
       await Promise.all([

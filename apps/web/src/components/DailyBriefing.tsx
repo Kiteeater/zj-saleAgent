@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AttentionControls } from "./AttentionControls";
 import { AnimatedCollapse, AnimatedNumber } from "./MotionPrimitives";
 import "./DailyBriefing.css";
 
@@ -50,6 +51,31 @@ export function DailyBriefing() {
   const [data, setData] = useState<Report | undefined>(() => lastReport?.data);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
+  const jobs = useWorkspaceStore((s) => s.archiveJobs);
+  useEffect(() => {
+    if (jobs.length) refresh((n) => n + 1);
+    const reload = () => refresh((n) => n + 1);
+    window.addEventListener("attention-change", reload);
+    window.addEventListener("focus", reload);
+    const wakes = jobs.flatMap((j) =>
+      j.attention?.deferred && j.attention.wakeAt ? [j.attention.wakeAt] : [],
+    );
+    const timer = wakes.length
+      ? window.setTimeout(
+          () => {
+            reload();
+            const s = useWorkspaceStore.getState();
+            if (s.project) void s.loadArchiveJobs(s.project.id);
+          },
+          Math.max(500, Math.min(...wakes) - Date.now()),
+        )
+      : undefined;
+    return () => {
+      window.removeEventListener("attention-change", reload);
+      window.removeEventListener("focus", reload);
+      window.clearTimeout(timer);
+    };
+  }, [jobs]);
   const busy = useWorkspaceStore((s) => s.isStreamingChat || s.submittingArchiveJob);
   const projects = useWorkspaceStore((s) => s.projectsList);
   const scope = JSON.stringify(projects.map((p) => p.id).sort());
@@ -183,7 +209,8 @@ export function DailyBriefing() {
                         <small className="daily-row-reason">{item.reason}</small>
                       </summary>
                       <div className="daily-row-detail">
-                        {item.detail && <p>{item.detail}</p>}
+                        {item.attention && <AttentionControls item={item.attention} />}
+                        {!item.attention && item.detail && <p>{item.detail}</p>}
                         {item.citation && <blockquote>「{item.citation.quote}」</blockquote>}
                         <div className="daily-links">
                           <button type="button" disabled={busy} onClick={() => void jump(item)}>

@@ -4,6 +4,7 @@ import {
   type ActionRoadmapPayload,
   ActionSideSchema,
   type AgentTraceEvent,
+  AttentionCommandSchema,
   BusinessCommandSchema,
   type ChatStreamEvent,
   ConfirmArchiveJobInputSchema,
@@ -26,6 +27,7 @@ import {
   runKnowledgeVaultAgent,
 } from "./agent/harness-runner.js";
 import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
+import { allowed, handleAttention } from "./attention.js";
 import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
 import { db, ensureTables, sqlite } from "./db/index.js";
 import {
@@ -238,6 +240,10 @@ function collectUploadedFiles(body: Record<string, unknown>): File[] {
 
 const apiRoutes = new Hono()
   .use("*", cors())
+  .use("/projects/:projectId/*", async (c, next) => {
+    if (!allowed(c.req.param("projectId"))) return c.json({ error: "项目不可用" }, 403);
+    await next();
+  })
   .use("*", async (c, next) => {
     const method = c.req.method.toUpperCase();
     if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
@@ -307,6 +313,7 @@ const apiRoutes = new Hono()
     }
 
     const enriched = list
+      .filter((p) => allowed(p.id))
       .map((p) => {
         const pCards = cardsByProject.get(p.id) ?? [];
         const truthCard = pCards.find((card) => card.cardType === "truth_reconciliation");
@@ -567,7 +574,34 @@ const apiRoutes = new Hono()
     seedSceneC(true);
     return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
   })
-  .get("/actions", (c) => c.json({ items: listSalesActions() }))
+  .get("/actions", (c) => {
+    const items = listSalesActions().filter((i) => allowed(i.projectId));
+    const refs = new Map(
+      [...new Set(items.map((i) => i.projectId))]
+        .filter(attentionEnabled)
+        .flatMap((id) =>
+          listArchiveJobs(id).flatMap((j) =>
+            j.attention?.actionId ? [[`${id}:${j.attention.actionId}`, j.attention] as const] : [],
+          ),
+        ),
+    );
+    return c.json({
+      items: items.map((i) => ({ ...i, attention: refs.get(`${i.projectId}:${i.action.id}`) })),
+    });
+  })
+  .post(
+    "/projects/:projectId/archive-jobs/:taskId/attention",
+    zValidator("json", AttentionCommandSchema),
+    (c) => {
+      const { projectId, taskId } = c.req.param();
+      const attention = handleAttention(projectId, taskId, c.req.valid("json"), () =>
+        getArchiveJob(projectId, taskId),
+      );
+      return attention
+        ? c.json({ attention })
+        : c.json({ error: "事项已变化或即将到期，请重新核对" }, 409);
+    },
+  )
   .patch(
     "/projects/:projectId/actions/:actionId",
     zValidator("json", patchActionBodySchema),

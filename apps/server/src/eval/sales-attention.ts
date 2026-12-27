@@ -181,6 +181,77 @@ try {
     }
   }
   console.log("SA-01 passed");
+  if (process.argv[2] === "SA-04") {
+    const id = base.split("/")[1];
+    process.env.SALES_ATTENTION_PROJECT = id;
+    process.env.SALES_ATTENTION_SCOPE = id;
+    const list = async () =>
+      (await api(base)).jobs.map((j: unknown) =>
+        ArchiveJobItemSchema.parse(j),
+      ) as (typeof budget)[];
+    const brief = async () => {
+      const today = Date.parse("2026-12-27");
+      const r = await app.request(
+        `/api/daily-briefing?${new URLSearchParams({ day: "2026-12-27", today: String(today), yesterday: String(today - 86400000), scope: JSON.stringify([id, other.split("/")[1]]) })}`,
+      );
+      const data = await r.json();
+      assert.equal(data.projectCount, 1);
+      return data.items as { attention?: typeof budget.attention }[];
+    };
+    await api(other, undefined, 403);
+    const jobs = await list();
+    for (const level of ["decision", "brief", "background", "silent"])
+      assert(
+        jobs.some((j) => j.attention?.level === level),
+        level,
+      );
+    const b = await read(base, budget.id);
+    const a = b.attention;
+    assert(a);
+    const url = `${base}/${budget.id}/attention`;
+    await api(url, { ...a, wakeAt: null });
+    assert.equal((await read(base, budget.id)).attention?.unread, false);
+    const reports = (await brief()).filter((i) => i.attention?.key === a.key);
+    assert.equal(reports.length, 1);
+    assert.equal(reports[0].attention?.unread, false);
+    const wakeAt = Date.now() + 3600000;
+    await api(url, { ...a, wakeAt });
+    assert(!(await brief()).some((i) => i.attention?.key === a.key));
+    const { routeAttention } = await import("../attention.js");
+    assert(routeAttention(await read(base, budget.id), wakeAt + 1)?.unread);
+    const e = b.businessEvents?.find((e) => e.state === "proposed");
+    assert(e);
+    const cmd = { base: e.base, eventId: e.id, action: "accept", key: "one", reason: "核对预算" };
+    const result = await api(`${base}/${b.id}/decide`, cmd);
+    await api(url, { ...a, wakeAt }, 409);
+    await api(`${base}/${b.id}/undo`, {
+      ...cmd,
+      action: "undo",
+      base: result.job.businessEvents[0].base,
+      key: "two",
+    });
+    assert((await read(base, b.id)).attention?.unread);
+    const job = await paste(base, "清理先暂缓，查坝独立推进。");
+    const todo = job.attention;
+    assert.equal(todo?.level, "todo");
+    const actions = (await (await app.request("/api/actions")).json()).items;
+    assert.equal(
+      actions.filter((i: { attention?: typeof todo }) => i.attention?.key === todo?.key).length,
+      1,
+    );
+    await api(`${base}/${job.id}/attention`, { ...todo, wakeAt });
+    const updated = await app.request(`/api/projects/${id}/actions/${todo?.actionId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ deadline: "2000-01-01" }),
+    });
+    assert.equal(updated.status, 200);
+    const overdue = (await read(base, job.id)).attention;
+    assert(overdue?.urgent && overdue.primary && overdue.unread);
+    await api(`${base}/${job.id}/attention`, { ...overdue, wakeAt }, 409);
+    assert((await brief()).some((i) => i.attention?.key === todo?.key));
+    console.log("SA-04 passed");
+  }
   if (process.argv[2] === "SA-02") {
     process.env.SALES_ATTENTION_PROJECT = base.split("/")[1];
     const projectId = base.split("/")[1];

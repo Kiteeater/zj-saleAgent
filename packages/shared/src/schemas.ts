@@ -763,7 +763,35 @@ export const BusinessEventSchema = z.object({
   state: z.enum(["proposed", "published", "accepted", "rejected", "undone"]),
 });
 export type BusinessEvent = z.infer<typeof BusinessEventSchema>;
+export const AttentionCommandSchema = z.object({
+  key: z.string(),
+  base: z.string(),
+  wakeAt: z.number().int().positive().nullable(),
+});
+export type AttentionCommand = z.infer<typeof AttentionCommandSchema>;
+export const AttentionSchema = AttentionCommandSchema.extend({
+  projectId: z.string(),
+  taskId: z.string(),
+  level: z.enum(["silent", "background", "brief", "todo", "decision"]),
+  reason: z.string(),
+  deadline: z.number().nullable(),
+  actionId: z.string().optional(),
+  urgent: z.boolean(),
+  unread: z.boolean(),
+  deferred: z.boolean(),
+  primary: z.boolean(),
+});
+export type Attention = z.infer<typeof AttentionSchema>;
 export const ArchiveImpactPlanSchema = z.object({
+  attentionState: z
+    .object({
+      base: z.string(),
+      wakeAt: z.number().nullable(),
+      urgent: z.boolean(),
+      actor: z.string(),
+      at: z.number(),
+    })
+    .optional(),
   decisions: z
     .array(
       BusinessCommandSchema.extend({
@@ -824,6 +852,7 @@ export const ArchiveJobResultSummarySchema = z.object({
 export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
 
 export const ArchiveJobItemSchema = z.object({
+  attention: AttentionSchema.optional(),
   businessEvents: z.array(BusinessEventSchema).optional(),
   id: z.string(),
   projectId: z.string(),

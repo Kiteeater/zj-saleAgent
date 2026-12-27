@@ -753,3 +753,16 @@ export async function fetchChatMessages(projectId: string, signal?: AbortSignal)
   }
   return (await res.json()) as { messages: ChatMessage[] };
 }
+
+export async function updateAttention(
+  item: import("@cangting/shared").Attention,
+  wakeAt: number | null,
+) {
+  const res = await apiClient.api.projects[":projectId"]["archive-jobs"][":taskId"].attention.$post(
+    {
+      param: { projectId: item.projectId, taskId: item.taskId },
+      json: { key: item.key, base: item.base, wakeAt },
+    },
+  );
+  if (!res.ok) throw new Error("更新失败");
+}

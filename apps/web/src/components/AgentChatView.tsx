@@ -21,6 +21,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AttentionControls } from "./AttentionControls";
 import { DailyBriefing } from "./DailyBriefing";
 import { AnimatedCollapse, EASE_OUT } from "./MotionPrimitives";
 import { WikilinkText } from "./WikilinkText";
@@ -271,6 +272,9 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
         <span className="chat-time num-tabular">{formatClock(job.updatedAt)}</span>
       </div>
 
+      {job.attention && ["brief", "decision", "todo"].includes(job.attention.level) && (
+        <AttentionControls item={job.attention} />
+      )}
       {job.supplementNote && (
         <div className="archive-supplement-banner">
           <strong>补充说明（不计为证据原文）：</strong>

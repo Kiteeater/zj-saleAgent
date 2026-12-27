@@ -901,7 +901,7 @@ export function buildArchiveImpactPlan(params: {
 }
 
 export function attentionEnabled(projectId: string) {
-  return process.env.SALES_ATTENTION_PROJECT === projectId;
+  return process.env.SALES_ATTENTION_PROJECT?.split(",").includes(projectId) === true;
 }
 
 type Statement = ArchiveExtractionOutput["facts"][number];

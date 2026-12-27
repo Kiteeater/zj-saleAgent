@@ -1,11 +1,13 @@
 import {
   type ActionRoadmapPayload,
+  type Attention,
   type ChatCitationItem,
   type TruthReconciliationPayload,
   actionDate,
 } from "@cangting/shared";
 import { and, desc, eq, gte, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
+import { allowed } from "./attention.js";
 import { db } from "./db/index.js";
 import {
   knowledgeCards,
@@ -14,6 +16,7 @@ import {
   structuredFacts,
   vaultRevisions,
 } from "./db/schema.js";
+import { listArchiveJobs } from "./vault/archive-jobs.js";
 import { attentionEnabled, resolveStrictEvidenceQuote } from "./vault/impact-planner.js";
 
 export const briefingWindow = z
@@ -38,6 +41,7 @@ export const briefingWindow = z
 
 type Kind = "urgent" | "follow" | "change";
 type Item = {
+  attention?: Attention;
   projectId: string;
   project: string;
   kind: Kind;
@@ -75,11 +79,22 @@ export function dailyBriefing({
   const scope = db
     .select({ id: projects.id, name: projects.name })
     .from(projects)
-    .where(inArray(projects.id, requested))
+    .where(inArray(projects.id, requested.filter(allowed)))
     .all();
   const names = new Map(scope.map((p) => [p.id, p.name]));
   const ids = [...names.keys()];
   const rows: (Item & { rank: number; order: string })[] = [];
+  const receipts = ids
+    .filter(attentionEnabled)
+    .flatMap((id) => listArchiveJobs(id))
+    .filter((j) => j.attention);
+  const refs = new Map(
+    receipts.flatMap((j) =>
+      j.attention?.actionId
+        ? [[`${j.projectId}:${j.attention.actionId}`, j.attention] as const]
+        : [],
+    ),
+  );
   const actionIds = new Set<string>();
   const actionTitles = new Set<string>();
   const todoTitles = new Set<string>();
@@ -93,6 +108,7 @@ export function dailyBriefing({
     evidence: ChatCitationItem[] = [],
     order = "~",
     actionId?: string,
+    attention?: Attention,
   ) {
     const project = names.get(projectId);
     if (!project || !title.trim()) return;
@@ -125,7 +141,9 @@ export function dailyBriefing({
         break;
       }
     }
+    if (attention && !attention.primary && rank > 1) return;
     rows.push({
+      attention,
       projectId,
       project,
       kind: rank < 4 ? "urgent" : rank < 6 ? "follow" : "change",
@@ -179,6 +197,7 @@ export function dailyBriefing({
           a.evidence,
           due ?? undefined,
           todo ? a.id : undefined,
+          refs.get(`${id}:${a.id}`),
         );
       }
     } else {
@@ -223,16 +242,7 @@ export function dailyBriefing({
         add(f.projectId, 5, f.title, "待补信息", f.statement, f.evidenceJson);
       continue;
     }
-    if (f.category === "confirmed_fact") {
-      if (!attentionEnabled(f.projectId)) continue;
-      if (
-        f.predicate === "业务原话/现场风险" ||
-        f.predicate === "业务原话/清理范围" ||
-        (f.predicate.startsWith("业务原话/新上限") && f.status === "pending")
-      )
-        add(f.projectId, 3, f.title, "变化待核", f.statement, f.evidenceJson);
-      continue;
-    }
+    if (f.category === "confirmed_fact") continue;
     const action = f.category === "confirmed_action";
     if (
       action &&
@@ -252,6 +262,24 @@ export function dailyBriefing({
       f.evidenceJson,
     );
   }
+  const announced = new Set<string>();
+  for (const job of receipts) {
+    const item = job.attention;
+    if (!item?.primary || item.actionId || announced.has(item.key)) continue;
+    const event = job.businessEvents?.find((e) => e.id === item.key);
+    announced.add(item.key);
+    add(
+      job.projectId,
+      item.level === "decision" ? 2 : 6,
+      item.level === "decision" ? "待确认" : (event?.after.basis ?? "项目变化"),
+      item.reason,
+      item.reason,
+      event?.after.evidence,
+      undefined,
+      undefined,
+      item,
+    );
+  }
   const versions = db
     .select()
     .from(vaultRevisions)
@@ -266,7 +294,16 @@ export function dailyBriefing({
     .all();
   const seen = new Set<string>();
   for (const v of versions) {
-    if (!v.projectId) continue;
+    if (
+      !v.projectId ||
+      receipts.some(
+        (j) =>
+          j.projectId === v.projectId &&
+          j.publishedRevisionId &&
+          j.publishedRevisionId === v.revisionId,
+      )
+    )
+      continue;
     const k = key(v.projectId, v.notePath);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -292,9 +329,11 @@ export function dailyBriefing({
       a.project.localeCompare(b.project, "zh") ||
       a.title.localeCompare(b.title, "zh"),
   )) {
-    const k = item.actionId
-      ? key(item.projectId, `待办${item.actionId}`)
-      : key(item.projectId, (item.kind === "change" ? "版本" : "事项") + item.title);
+    const k =
+      item.attention?.key ??
+      (item.actionId
+        ? key(item.projectId, `待办${item.actionId}`)
+        : key(item.projectId, (item.kind === "change" ? "版本" : "事项") + item.title));
     if (unique.has(k)) continue;
     unique.add(k);
     items.push(item);
