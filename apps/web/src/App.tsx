@@ -1,4 +1,16 @@
-import { Compass, FileText, Loader2, RotateCcw, Search, Settings, User, X } from "lucide-react";
+import {
+  ChevronRight,
+  Compass,
+  FileText,
+  Loader2,
+  Moon,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  User,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AgentChatView } from "./components/AgentChatView";
 import { ObsidianRail } from "./components/ObsidianRail";
@@ -6,6 +18,64 @@ import { PeopleGraphView } from "./components/PeopleGraphView";
 import { ProjectVaultView } from "./components/ProjectVaultView";
 import { SettingsModal } from "./components/SettingsModal";
 import { PROJECT_NOTE_PATHS, useWorkspaceStore } from "./store/useWorkspaceStore";
+
+function readThemePref(): string | null {
+  try {
+    return localStorage.getItem("cangting_theme");
+  } catch {
+    return null;
+  }
+}
+
+function saveThemePref(theme: "light" | "dark") {
+  try {
+    localStorage.setItem("cangting_theme", theme);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function ThemeButton() {
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = readThemePref();
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => {
+      if (!readThemePref()) {
+        setTheme(media.matches ? "dark" : "light");
+      }
+    };
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  const dark = theme === "dark";
+  const label = dark ? "切换浅色模式" : "切换深色模式";
+
+  return (
+    <button
+      type="button"
+      className="nav-tool"
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        const next = dark ? "light" : "dark";
+        saveThemePref(next);
+        setTheme(next);
+      }}
+    >
+      {dark ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+    </button>
+  );
+}
 
 export function App() {
   const {
@@ -18,7 +88,10 @@ export function App() {
     globalSearchQuery,
     globalSearchHits,
     isSearchingVault,
+    toasts,
+    dismissToast,
     loadWorkspaceAll,
+    setActiveNav,
     setShowSettingsModal,
     resetDemoProject,
     runGlobalSearch,
@@ -30,6 +103,7 @@ export function App() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     void loadWorkspaceAll("scene-c-yanhu");
@@ -41,39 +115,52 @@ export function App() {
         setSearchOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      }
+    };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
   }, []);
 
   const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
-  const effectiveModel = llmOverride.model || health?.model || "未配置模型";
+  const effectiveModel = llmOverride.model || health?.model || "离线解析态";
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <div className="brand-mark">
-            <span className="brand-icon" aria-hidden="true">
+          <button
+            type="button"
+            className="brand-mark"
+            aria-label="沧汀 Vault 首页"
+            onClick={() => setActiveNav("people")}
+          >
+            <span className="brand-emblem" aria-hidden="true">
               <Compass size={16} />
             </span>
-            <span className="brand-name">沧汀 Vault</span>
-          </div>
-
-          {project && (
-            <div className="project-pill">
-              <span className="project-code num-tabular">{project.code}</span>
-              <span className="project-pill-name">{project.name}</span>
-            </div>
-          )}
+            <span className="brand-wordmark">
+              <span className="brand-title">沧汀 Vault</span>
+              <span className="brand-tag">Obsidian</span>
+            </span>
+          </button>
         </div>
 
         <div ref={searchWrapRef} className="global-search-wrap">
           <Search size={14} className="global-search-icon" aria-hidden="true" />
           <input
+            ref={searchInputRef}
             type="search"
             className="global-search-input"
             aria-label="全局检索 Vault 笔记、对话原句和人物"
-            placeholder="搜索笔记、原对话、[[人物]]（支持栏屋山↔拦污栅）…"
+            placeholder="检索笔记、原始对话、[[人物]]（支持栏屋山↔拦污栅）…"
             value={globalSearchQuery}
             onFocus={() => setSearchOpen(true)}
             onChange={(e) => {
@@ -87,6 +174,7 @@ export function App() {
               }
             }}
           />
+          {!globalSearchQuery && <kbd className="global-search-kbd">⌘K</kbd>}
           {globalSearchQuery && (
             <button
               type="button"
@@ -127,9 +215,9 @@ export function App() {
                   >
                     <div className="search-hit-top">
                       {hit.kind === "person" ? (
-                        <User size={12} aria-hidden="true" />
+                        <User size={13} aria-hidden="true" />
                       ) : (
-                        <FileText size={12} aria-hidden="true" />
+                        <FileText size={13} aria-hidden="true" />
                       )}
                       <span className="search-hit-title">{hit.title}</span>
                       <span className="badge badge-neutral num-tabular">L{hit.lineStart}</span>
@@ -142,31 +230,26 @@ export function App() {
           )}
         </div>
 
-        <div className="topbar-actions">
-          <span
-            className={`status-pill ${llmReady ? "" : "is-warn"}`}
-            title="DeepSeek Harness 业务沙箱（已禁用 Shell 工具）"
-          >
-            <span className={`status-dot ${llmReady ? "" : "is-warn"}`} aria-hidden="true" />
-            <span className="status-pill-label">
-              {llmReady ? `Harness · ${effectiveModel}` : "离线解析态"}
-            </span>
-          </span>
-
+        <div className="topbar-right">
           <button
             type="button"
-            className="btn btn-sm"
+            className="nav-tool"
             aria-label="模型设置"
-            title="配置 OpenAI 兼容模型接口"
+            title={`模型设置 · ${llmReady ? `Harness · ${effectiveModel}` : "离线解析态（点击配置 API Key）"}`}
             onClick={() => setShowSettingsModal(true)}
           >
-            <Settings size={14} aria-hidden="true" />
-            <span className="btn-label-desktop">模型设置</span>
+            <SlidersHorizontal size={17} aria-hidden="true" />
+            <span
+              className={`nav-tool-dot ${llmReady ? "nav-tool-dot--ok" : "nav-tool-dot--warn"}`}
+              aria-hidden="true"
+            />
           </button>
+
+          <ThemeButton />
 
           <button
             type="button"
-            className="btn btn-sm"
+            className="nav-tool"
             aria-label="重置演示"
             title="恢复场景 C 初始演示数据"
             onClick={() => {
@@ -175,9 +258,23 @@ export function App() {
               }
             }}
           >
-            <RotateCcw size={14} aria-hidden="true" />
-            <span className="btn-label-desktop">重置演示</span>
+            <RotateCcw size={16} aria-hidden="true" />
           </button>
+
+          <span className="brand-divider" aria-hidden="true" />
+
+          {project && (
+            <button
+              type="button"
+              className="nav-project"
+              title={`进入项目文件库 · ${project.code} ${project.name}`}
+              onClick={() => setActiveNav("projects")}
+            >
+              <span className="nav-project-code num-tabular">{project.code}</span>
+              <span className="nav-project-name">{project.name}</span>
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </header>
 
@@ -203,6 +300,21 @@ export function App() {
       </div>
 
       <SettingsModal />
+
+      {toasts.length > 0 && (
+        <output className="toast-stack" aria-live="polite">
+          {toasts.map((toast) => (
+            <button
+              key={toast.id}
+              type="button"
+              className={`toast toast--${toast.kind}`}
+              onClick={() => dismissToast(toast.id)}
+            >
+              {toast.text}
+            </button>
+          ))}
+        </output>
+      )}
     </div>
   );
 }

@@ -28,12 +28,12 @@ interface NodePos {
 }
 
 const DEFAULT_POSITIONS: Record<string, NodePos> = {
-  "proj:scene-c-yanhu": { x: 33, y: 56 },
-  "proj:cross-ct-26110": { x: 83, y: 50 },
-  "person-qiu-zhuren": { x: 18, y: 19 },
+  "proj:scene-c-yanhu": { x: 34, y: 54 },
+  "proj:cross-ct-26110": { x: 78, y: 48 },
+  "person-qiu-zhuren": { x: 18, y: 20 },
   "person-lv-shifu": { x: 18, y: 80 },
-  "person-lin-ke": { x: 56, y: 19 },
-  "person-he-xu": { x: 56, y: 80 },
+  "person-lin-ke": { x: 54, y: 20 },
+  "person-he-xu": { x: 54, y: 80 },
 };
 
 const ROLE_LABELS: Record<PersonRoleType, string> = {
@@ -80,6 +80,7 @@ export function PeopleGraphView() {
     markPersonRead,
     markAllRead,
     jumpToVaultNote,
+    pushToast,
     project,
   } = useWorkspaceStore();
 
@@ -87,9 +88,10 @@ export function PeopleGraphView() {
   const [nodePositions, setNodePositions] = useState<Record<string, NodePos>>(DEFAULT_POSITIONS);
   const [zoom, setZoom] = useState<number>(1);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const dragMovedRef = useRef(false);
   const [searchDraft, setSearchDraft] = useState(graphFilters.q);
-  const [showMarkdown, setShowMarkdown] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<"overview" | "markdown">("overview");
   const [memoInput, setMemoInput] = useState("");
   const [memoStatus, setMemoStatus] = useState<string | null>(null);
   const [savingMemo, setSavingMemo] = useState(false);
@@ -109,7 +111,7 @@ export function PeopleGraphView() {
 
   useEffect(() => {
     if (selectedPersonId === undefined) return;
-    setShowMarkdown(false);
+    setDrawerTab("overview");
     setMemoInput("");
     setMemoStatus(null);
   }, [selectedPersonId]);
@@ -120,6 +122,16 @@ export function PeopleGraphView() {
   const stats = peopleGraph?.stats ?? { totalPeople: 0, unreadCount: 0, redlineAlertCount: 0 };
 
   const resolvePos = (id: string, idx = 0): NodePos => nodePositions[id] ?? getInitialPos(id, idx);
+
+  const focusNodeId = hoveredNodeId ?? selectedPersonId;
+  const connectedNodeIds = new Set<string>();
+  if (focusNodeId) {
+    connectedNodeIds.add(focusNodeId);
+    for (const edge of edges) {
+      if (edge.source === focusNodeId) connectedNodeIds.add(edge.target);
+      if (edge.target === focusNodeId) connectedNodeIds.add(edge.source);
+    }
+  }
 
   const handlePointerDown = (id: string, e: ReactPointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
@@ -181,9 +193,11 @@ export function PeopleGraphView() {
       });
       if (res.policyBlocked) {
         setMemoStatus(`红线拦截：${res.violations.join("；")}`);
+        pushToast("error", `红线拦截：${res.violations.join("；")}`);
       } else {
         setMemoInput("");
         setMemoStatus("已追加写入 Vault 人物档案");
+        pushToast("success", `已为「${person.name}」追加一条批注`);
         await selectPerson(person.id);
       }
     } catch (err) {
@@ -225,7 +239,7 @@ export function PeopleGraphView() {
             </fieldset>
 
             <select
-              className="input-field filter-select"
+              className="select filter-select"
               aria-label="按角色筛选"
               value={graphFilters.roleType}
               onChange={(e) =>
@@ -267,7 +281,7 @@ export function PeopleGraphView() {
               <Search size={14} className="search-input-icon" aria-hidden="true" />
               <input
                 type="search"
-                className="input-field search-input-padded"
+                className="input input--with-icon toolbar-search-input"
                 aria-label="筛选人物、代号或关注点"
                 placeholder="筛选人物 / 代号 / 关注点…"
                 value={searchDraft}
@@ -277,7 +291,7 @@ export function PeopleGraphView() {
 
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-secondary btn-sm"
               disabled={stats.unreadCount === 0}
               onClick={() => void markAllRead()}
             >
@@ -291,7 +305,7 @@ export function PeopleGraphView() {
           <div className="graph-controls" aria-label="图谱缩放控制">
             <button
               type="button"
-              className="btn btn-sm icon-btn"
+              className="btn btn-ghost btn-sm btn-icon"
               aria-label="缩小图谱"
               title="缩小图谱"
               onClick={() => setZoom((z) => Math.max(0.8, Number((z - 0.1).toFixed(2))))}
@@ -301,7 +315,7 @@ export function PeopleGraphView() {
             <span className="zoom-readout num-tabular">{Math.round(zoom * 100)}%</span>
             <button
               type="button"
-              className="btn btn-sm icon-btn"
+              className="btn btn-ghost btn-sm btn-icon"
               aria-label="放大图谱"
               title="放大图谱"
               onClick={() => setZoom((z) => Math.min(1.25, Number((z + 0.1).toFixed(2))))}
@@ -310,7 +324,7 @@ export function PeopleGraphView() {
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-ghost btn-sm"
               title="重置节点位置与缩放"
               onClick={() => {
                 setNodePositions(DEFAULT_POSITIONS);
@@ -339,27 +353,41 @@ export function PeopleGraphView() {
                   const y2 = t.y * 6.2;
                   const mx = (x1 + x2) / 2;
                   const my = (y1 + y2) / 2 - (edge.isAlert ? 36 : 10);
+                  const isConnected =
+                    focusNodeId && (edge.source === focusNodeId || edge.target === focusNodeId);
+                  const isDimmed = Boolean(hoveredNodeId && !isConnected);
 
                   return (
                     <path
                       key={edge.id}
                       d={`M ${x1} ${y1} Q ${mx} ${my} ${x2} ${y2}`}
-                      className={edge.isAlert ? "graph-edge-alert" : "graph-edge"}
+                      className={[
+                        edge.isAlert ? "graph-edge-alert" : "graph-edge",
+                        isConnected && !edge.isAlert ? "is-highlighted" : "",
+                        isDimmed ? "is-dimmed" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
                     />
                   );
                 })}
               </svg>
 
-              {/* Edge Labels rendered as crisp HTML pills at exact Bezier midpoints */}
+              {/* Edge Labels rendered as crisp HTML pills at Bezier midpoints */}
               {edges.map((edge) => {
                 const s = resolvePos(edge.source);
                 const t = resolvePos(edge.target);
                 const midX = (s.x + t.x) / 2;
                 const midY = (s.y + t.y) / 2 - (edge.isAlert ? 3 : 0.8);
+                const isConnected =
+                  hoveredNodeId && (edge.source === hoveredNodeId || edge.target === hoveredNodeId);
+                const isDimmed = Boolean(hoveredNodeId && !isConnected);
                 return (
                   <span
                     key={`lbl-${edge.id}`}
-                    className={`graph-edge-label ${edge.isAlert ? "is-alert" : ""}`}
+                    className={`graph-edge-label ${edge.isAlert ? "is-alert" : ""} ${
+                      isDimmed ? "is-dimmed" : ""
+                    }`}
                     style={{ left: `${midX}%`, top: `${midY}%` }}
                   >
                     {edge.isAlert && <AlertTriangle size={10} aria-hidden="true" />}
@@ -377,6 +405,8 @@ export function PeopleGraphView() {
                     type="button"
                     className={`graph-project-node ${pn.isCrossProject ? "is-cross" : ""}`}
                     style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
+                    onMouseEnter={() => setHoveredNodeId(pn.id)}
+                    onMouseLeave={() => setHoveredNodeId(null)}
                     onPointerDown={(e) => handlePointerDown(pn.id, e)}
                     onPointerMove={(e) => handlePointerMove(pn.id, e)}
                     onPointerUp={() => handlePointerUp(pn.id, true, pn.projectId)}
@@ -393,10 +423,11 @@ export function PeopleGraphView() {
                 );
               })}
 
-              {/* Person Circle Nodes */}
+              {/* Person Circular Nodes */}
               {people.map((person, idx) => {
                 const pos = resolvePos(person.id, idx);
                 const isSelected = selectedPersonId === person.id;
+                const isDimmed = Boolean(hoveredNodeId && !connectedNodeIds.has(person.id));
 
                 return (
                   <button
@@ -407,12 +438,15 @@ export function PeopleGraphView() {
                       isSelected ? "is-selected" : "",
                       person.hasUnreadUpdate ? "has-unread" : "",
                       person.hasRedlineAlert ? "has-alert" : "",
+                      isDimmed ? "is-dimmed" : "",
                     ]
                       .filter(Boolean)
                       .join(" ")}
                     style={{ left: `${pos.x}%`, top: `${pos.y}%` }}
                     aria-pressed={isSelected}
                     aria-label={`${person.name}（${ROLE_LABELS[person.roleType]}）${person.hasUnreadUpdate ? "，有新动态未读" : ""}${person.hasRedlineAlert ? "，涉口径红线告警" : ""}`}
+                    onMouseEnter={() => setHoveredNodeId(person.id)}
+                    onMouseLeave={() => setHoveredNodeId(null)}
                     onPointerDown={(e) => handlePointerDown(person.id, e)}
                     onPointerMove={(e) => handlePointerMove(person.id, e)}
                     onPointerUp={() => handlePointerUp(person.id, false)}
@@ -448,10 +482,10 @@ export function PeopleGraphView() {
 
               {people.length === 0 && (
                 <div className="graph-empty">
-                  <p>当前筛选条件下没有匹配的人物节点。</p>
+                  <p className="muted-copy">当前筛选条件下没有匹配的人物节点。</p>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-secondary btn-sm"
                     onClick={() =>
                       void setGraphFilters({
                         projectId: "",
@@ -470,24 +504,26 @@ export function PeopleGraphView() {
           </div>
 
           <div className="graph-legend" aria-label="图谱图例">
-            <span className="legend-item">
-              <span className="dot-indicator dot-blue" aria-hidden="true" />
-              新动态待查阅（蓝点）
-            </span>
-            <span className="legend-item">
-              <span className="dot-indicator dot-red" aria-hidden="true" />
-              口径红线 / 冲突告警
-            </span>
-            <span className="legend-item">
-              <span className="legend-dash" aria-hidden="true" />
-              风险隔离 / 跨项目连线
-            </span>
-            <span className="legend-hint">拖动圆圈可调整布局 · 点击查看人物卡</span>
+            <div className="legend-group">
+              <span className="legend-item">
+                <span className="dot-indicator dot-blue" aria-hidden="true" />
+                新动态待查阅（蓝圈 / 右上角蓝点）
+              </span>
+              <span className="legend-item">
+                <span className="dot-indicator dot-red" aria-hidden="true" />
+                口径红线 / 冲突告警（红圈）
+              </span>
+              <span className="legend-item">
+                <span className="legend-dash" aria-hidden="true" />
+                风险隔离 / 跨项目连线
+              </span>
+            </div>
+            <span className="legend-hint">拖动圆圈调整布局 · 悬停高亮关系 · 点击查看档案</span>
           </div>
         </div>
       </div>
 
-      {/* Right Obsidian Person Inspector Drawer */}
+      {/* Right Obsidian Person Inspector Drawer (write-solver drawer skeleton) */}
       {selectedPersonId && (
         <aside className="person-drawer" aria-label="人物知识卡片">
           <div className="drawer-header">
@@ -507,7 +543,7 @@ export function PeopleGraphView() {
 
             <button
               type="button"
-              className="btn btn-ghost btn-sm icon-btn"
+              className="btn btn-ghost btn-sm btn-icon"
               aria-label="关闭人物卡片"
               title="关闭人物卡片"
               onClick={() => void selectPerson(null)}
@@ -516,182 +552,203 @@ export function PeopleGraphView() {
             </button>
           </div>
 
+          <div className="drawer-tabs-bar">
+            <div className="seg-group" role="tablist" aria-label="人物卡片视图">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={drawerTab === "overview"}
+                className={`seg-tab ${drawerTab === "overview" ? "seg-tab--active" : ""}`}
+                onClick={() => setDrawerTab("overview")}
+              >
+                档案概览
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={drawerTab === "markdown"}
+                className={`seg-tab ${drawerTab === "markdown" ? "seg-tab--active" : ""}`}
+                onClick={() => setDrawerTab("markdown")}
+              >
+                <FileCode2 size={13} aria-hidden="true" />
+                Markdown 源码
+              </button>
+            </div>
+            {selectedPerson?.hasUnreadUpdate && (
+              <span className="micro-tag micro-tag-blue">待阅新动态</span>
+            )}
+          </div>
+
           <div className="drawer-body">
             {loadingPersonDetail && !selectedPerson ? (
               <p className="muted-copy">正在读取人物档案…</p>
             ) : selectedPerson ? (
-              <>
-                <div className="person-submeta">
-                  <span>{selectedPerson.org}</span>
-                  {selectedPerson.aliases.length > 0 && (
-                    <span className="muted-copy">
-                      别名 / 代号：{selectedPerson.aliases.join("、")}
-                    </span>
+              drawerTab === "markdown" ? (
+                <div className="md-preview-box">
+                  {selectedPersonDetail?.note ? (
+                    <WikilinkText text={selectedPersonDetail.note.content} multiline />
+                  ) : (
+                    <p className="muted-copy">暂无 Markdown 源码。</p>
                   )}
                 </div>
-
-                {selectedPerson.hasUnreadUpdate && (
-                  <div className="unread-callout">
-                    <div className="unread-callout-text">
-                      <strong>
-                        <span className="dot-indicator dot-blue" aria-hidden="true" />
-                        有新同步动态待查阅
-                      </strong>
-                      <p>{selectedPerson.unreadSummary ?? "后台刚导入涉及该人物的新材料。"}</p>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={() => void markPersonRead(selectedPerson.id)}
-                    >
-                      <UserCheck size={14} aria-hidden="true" />
-                      已知悉 · 消除蓝点
-                    </button>
+              ) : (
+                <>
+                  <div className="person-submeta">
+                    <span>{selectedPerson.org}</span>
+                    {selectedPerson.aliases.length > 0 && (
+                      <span className="muted-copy">
+                        别名 / 代号：{selectedPerson.aliases.join("、")}
+                      </span>
+                    )}
                   </div>
-                )}
 
-                <section className="drawer-section">
-                  <h3 className="drawer-section-title">立场与核心诉求</h3>
-                  <p className="body-copy">{selectedPerson.stance}</p>
-                  {selectedPerson.coreConcerns.length > 0 && (
-                    <ul className="compact-list">
-                      {selectedPerson.coreConcerns.map((concern) => (
-                        <li key={concern}>{concern}</li>
-                      ))}
-                    </ul>
+                  {selectedPerson.hasUnreadUpdate && (
+                    <div className="unread-callout">
+                      <div className="unread-callout-text">
+                        <strong>
+                          <span className="dot-indicator dot-blue" aria-hidden="true" />
+                          有新同步动态待查阅
+                        </strong>
+                        <p>{selectedPerson.unreadSummary ?? "后台刚导入涉及该人物的新材料。"}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => void markPersonRead(selectedPerson.id)}
+                      >
+                        <UserCheck size={14} aria-hidden="true" />
+                        已知悉 · 消除蓝点
+                      </button>
+                    </div>
                   )}
-                </section>
 
-                {(selectedPerson.redlines.length > 0 ||
-                  selectedPerson.mustNotMention.length > 0) && (
                   <section className="drawer-section">
-                    <h3 className="drawer-section-title section-title-alert">
-                      <ShieldAlert size={14} aria-hidden="true" />
-                      口径红线与禁词清单
-                    </h3>
-                    {selectedPerson.redlines.length > 0 && (
-                      <ul className="compact-list alert-list">
-                        {selectedPerson.redlines.map((rule) => (
-                          <li key={rule}>{rule}</li>
+                    <h3 className="drawer-section-title">立场与核心诉求</h3>
+                    <p className="body-copy">{selectedPerson.stance}</p>
+                    {selectedPerson.coreConcerns.length > 0 && (
+                      <ul className="compact-list">
+                        {selectedPerson.coreConcerns.map((concern) => (
+                          <li key={concern}>{concern}</li>
                         ))}
                       </ul>
                     )}
-                    {selectedPerson.mustNotMention.length > 0 && (
-                      <div className="chip-wrap">
-                        {selectedPerson.mustNotMention.map((term) => (
-                          <span key={term} className="badge badge-danger">
-                            禁用：{term}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </section>
-                )}
 
-                <section className="drawer-section">
-                  <h3 className="drawer-section-title">关联项目双向链接</h3>
-                  <div className="linked-projects-list">
-                    {selectedPerson.linkedProjects.map((lp) => (
-                      <button
-                        key={lp.projectId}
-                        type="button"
-                        className={`linked-project-row ${lp.isCrossProject ? "is-cross" : ""}`}
-                        onClick={() =>
-                          void jumpToVaultNote(PROJECT_NOTE_PATHS.background, "structured")
-                        }
-                      >
-                        <div className="linked-project-main">
-                          <span className="project-code num-tabular">[[{lp.projectCode}]]</span>
-                          <span className="linked-project-name">{lp.projectName}</span>
-                        </div>
-                        <span className="linked-project-rel">
-                          {lp.relationLabel}
-                          {lp.isCrossProject ? " · 已隔离" : ""}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-
-                {selectedPersonDetail?.relatedDrafts &&
-                  selectedPersonDetail.relatedDrafts.length > 0 && (
+                  {(selectedPerson.redlines.length > 0 ||
+                    selectedPerson.mustNotMention.length > 0) && (
                     <section className="drawer-section">
-                      <div className="section-head-inline">
-                        <h3 className="drawer-section-title">针对该人物的隔离草稿</h3>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-ghost"
-                          onClick={() =>
-                            void jumpToVaultNote(PROJECT_NOTE_PATHS.progress, "structured")
-                          }
-                        >
-                          编辑草稿
-                        </button>
-                      </div>
-                      {selectedPersonDetail.relatedDrafts.map((draft) => (
-                        <div key={draft.id} className="mini-draft-card">
-                          <div className="mini-draft-head">
-                            <strong>{draft.title}</strong>
-                            <span
-                              className={`badge ${draft.policyCheck.passed ? "badge-ok" : "badge-danger"}`}
-                            >
-                              {draft.policyCheck.passed ? "合规通过" : "存在违规"}
+                      <h3 className="drawer-section-title section-title-alert">
+                        <ShieldAlert size={14} aria-hidden="true" />
+                        口径红线与禁词清单
+                      </h3>
+                      {selectedPerson.redlines.length > 0 && (
+                        <ul className="compact-list alert-list">
+                          {selectedPerson.redlines.map((rule) => (
+                            <li key={rule}>{rule}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {selectedPerson.mustNotMention.length > 0 && (
+                        <div className="chip-wrap">
+                          {selectedPerson.mustNotMention.map((term) => (
+                            <span key={term} className="badge badge-danger">
+                              禁用：{term}
                             </span>
-                          </div>
-                          <p className="mini-draft-preview">{draft.content}</p>
+                          ))}
                         </div>
-                      ))}
+                      )}
                     </section>
                   )}
 
-                <section className="drawer-section">
-                  <div className="section-head-inline">
-                    <h3 className="drawer-section-title">快速备忘与档案源码</h3>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => setShowMarkdown((v) => !v)}
-                    >
-                      <FileCode2 size={13} aria-hidden="true" />
-                      {showMarkdown ? "收起源码" : "查看 Markdown"}
-                    </button>
-                  </div>
-
-                  {showMarkdown && selectedPersonDetail?.note && (
-                    <div className="md-preview-box">
-                      <WikilinkText text={selectedPersonDetail.note.content} multiline />
+                  <section className="drawer-section">
+                    <h3 className="drawer-section-title">关联项目双向链接</h3>
+                    <div className="linked-projects-list">
+                      {selectedPerson.linkedProjects.map((lp) => (
+                        <button
+                          key={lp.projectId}
+                          type="button"
+                          className={`linked-project-row ${lp.isCrossProject ? "is-cross" : ""}`}
+                          onClick={() =>
+                            void jumpToVaultNote(PROJECT_NOTE_PATHS.background, "structured")
+                          }
+                        >
+                          <div className="linked-project-main">
+                            <span className="project-code num-tabular">[[{lp.projectCode}]]</span>
+                            <span className="linked-project-name">{lp.projectName}</span>
+                          </div>
+                          <span className="linked-project-rel">
+                            {lp.relationLabel}
+                            {lp.isCrossProject ? " · 已隔离" : ""}
+                          </span>
+                        </button>
+                      ))}
                     </div>
-                  )}
+                  </section>
 
-                  <div className="memo-form">
-                    <input
-                      type="text"
-                      className="input-field"
-                      aria-label="追加人物备忘"
-                      placeholder="补充一条拜访印象或口径提醒…"
-                      value={memoInput}
-                      onChange={(e) => setMemoInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") void handleAppendMemo();
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={savingMemo || !memoInput.trim()}
-                      onClick={() => void handleAppendMemo()}
-                    >
-                      <Send size={13} aria-hidden="true" />
-                      追加
-                    </button>
-                  </div>
-                  {memoStatus && <p className="status-feedback">{memoStatus}</p>}
-                </section>
-              </>
+                  {selectedPersonDetail?.relatedDrafts &&
+                    selectedPersonDetail.relatedDrafts.length > 0 && (
+                      <section className="drawer-section">
+                        <div className="section-head-inline">
+                          <h3 className="drawer-section-title">针对该人物的隔离草稿</h3>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() =>
+                              void jumpToVaultNote(PROJECT_NOTE_PATHS.progress, "structured")
+                            }
+                          >
+                            编辑草稿
+                          </button>
+                        </div>
+                        {selectedPersonDetail.relatedDrafts.map((draft) => (
+                          <div key={draft.id} className="mini-draft-card">
+                            <div className="mini-draft-head">
+                              <strong>{draft.title}</strong>
+                              <span
+                                className={`badge ${draft.policyCheck.passed ? "badge-ok" : "badge-danger"}`}
+                              >
+                                {draft.policyCheck.passed ? "合规通过" : "存在违规"}
+                              </span>
+                            </div>
+                            <p className="mini-draft-preview">{draft.content}</p>
+                          </div>
+                        ))}
+                      </section>
+                    )}
+                </>
+              )
             ) : (
               <p className="muted-copy">未找到该人物档案。</p>
             )}
           </div>
+
+          {selectedPerson && (
+            <div className="drawer-footer">
+              <div className="memo-form">
+                <input
+                  type="text"
+                  className="input"
+                  aria-label="追加人物备忘"
+                  placeholder="快速补充一条拜访印象或口径提醒…"
+                  value={memoInput}
+                  onChange={(e) => setMemoInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void handleAppendMemo();
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={savingMemo || !memoInput.trim()}
+                  onClick={() => void handleAppendMemo()}
+                >
+                  <Send size={13} aria-hidden="true" />
+                  追加
+                </button>
+              </div>
+              {memoStatus && <p className="status-feedback">{memoStatus}</p>}
+            </div>
+          )}
         </aside>
       )}
     </div>

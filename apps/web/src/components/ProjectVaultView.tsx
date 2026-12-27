@@ -48,6 +48,13 @@ const BOUNDARY_LABELS: Record<string, { label: string; cls: string }> = {
   out_of_scope: { label: "超范围", cls: "badge-danger" },
 };
 
+const PROJECT_MODULES = [
+  { path: PROJECT_NOTE_PATHS.background, label: "项目背景与边界" },
+  { path: PROJECT_NOTE_PATHS.progress, label: "当前进展与历史快照" },
+  { path: PROJECT_NOTE_PATHS.people, label: "涉及人员与红线" },
+  { path: PROJECT_NOTE_PATHS.facts, label: "对话历史与确定性事实" },
+] as const;
+
 const STRUCTURED_NOTE_SET = new Set<string>(Object.values(PROJECT_NOTE_PATHS));
 
 function formatDateTime(ms: number): string {
@@ -61,7 +68,7 @@ function formatDateTime(ms: number): string {
 }
 
 function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
-  const { project, loadVaultOverview, loadProject, selectVaultNote, selectedNotePath } =
+  const { project, loadVaultOverview, loadProject, selectVaultNote, selectedNotePath, pushToast } =
     useWorkspaceStore();
   const [selectedDraftId, setSelectedDraftId] = useState(drafts[0]?.id ?? "");
   const activeDraft = drafts.find((d) => d.id === selectedDraftId) ?? drafts[0];
@@ -135,8 +142,10 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
           kind: "error",
           text: `后端红线门禁拦截 (422)：${res.violations.join("；")}`,
         });
+        pushToast("error", "触发口径红线拦截，已阻止写入");
       } else {
         setSaveFeedback({ kind: "ok", text: "已保存修订至 Vault 与知识卡片" });
+        pushToast("success", `已保存「${activeDraft.title}」修订`);
         await Promise.all([
           loadProject(project?.id ?? DEFAULT_PROJECT_ID),
           loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
@@ -159,6 +168,7 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
     try {
       await navigator.clipboard.writeText(draftText);
       setCopied(true);
+      pushToast("info", "草稿已复制到剪贴板");
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
       // ignore clipboard errors
@@ -192,7 +202,7 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
           <div className="draft-quick-actions">
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-secondary btn-sm"
               onClick={() =>
                 setDraftText(
                   `${draftText.trim()}\n（另外贺工之前提的16万打包清干净方案我们也一起报给您）`,
@@ -204,7 +214,7 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
             </button>
             <button
               type="button"
-              className="btn btn-sm btn-ghost"
+              className="btn btn-ghost btn-sm"
               onClick={() => setDraftText(activeDraft.content)}
             >
               恢复已存版本
@@ -261,7 +271,11 @@ function DraftEditorPanel({ drafts }: { drafts: IsolatedDraftItem[] }) {
           </div>
 
           <div className="draft-footer-buttons">
-            <button type="button" className="btn btn-sm" onClick={() => void handleCopy()}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void handleCopy()}
+            >
               {copied ? (
                 <Check size={13} aria-hidden="true" />
               ) : (
@@ -365,9 +379,9 @@ function FactsAnchorSplitView() {
         <div className="facts-filter-head">
           <input
             type="search"
-            className="input-field"
+            className="input"
             aria-label="搜索确定性事实"
-            placeholder="筛选冲突、红线、边界、人物…"
+            placeholder="筛选确定性结论、冲突、红线、人物…"
             value={factQuery}
             onChange={(e) => setFactQuery(e.target.value)}
           />
@@ -456,7 +470,7 @@ function FactsAnchorSplitView() {
             <div className="anchor-banner-text">
               <MapPin size={14} aria-hidden="true" />
               <span>
-                已定位：<strong>{focusedAnchor.factTitle}</strong>
+                已定位原句：<strong>{focusedAnchor.factTitle}</strong>
                 {focusedAnchor.lineStart ? `（第 ${focusedAnchor.lineStart} 行）` : ""}
               </span>
             </div>
@@ -502,6 +516,7 @@ export function ProjectVaultView() {
     jumpToPerson,
     loadProject,
     loadVaultOverview,
+    pushToast,
   } = useWorkspaceStore();
 
   const [rawContent, setRawContent] = useState("");
@@ -569,8 +584,10 @@ export function ProjectVaultView() {
           kind: "error",
           text: `红线拦截 (422)：${res.violations.join("；")}`,
         });
+        pushToast("error", "保存被口径红线拦截");
       } else {
         setRawFeedback({ kind: "ok", text: "Markdown 已保存并同步至磁盘 Vault" });
+        pushToast("success", "Markdown 笔记已保存至 Vault");
         await Promise.all([
           selectVaultNote(selectedNoteDetail.path, "markdown"),
           loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
@@ -593,6 +610,7 @@ export function ProjectVaultView() {
       structuredPatch: { resolveMissingParam: paramName },
       reason: `标记关键参数「${paramName}」已确认`,
     });
+    pushToast("success", `已将缺失参数「${paramName}」标为已确认`);
     await Promise.all([
       loadProject(project?.id ?? DEFAULT_PROJECT_ID),
       loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
@@ -697,7 +715,7 @@ export function ProjectVaultView() {
                             onClick={() => void focusEvidenceQuote(ev)}
                           >
                             <MapPin size={12} aria-hidden="true" />
-                            <span>定位：{ev.materialTitle}</span>
+                            <span>定位原话：{ev.materialTitle}</span>
                           </button>
                         ))}
                       </div>
@@ -759,7 +777,7 @@ export function ProjectVaultView() {
                     </div>
                     <button
                       type="button"
-                      className="btn btn-sm"
+                      className="btn btn-secondary btn-sm"
                       onClick={() => void handleResolveMissing(mp.paramName)}
                     >
                       <CheckCircle2 size={13} aria-hidden="true" />
@@ -812,7 +830,7 @@ export function ProjectVaultView() {
         <div className="doc-content-stack">
           {roadmap && (
             <section className="doc-section">
-              <h2 className="doc-h2">推进路线与 DDL 行动清单</h2>
+              <h2 className="doc-h2">当前推进路线与 DDL 行动清单</h2>
               <div className="action-checklist">
                 {roadmap.actions.map((action) => (
                   <label
@@ -945,7 +963,7 @@ export function ProjectVaultView() {
                   <p className="body-copy">{person.stance}</p>
                   <button
                     type="button"
-                    className="btn btn-sm"
+                    className="btn btn-secondary btn-sm"
                     onClick={() => void jumpToPerson(person.id)}
                   >
                     <Users size={13} aria-hidden="true" />
@@ -1002,10 +1020,13 @@ export function ProjectVaultView() {
           <div>
             <span className="project-code num-tabular">{project?.code ?? "CT-26114"}</span>
             <h2 className="tree-project-title">{project?.name ?? "砚湖水库"}</h2>
+            {project?.currentStage && (
+              <div className="tree-project-sub">{project.currentStage}</div>
+            )}
           </div>
           <button
             type="button"
-            className="btn btn-ghost btn-sm mobile-tree-close"
+            className="btn btn-ghost btn-sm btn-icon mobile-tree-close"
             aria-label="收起文件目录"
             onClick={() => setMobileTreeOpen(false)}
           >
@@ -1025,7 +1046,7 @@ export function ProjectVaultView() {
           <div className="doc-breadcrumb">
             <button
               type="button"
-              className="btn btn-sm mobile-tree-toggle"
+              className="btn btn-secondary btn-sm mobile-tree-toggle"
               onClick={() => setMobileTreeOpen((v) => !v)}
             >
               <FolderOpen size={14} aria-hidden="true" />
@@ -1041,10 +1062,10 @@ export function ProjectVaultView() {
           </div>
 
           {canShowStructured && (
-            <fieldset className="mode-switch fieldset-bare" aria-label="笔记显示模式">
+            <fieldset className="seg-group fieldset-bare" aria-label="笔记显示模式">
               <button
                 type="button"
-                className={`mode-btn ${projectViewMode === "structured" ? "active" : ""}`}
+                className={`seg-tab ${projectViewMode === "structured" ? "seg-tab--active" : ""}`}
                 aria-pressed={projectViewMode === "structured"}
                 onClick={() => setProjectViewMode("structured")}
               >
@@ -1053,7 +1074,7 @@ export function ProjectVaultView() {
               </button>
               <button
                 type="button"
-                className={`mode-btn ${projectViewMode === "markdown" ? "active" : ""}`}
+                className={`seg-tab ${projectViewMode === "markdown" ? "seg-tab--active" : ""}`}
                 aria-pressed={projectViewMode === "markdown"}
                 onClick={() => setProjectViewMode("markdown")}
               >
@@ -1063,6 +1084,21 @@ export function ProjectVaultView() {
             </fieldset>
           )}
         </header>
+
+        {canShowStructured && (
+          <nav className="vault-module-bar" aria-label="项目详情四大模块">
+            {PROJECT_MODULES.map((mod) => (
+              <button
+                key={mod.path}
+                type="button"
+                className={`vault-module-tab ${selectedNotePath === mod.path ? "active" : ""}`}
+                onClick={() => void selectVaultNote(mod.path, projectViewMode)}
+              >
+                {mod.label}
+              </button>
+            ))}
+          </nav>
+        )}
 
         <div
           className={`vault-doc-scroller ${

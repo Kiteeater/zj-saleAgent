@@ -114,6 +114,12 @@ export interface GraphFilters {
   q: string;
 }
 
+export interface ToastItem {
+  id: string;
+  kind: "info" | "success" | "warn" | "error";
+  text: string;
+}
+
 export type ActiveNav = "people" | "chat" | "projects";
 
 export const DEFAULT_PROJECT_ID = "scene-c-yanhu";
@@ -181,12 +187,15 @@ interface WorkspaceState {
   selectedMaterialId: string;
   focusedAnchor: FocusedAnchorState | null;
 
-  // Global search
+  // Global search & toasts
   globalSearchQuery: string;
   globalSearchHits: VaultSearchHit[];
   isSearchingVault: boolean;
+  toasts: ToastItem[];
 
   // Actions
+  pushToast: (kind: ToastItem["kind"], text: string) => void;
+  dismissToast: (id: string) => void;
   setActiveNav: (nav: ActiveNav) => void;
   setShowSettingsModal: (open: boolean) => void;
   setLlmOverride: (cfg: LlmOverrideConfig) => void;
@@ -283,7 +292,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   globalSearchQuery: "",
   globalSearchHits: [],
   isSearchingVault: false,
+  toasts: [],
 
+  pushToast: (kind, text) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
+    window.setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3600);
+  },
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setActiveNav: (nav) => set({ activeNav: nav }),
   setShowSettingsModal: (open) => set({ showSettingsModal: open }),
   setLlmOverride: (cfg) => {
@@ -401,21 +419,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   markPersonRead: async (personId) => {
-    await postMarkPersonRead(personId);
+    const res = await postMarkPersonRead(personId);
     await Promise.all([
       get().loadPeopleGraph(),
       get().loadVaultOverview(get().project?.id ?? DEFAULT_PROJECT_ID),
       get().selectedPersonId === personId ? get().selectPerson(personId) : Promise.resolve(),
     ]);
+    get().pushToast("success", `已阅「${res.person.name}」新动态，已消除蓝点`);
   },
 
   markAllRead: async () => {
-    await postMarkAllPeopleRead();
+    const res = await postMarkAllPeopleRead();
     await Promise.all([
       get().loadPeopleGraph(),
       get().loadVaultOverview(get().project?.id ?? DEFAULT_PROJECT_ID),
       get().selectedPersonId ? get().selectPerson(get().selectedPersonId) : Promise.resolve(),
     ]);
+    if (res.clearedCount > 0) {
+      get().pushToast("success", `已清空 ${res.clearedCount} 位人物的未读蓝点`);
+    }
   },
 
   selectVaultNote: async (notePath, mode) => {
@@ -656,6 +678,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       },
     });
     await get().loadWorkspaceAll(projectId);
+    get().pushToast("info", "已恢复场景 C 初始 Vault 与人物状态");
   },
 
   runGlobalSearch: async (q) => {
