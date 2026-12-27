@@ -28,7 +28,12 @@ export interface LlmOverrideConfig {
 }
 
 export interface ProjectSummaryResponse {
- stats?: {pendingActionCount:number;blockerCount:number;materialCount:number;summary:string};
+  stats?: {
+    pendingActionCount: number;
+    blockerCount: number;
+    materialCount: number;
+    summary: string;
+  };
   id: string;
   code: string;
   name: string;
@@ -607,6 +612,7 @@ export async function fetchVaultNote(
 }
 
 export async function patchVaultNote(body: {
+  expectedVersion?: number;
   projectId: string;
   path: string;
   operation?: "replace_text" | "append_section" | "overwrite_full";

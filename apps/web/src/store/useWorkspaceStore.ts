@@ -282,7 +282,7 @@ interface WorkspaceState {
   projectTab: ProjectDetailTab;
   verifySection: VerifySubSection;
   activeDraftIdHint: string | null;
-  localPersonFallback: LocalPersonFallback|null;
+  localPersonFallback: LocalPersonFallback | null;
   activeNav: ActiveNav;
   showSettingsModal: boolean;
   showCreateProjectModal: boolean;
@@ -367,7 +367,7 @@ interface WorkspaceState {
       verifySection?: VerifySubSection;
     },
   ) => Promise<void>;
-  createNewProject: (input: Partial<ProjectCreateInput> & {name:string}) => Promise<ProjectDTO>;
+  createNewProject: (input: Partial<ProjectCreateInput> & { name: string }) => Promise<ProjectDTO>;
 
   createProject: (input: Partial<ProjectCreateInput> & { name: string }) => Promise<ProjectDTO>;
 
@@ -454,7 +454,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   error: null,
   health: null,
 
-  projectsSubView:"list",projectTab:"overview", verifySection:"boundary",activeDraftIdHint:null,localPersonFallback:null,activeNav:"chat",
+  projectsSubView: "list",
+  projectTab: "overview",
+  verifySection: "boundary",
+  activeDraftIdHint: null,
+  localPersonFallback: null,
+  activeNav: "chat",
   showSettingsModal: false,
   showCreateProjectModal: false,
   llmOverride: loadSavedLlmOverride(),
@@ -521,7 +526,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }, 3600);
   },
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
-  setActiveNav: (nav) => set({ activeNav: nav }),
+  setActiveNav: (nav) => {
+    const prevNav = get().activeNav;
+    const prevSubView = get().projectsSubView;
+    const popToList = nav === "projects" && prevNav === "projects" && prevSubView === "detail";
+    set({
+      activeNav: nav,
+      selectedPersonId: null,
+      selectedPersonDetail: null,
+      localPersonFallback: null,
+      loadingPersonDetail: false,
+      ...(popToList ? { projectsSubView: "list" } : {}),
+    });
+    if (popToList || (nav === "projects" && prevSubView === "list")) {
+      void get().loadProjectsList();
+    }
+  },
   setShowSettingsModal: (open) => set({ showSettingsModal: open }),
   setShowCreateProjectModal: (open) => set({ showCreateProjectModal: open }),
   setLlmOverride: (cfg) => {
@@ -624,7 +644,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const nextVerifySection =
       verifySection ?? (tab === "verify" ? "boundary" : get().verifySection);
     if (activeId === projectId) {
-      const targetPath = getProjectNotePaths(get().project)[noteKey];
       set({
         activeNav: "projects",
         projectsSubView: "detail",
@@ -637,7 +656,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         localPersonFallback: null,
         loadingPersonDetail: false,
       });
-      await get().selectVaultNote(targetPath, "structured");
+      await get().selectProjectModule(noteKey, "structured");
       return;
     }
     await get().switchProject(projectId, {
@@ -649,7 +668,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   createNewProject: async (input) => {
-    const created = (await createProjectApi(input)) as unknown as ProjectDTO;
+    const created = await createProjectApi(input);
     await get().loadProjectsList();
     await get().switchProject(created.id, {
       navigateTo: "projects",
@@ -662,7 +681,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   switchProject: async (projectId, opts) => {
-    set({localPersonFallback:null, pendingProjectCreation:null,activeDraftIdHint:null,...(opts?.navigateTo?{activeNav:opts.navigateTo,projectsSubView:"detail",projectTab:opts.projectTab??"overview",verifySection:opts.verifySection??"boundary"}:{})});
+    set({
+      localPersonFallback: null,
+      pendingProjectCreation: null,
+      activeDraftIdHint: null,
+      ...(opts?.navigateTo
+        ? {
+            activeNav: opts.navigateTo,
+            projectsSubView: "detail",
+            projectTab: opts.projectTab ?? "overview",
+            verifySection: opts.verifySection ?? "boundary",
+          }
+        : {}),
+    });
     const prev = get();
     prev.projectAbortController?.abort();
     prev.noteAbortController?.abort();
@@ -732,7 +763,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         return;
       }
 
-      const bgNote = findProjectModuleNote(get().vaultOverview?.notes, projectId, "background");
+      const bgNote = findProjectModuleNote(
+        get().vaultOverview?.notes,
+        projectId,
+        opts?.noteKey ?? "background",
+      );
       if (bgNote) {
         await get().selectVaultNote(bgNote.path, "structured");
       }
@@ -1099,7 +1134,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   focusChatCitation: async (citation) => {
     set({
-      activeNav:"projects",projectsSubView:"detail",projectTab:"verify",verifySection:"materials",selectedPersonId:null,selectedPersonDetail:null,localPersonFallback:null,
+      activeNav: "projects",
+      projectsSubView: "detail",
+      projectTab: "verify",
+      verifySection: "materials",
+      selectedPersonId: null,
+      selectedPersonDetail: null,
+      localPersonFallback: null,
       selectedMaterialId: citation.materialId,
       focusedAnchor: {
         factId: citation.factId ?? "chat-citation",
@@ -1125,7 +1166,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   selectPerson: async (personId) => {
- set({localPersonFallback:null});
+    set({ localPersonFallback: null });
     get().personDetailAbortController?.abort();
     if (!personId) {
       set({
@@ -1232,7 +1273,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const targetAnchor = anchor ?? fact.anchors[0];
     if (!targetAnchor) return;
     set({
-      activeNav:"projects",projectsSubView:"detail",projectTab:"verify",verifySection:"materials",selectedPersonId:null,selectedPersonDetail:null,localPersonFallback:null,
+      activeNav: "projects",
+      projectsSubView: "detail",
+      projectTab: "verify",
+      verifySection: "materials",
+      selectedPersonId: null,
+      selectedPersonDetail: null,
+      localPersonFallback: null,
       selectedMaterialId: targetAnchor.materialId,
       focusedAnchor: {
         factId: fact.id,
@@ -1250,7 +1297,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     await get().selectProjectModule("facts", "structured");
   },
 
-  focusEvidenceQuote: async (quote,labelHint) => {
+  focusEvidenceQuote: async (quote, labelHint) => {
     const facts = get().vaultOverview?.deterministicFacts ?? [];
     for (const f of facts) {
       const matched = f.anchors.find(
@@ -1277,7 +1324,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
     set({
-      activeNav:"projects",projectsSubView:"detail",projectTab:"verify",verifySection:"materials",selectedPersonId:null,selectedPersonDetail:null,localPersonFallback:null,
+      activeNav: "projects",
+      projectsSubView: "detail",
+      projectTab: "verify",
+      verifySection: "materials",
+      selectedPersonId: null,
+      selectedPersonDetail: null,
+      localPersonFallback: null,
       selectedMaterialId: quote.materialId,
       focusedAnchor: {
         factId: "evidence-jump",
@@ -1295,7 +1348,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   jumpToPerson: async (personIdOrName) => {
     const normalized = personIdOrName.replace(/\[\[|\]\]/g, "").trim();
     const shortToken = normalized.split(/[/（(]/)[0]?.trim() || normalized;
-    const candidates = get().peopleGraph?.people ?? get().vaultOverview?.people ?? [];
+    const candidates = [
+      ...(get().vaultOverview?.people ?? []),
+      ...(get().peopleGraph?.people ?? []),
+    ];
     const matched = candidates.find(
       (p) =>
         p.id === normalized ||
@@ -1360,7 +1416,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   jumpToVaultNote: async (notePathOrModule, mode) => {
     const clean = notePathOrModule.replace(/\[\[|\]\]/g, "").trim();
     if (clean === "background" || clean === "progress" || clean === "people" || clean === "facts") {
-      set({ activeNav:"projects",projectsSubView:"detail",projectTab:clean.includes("事实")?"verify":"overview",verifySection:"materials" });
+      set({
+        activeNav: "projects",
+        projectsSubView: "detail",
+        projectTab: clean === "facts" ? "verify" : "overview",
+        verifySection: "materials",
+      });
       await get().selectProjectModule(clean, mode ?? "structured");
       return;
     }
@@ -1372,7 +1433,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       if (matchedProject.id !== get().activeProjectId) {
         await get().switchProject(matchedProject.id);
       }
-      set({ activeNav:"projects",projectsSubView:"detail",projectTab:clean.includes("事实")?"verify":"overview",verifySection:"materials" });
+      set({
+        activeNav: "projects",
+        projectsSubView: "detail",
+        projectTab: clean.includes("事实") ? "verify" : "overview",
+        verifySection: "materials",
+      });
       await get().selectProjectModule("background", mode ?? "structured");
       return;
     }
@@ -1383,7 +1449,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       const found = allNotes.find((n) => n.path.includes(clean) || n.title.includes(clean));
       if (found) targetPath = found.path;
     }
-    set({ activeNav:"projects",projectsSubView:"detail",projectTab:clean.includes("事实")?"verify":"overview",verifySection:"materials" });
+    set({
+      activeNav: "projects",
+      projectsSubView: "detail",
+      projectTab: clean.includes("事实") ? "verify" : "overview",
+      verifySection: "materials",
+    });
     await get().selectVaultNote(targetPath, mode);
   },
 
@@ -1411,6 +1482,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     try {
       let sawVaultUpdate = false;
+      let archiveTaskId = "";
       await streamVaultChat({
         projectId: project.id,
         message,
@@ -1422,8 +1494,32 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         onEvent: (ev) => {
           if (get().projectSwitchSeq !== projectSwitchSeq) return;
           if (ev.type === "archive_job") {
-            set({activeArchiveJobId:ev.taskId});
-            sawVaultUpdate=true;
+            if (!archiveTaskId) {
+              archiveTaskId = ev.taskId;
+              set({ activeArchiveJobId: ev.taskId });
+              void get()
+                .loadArchiveJobs(project.id, projectSwitchSeq, controller.signal)
+                .catch(() => undefined);
+            }
+            set((s) => ({
+              archiveJobEventsByTask: {
+                ...s.archiveJobEventsByTask,
+                [ev.taskId]: [
+                  ...(s.archiveJobEventsByTask[ev.taskId] ?? []).filter(
+                    (item) => item.seq !== ev.seq,
+                  ),
+                  {
+                    id: ev.seq,
+                    taskId: ev.taskId,
+                    seq: ev.seq,
+                    eventType: ev.eventType as ArchiveJobEventItem["eventType"],
+                    payload: { message: ev.message, status: ev.status },
+                    createdAt: ev.timestamp,
+                  },
+                ],
+              },
+            }));
+            sawVaultUpdate = true;
           } else if (ev.type === "trace") {
             set((s) => ({ streamingTrace: [...s.streamingTrace, ev.event] }));
           } else if (ev.type === "text_delta") {
@@ -1456,7 +1552,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
       if (get().projectSwitchSeq !== projectSwitchSeq) return;
       if (sawVaultUpdate) {
- await get().loadArchiveJobs(project.id,projectSwitchSeq); await get().loadProjectsList();
+        await get().loadArchiveJobs(project.id, projectSwitchSeq);
+        await get().loadProjectsList();
         await Promise.all([
           get().loadProject(project.id, projectSwitchSeq),
           get().loadPeopleGraph(projectSwitchSeq),
@@ -1475,7 +1572,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         set({ chatError: err instanceof Error ? err.message : String(err) });
       }
     } finally {
-      set({ isStreamingChat: false, chatAbortController: null });
+      if (get().projectSwitchSeq === projectSwitchSeq)
+        set({ isStreamingChat: false, chatAbortController: null });
     }
   },
 
@@ -1504,14 +1602,15 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   resetDemoProject: async () => {
     const projectId = get().project?.id;
-    if (projectId !== "scene-c-yanhu") return;
+    if (!projectId || !["scene-c-yanhu", "scene-a-wanyu", "cross-ct-26110"].includes(projectId))
+      return;
     const res = await apiClient.api.projects[":projectId"].reset.$post({
       param: { projectId },
     });
     if (!res.ok) return;
     await get().loadProjectsList();
     await get().switchProject(projectId);
-    get().pushToast("info", "已恢复场景 C 初始 Vault 与人物状态");
+    get().pushToast("info", "已恢复演示项目与人物状态");
   },
 
   runGlobalSearch: async (q) => {

@@ -1,11 +1,14 @@
 import type { AgentTraceEvent, ArchiveJobItem, ChatMessage } from "@cangting/shared";
 import {
-  AlertCircle, CheckCircle2, Clock, FolderPlus, Wrench,
+  AlertCircle,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
   FilePlus2,
   FileText,
   FolderKanban,
+  FolderPlus,
   Loader2,
   Paperclip,
   Send,
@@ -13,6 +16,7 @@ import {
   Sparkles,
   Square,
   Upload,
+  Wrench,
   X,
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
@@ -101,7 +105,7 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 }
 
 function AgentTurn({ message }: { message: ChatMessage }) {
-  const { focusChatCitation,jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
+  const { focusChatCitation, jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
   const isUser = message.role === "user";
 
   return (
@@ -254,7 +258,9 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
         </div>
       )}
 
-      {job.stageDetail && <p className="archive-job-detail">{job.stageDetail}</p>}
+      {job.stageDetail && job.stageDetail !== job.errorMessage && (
+        <p className="archive-job-detail">{job.stageDetail}</p>
+      )}
       {job.errorMessage && (
         <div className="archive-job-error">
           <span>{job.errorMessage}</span>
@@ -506,7 +512,13 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
 export function AgentChatView() {
   const {
     project,
-    projectsList, archiveJobs, pendingProjectCreation, requestProjectCreationFromChat, confirmPendingProjectCreation,cancelPendingProjectCreation,submittingArchiveJob,
+    projectsList,
+    archiveJobs,
+    pendingProjectCreation,
+    requestProjectCreationFromChat,
+    confirmPendingProjectCreation,
+    cancelPendingProjectCreation,
+    submittingArchiveJob,
     peopleGraph,
     chatMessages,
     isStreamingChat,
@@ -527,7 +539,7 @@ export function AgentChatView() {
 
   const [inputText, setInputText] = useState("");
   const [supplementText, setSupplementText] = useState("");
-  const [showSupplement, setShowSupplement] = useState(false);
+
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
   const [mode, setMode] = useState<"auto" | "ingest" | "chat">("auto");
   const [dragActive, setDragActive] = useState(false);
@@ -546,7 +558,9 @@ export function AgentChatView() {
   }, [pendingProjectCreation]);
   const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
   const effectiveModel = llmOverride.model || health?.model || "离线解析态";
-  const unreadPeople = (peopleGraph?.people ?? []).filter((p) => p.hasUnreadUpdate);
+  const unreadPeople = (peopleGraph?.people ?? []).filter(
+    (p) => p.hasUnreadUpdate && p.linkedProjects.some((link) => link.projectId === project?.id),
+  );
   const isSceneC = project?.id === "scene-c-yanhu";
 
   const autoScrollKey = `${archiveJobs.length}:${!!pendingProjectCreation}:${chatMessages.length}:${streamingText.length}:${streamingTrace.length}`;
@@ -606,6 +620,7 @@ export function AgentChatView() {
       });
       if (ok) {
         setInputText("");
+        setSupplementText("");
         setStagedFiles([]);
         draftIdempotencyKeyRef.current = null;
       }
@@ -640,7 +655,12 @@ export function AgentChatView() {
                   className="agent-project-select"
                   aria-label="选择 Agent 作用项目"
                   value={project.id}
-                  onChange={(e) => void switchProject(e.target.value, { navigateTo: "chat" })}
+                  onChange={(e) => {
+                    setInputText("");
+                    setSupplementText("");
+                    setStagedFiles([]);
+                    void switchProject(e.target.value, { navigateTo: "chat" });
+                  }}
                 >
                   {projectsList.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -666,27 +686,35 @@ export function AgentChatView() {
             <SlidersHorizontal size={12} aria-hidden="true" />
           </button>
         </div>
-          <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
-            {(
-              [
-                { id: "auto", label: "自动识别" },
-                { id: "ingest", label: "材料入库" },
-                { id: "chat", label: "问答 / 纠错" },
-              ] as const
-            ).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
-                aria-pressed={mode === m.id}
-                onClick={() => setMode(m.id)}
-              >
-                {m.label}
-              </button>
-            ))}
-          </fieldset>
+        <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
+          {(
+            [
+              { id: "auto", label: "自动识别" },
+              { id: "ingest", label: "材料入库" },
+              { id: "chat", label: "问答 / 纠错" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
+              aria-pressed={mode === m.id}
+              onClick={() => setMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </fieldset>
       </header>
 
+      {(stagedFiles.length > 0 || mode === "ingest") && (
+        <input
+          className="input"
+          placeholder="补充说明（不计入原话）"
+          value={supplementText}
+          onChange={(e) => setSupplementText(e.target.value)}
+        />
+      )}
       <div className="agent-stream">
         <div className="agent-stream-inner">
           {unreadPeople.length > 0 && (
@@ -712,59 +740,64 @@ export function AgentChatView() {
             <AgentTurn key={msg.id} message={msg} />
           ))}
 
-          {archiveJobs.map(job=><ArchiveJobCard key={job.id} job={job}/>)}
-            {pendingProjectCreation && (
-              <section className="inline-confirm-card" aria-label="确认新建项目并开始归档">
-                <div className="inline-confirm-head">
-                  <strong>当前尚无归属项目，确认新建并归档这段原话？</strong>
-                  <span className="badge badge--constant">待确认</span>
-                </div>
-                <blockquote className="rich-text-quote">
-                  {pendingProjectCreation.originalMessage}
-                </blockquote>
-                <div className="inline-confirm-grid">
-                  <label className="field">
-                    <span className="field-label">项目名称 *</span>
-                    <input
-                      className="input"
-                      aria-label="待新建项目名称"
-                      value={confirmName}
-                      onChange={(e) => setConfirmName(e.target.value)}
-                      placeholder="例如：青岚泵站"
-                    />
-                  </label>
-                  <label className="field">
-                    <span className="field-label">项目代号</span>
-                    <input
-                      className="input"
-                      aria-label="待新建项目代号"
-                      value={confirmCode}
-                      onChange={(e) => setConfirmCode(e.target.value)}
-                      placeholder="例如：QL-01"
-                    />
-                  </label>
-                </div>
-                <div className="inline-confirm-actions">
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={confirmingCreate}
-                    onClick={cancelPendingProjectCreation}
-                  >
-                    取消（保留输入）
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={confirmingCreate || !confirmName.trim()}
-                    onClick={() => void handleConfirmProjectCreation()}
-                  >
-                    <FolderPlus size={14} aria-hidden="true" />
-                    {confirmingCreate ? "创建并提交中…" : "确认新建并归档"}
-                  </button>
-                </div>
-              </section>
-            )}
+          {!project && !pendingProjectCreation && (
+            <p className="muted-copy">暂无项目。粘贴原话或添加附件，确认新建项目后开始归档。</p>
+          )}
+          {archiveJobs.map((job) => (
+            <ArchiveJobCard key={job.id} job={job} />
+          ))}
+          {pendingProjectCreation && (
+            <section className="inline-confirm-card" aria-label="确认新建项目并开始归档">
+              <div className="inline-confirm-head">
+                <strong>当前尚无归属项目，确认新建并归档这段原话？</strong>
+                <span className="badge badge--constant">待确认</span>
+              </div>
+              <blockquote className="rich-text-quote">
+                {pendingProjectCreation.originalMessage}
+              </blockquote>
+              <div className="inline-confirm-grid">
+                <label className="field">
+                  <span className="field-label">项目名称 *</span>
+                  <input
+                    className="input"
+                    aria-label="待新建项目名称"
+                    value={confirmName}
+                    onChange={(e) => setConfirmName(e.target.value)}
+                    placeholder="例如：青岚泵站"
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">项目代号</span>
+                  <input
+                    className="input"
+                    aria-label="待新建项目代号"
+                    value={confirmCode}
+                    onChange={(e) => setConfirmCode(e.target.value)}
+                    placeholder="例如：QL-01"
+                  />
+                </label>
+              </div>
+              <div className="inline-confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={confirmingCreate}
+                  onClick={cancelPendingProjectCreation}
+                >
+                  取消（保留输入）
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={confirmingCreate || !confirmName.trim()}
+                  onClick={() => void handleConfirmProjectCreation()}
+                >
+                  <FolderPlus size={14} aria-hidden="true" />
+                  {confirmingCreate ? "创建并提交中…" : "确认新建并归档"}
+                </button>
+              </div>
+            </section>
+          )}
           {isStreamingChat && (
             <article className="agent-turn is-assistant is-streaming">
               <div className="agent-turn-meta">

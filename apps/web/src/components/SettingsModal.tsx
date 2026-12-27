@@ -9,6 +9,7 @@ export function SettingsModal() {
     health,
     llmOverride,
     setLlmOverride,
+    project,
     resetDemoProject,
     pushToast,
   } = useWorkspaceStore();
@@ -146,25 +147,27 @@ export function SettingsModal() {
             </label>
           </div>
 
-          <div className="settings-danger-zone">
-            <div>
-              <strong className="settings-danger-title">重置演示数据</strong>
-              <p className="muted-copy">恢复砚湖水库、望桐桥、湾屿理工等预置项目至初始状态。</p>
+          {project && ["scene-c-yanhu", "scene-a-wanyu", "cross-ct-26110"].includes(project.id) && (
+            <div className="settings-danger-zone">
+              <div>
+                <strong className="settings-danger-title">重置演示数据</strong>
+                <p className="muted-copy">恢复砚湖水库、望桐桥、湾屿理工等预置项目至初始状态。</p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  if (window.confirm("确定将预置演示项目与人物状态恢复到初始数据吗？")) {
+                    void resetDemoProject();
+                    setShowSettingsModal(false);
+                  }
+                }}
+              >
+                <RotateCcw size={13} aria-hidden="true" />
+                重置演示
+              </button>
             </div>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                if (window.confirm("确定将预置演示项目与人物状态恢复到初始数据吗？")) {
-                  void resetDemoProject();
-                  setShowSettingsModal(false);
-                }
-              }}
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              重置演示
-            </button>
-          </div>
+          )}
         </div>
 
         <div className="overlay-footer">

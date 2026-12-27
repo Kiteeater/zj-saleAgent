@@ -31,6 +31,7 @@ import { getProjectSalesKnowledge } from "../lib/salesKnowledgeBriefing";
 import {
   DEFAULT_PROJECT_ID,
   type ProjectDTO,
+  findProjectModuleNote,
   getProjectNotePaths,
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
@@ -119,6 +120,7 @@ function matchOtherProject(
 }
 
 const STRUCTURED_SUFFIXES = [
+  "/01-项目背景与能力边界.md",
   "/01-项目背景与边界.md",
   "/02-项目进展与快照.md",
   "/03-涉及人员.md",
@@ -203,7 +205,7 @@ function ProjectsDirectoryView() {
                 <h2 className="project-dir-name">{item.name}</h2>
 
                 <p className="project-dir-org">
-                  {item.ownerOrg}
+                  {item.ownerOrg || "业主待补充"}
                   {item.channelOrg ? ` · ${item.channelOrg}` : " · 直签"}
                 </p>
 
@@ -246,6 +248,7 @@ function DraftEditorPanel({
 }) {
   const {
     project,
+    vaultOverview,
     activeDraftIdHint,
     loadProjectsList,
     loadVaultOverview,
@@ -339,6 +342,8 @@ function DraftEditorPanel({
       const res = await patchVaultNote({
         projectId: project?.id ?? DEFAULT_PROJECT_ID,
         path: currentPaths.progress,
+        expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.progress)
+          ?.version,
         structuredPatch: {
           updateDraft: {
             draftIdOrRecipient: activeDraft.id,
@@ -525,6 +530,33 @@ function DraftEditorPanel({
   );
 }
 
+function FactLinks() {
+  const { vaultOverview, focusFactAnchor } = useWorkspaceStore();
+  if (!vaultOverview?.currentRevisionId) return null;
+  return (
+    <div className="stack-list">
+      {vaultOverview.deterministicFacts.map((f) => (
+        <div className="recent-mention-item" key={f.id}>
+          <strong>{f.title}</strong>
+          <p>{f.statement}</p>
+          {f.anchors.map((a) => (
+            <button
+              key={`${a.materialId}-${a.startOffset}-${a.quote}`}
+              type="button"
+              className="anchor-jump-btn"
+              onClick={() => void focusFactAnchor(f, a)}
+            >
+              查看原话 ·{" "}
+              {a.sheetName && a.cellRef
+                ? `${a.sheetName}!${a.cellRef}`
+                : a.timestamp || a.materialTitle}
+            </button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
 function VerificationSplitView() {
   const {
     vaultOverview,
@@ -738,6 +770,7 @@ function VerificationSplitView() {
   return (
     <div className="facts-split-grid">
       <div className="facts-index-col">
+        <FactLinks />
         <div className="facts-filter-head">
           <input
             type="search"
@@ -1027,7 +1060,13 @@ export function ProjectVaultView() {
     return <ProjectsDirectoryView />;
   }
 
-  const currentPaths = getProjectNotePaths(project);
+  const paths = getProjectNotePaths(project);
+  const currentPaths = {
+    ...paths,
+    background:
+      findProjectModuleNote(vaultOverview?.notes, project?.id ?? null, "background")?.path ??
+      paths.background,
+  };
   const canShowStructured = !selectedNotePath || isStructuredPath(selectedNotePath);
   const isMarkdownMode = projectViewMode === "markdown" || !canShowStructured;
 
@@ -1063,6 +1102,7 @@ export function ProjectVaultView() {
       const res = await patchVaultNote({
         projectId: project?.id ?? DEFAULT_PROJECT_ID,
         path: selectedNoteDetail.path,
+        expectedVersion: selectedNoteDetail.version,
         operation: "overwrite_full",
         newText: rawContent,
         reason: `用户直接编辑 Markdown 笔记「${selectedNoteDetail.title}」`,
@@ -1095,6 +1135,8 @@ export function ProjectVaultView() {
     await patchVaultNote({
       projectId: project?.id ?? DEFAULT_PROJECT_ID,
       path: currentPaths.background,
+      expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
+        ?.version,
       structuredPatch: { resolveMissingParam: paramName },
       reason: `标记关键参数「${paramName}」已确认`,
     });
@@ -1108,13 +1150,16 @@ export function ProjectVaultView() {
   };
 
   const shellWidthClass = !isMarkdownMode && projectTab === "verify" ? "is-wide" : "is-narrow";
-  const currentTabNotePath =
+  const requestedPath =
     projectTab === "verify"
       ? currentPaths.facts
       : projectTab === "drafts"
         ? currentPaths.progress
         : currentPaths.background;
 
+  const currentTabNotePath = vaultOverview?.notes.some((n) => n.path === requestedPath)
+    ? requestedPath
+    : currentPaths.background;
   const renderOverview = () => {
     if (isEmptyProject) {
       return (
@@ -1156,7 +1201,9 @@ export function ProjectVaultView() {
     const pendingActionCount = actions.filter((a) => !a.completed).length;
     const conflicts = truth?.conflicts ?? [];
     const crossNoise = truth?.crossProjectNoise ?? [];
-    const stakeholders = stakeholder?.stakeholders ?? [];
+    const stakeholders = stakeholder?.stakeholders.length
+      ? stakeholder.stakeholders
+      : people.map((p) => ({ ...p, speakerAlias: "" }));
     const redlines = stakeholder?.communicationRedlines ?? [];
     const draftItems = drafts?.drafts ?? [];
 
@@ -1338,6 +1385,7 @@ export function ProjectVaultView() {
             </div>
 
             <p className="lead-summary">{truth.summary}</p>
+            <FactLinks />
 
             <dl className="brief-kv-grid">
               <div className="meta-dl-item">
@@ -1519,7 +1567,7 @@ export function ProjectVaultView() {
                     <button
                       type="button"
                       className="stakeholder-roster-main"
-                      onClick={() => void jumpToPerson(st.name)}
+                      onClick={() => void jumpToPerson(matchedGlobal?.id ?? st.name)}
                     >
                       <div className="stakeholder-roster-top">
                         {matchedGlobal?.hasUnreadUpdate && (
@@ -1751,12 +1799,12 @@ export function ProjectVaultView() {
           {!isMarkdownMode && project && (
             <div className="project-submeta-row">
               <div className="project-submeta-text">
-                <span>业主：{project.ownerOrg}</span>
+                <span>业主：{project.ownerOrg || "待补充"}</span>
                 <span>
                   渠道：
                   {project.channelOrg ? `${project.channelOrg}（双层口径隔离）` : "直签"}
                 </span>
-                <span>经办：{project.salesRep}</span>
+                <span>经办：{project.salesRep || "待补充"}</span>
               </div>
             </div>
           )}

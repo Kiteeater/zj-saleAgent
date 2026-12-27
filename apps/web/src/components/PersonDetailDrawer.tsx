@@ -67,7 +67,12 @@ export function PersonDetailDrawer() {
         hour12: false,
       });
       const res = await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
+        projectId:
+          selectedPersonDetail?.note?.projectId ??
+          selectedPerson.linkedProjects.find((p) => !p.isCrossProject)?.projectId ??
+          project?.id ??
+          DEFAULT_PROJECT_ID,
+        expectedVersion: selectedPersonDetail?.note?.version,
         path: selectedPerson.notePath,
         operation: "append_section",
         heading: "手动补充批注",
@@ -233,6 +238,29 @@ export function PersonDetailDrawer() {
                 <p className="muted-copy">别名 / 代号：{selectedPerson.aliases.join("、")}</p>
               )}
 
+              {selectedPersonDetail?.recentMentions?.map((mention) => (
+                <section
+                  className="drawer-section"
+                  key={`${mention.materialId}-${mention.startOffset}-${mention.quote}`}
+                >
+                  <h3 className="drawer-section-title">
+                    {mention.materialTitle} · {mention.timestamp}
+                  </h3>
+                  <p>{mention.quote}</p>
+                  <button
+                    type="button"
+                    className="anchor-jump-btn"
+                    onClick={async () => {
+                      if (project?.id !== mention.projectId)
+                        await useWorkspaceStore.getState().switchProject(mention.projectId);
+                      if (useWorkspaceStore.getState().project?.id === mention.projectId)
+                        await useWorkspaceStore.getState().focusChatCitation(mention);
+                    }}
+                  >
+                    跳转到原文高亮
+                  </button>
+                </section>
+              ))}
               {selectedPerson.hasUnreadUpdate && (
                 <div className="unread-callout">
                   <div className="unread-callout-text">
