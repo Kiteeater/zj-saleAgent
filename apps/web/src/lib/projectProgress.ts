@@ -1,3 +1,4 @@
+import type { DecisionChain } from "@cangting/server/src/vault/decision-chain";
 export interface PipelineStageDef {
   index: number;
   label: string;
@@ -169,7 +170,9 @@ export function sanitizeDraftContent(
   return { sanitized: next, replacedCount };
 }
 
+type DecisionNode = DecisionChain["progress"]["nodes"][number];
 export interface ProjectTimelineEvent {
+  decision?: DecisionNode;
   id: string;
   kind: "material" | "action" | "milestone" | "snapshot";
   timeLabel: string;
@@ -237,6 +240,7 @@ function extractMonthDayKey(text: string): string | null {
 }
 
 export function buildProjectTimelineEvents(params: {
+  nodes?: DecisionNode[];
   materials: Array<{
     id: string;
     title: string;
@@ -305,6 +309,21 @@ export function buildProjectTimelineEvents(params: {
     });
   }
 
+  for (const n of params.nodes ?? []) {
+    events.push({
+      id: `${n.eventId}:${n.anchor.materialId}:${n.anchor.startOffset}`,
+      kind: "milestone",
+      decision: n,
+      timeLabel: n.at || "时间待核",
+      sortKey:
+        n.at && /^\d{4}[-年/]/.test(n.at)
+          ? parseSortableTime(n.at, Number.MAX_SAFE_INTEGER)
+          : Number.MAX_SAFE_INTEGER,
+      title: n.anchor.quote,
+      subtitle: n.topic,
+      status: n.status === "已确认" ? "done" : n.status === "冲突待核" ? "urgent" : "pending",
+    });
+  }
   const milestones = parseTimelineMilestones(params.timelineOverview ?? "");
   for (const ms of milestones) {
     const dayKey = extractMonthDayKey(ms.timeLabel);
@@ -317,7 +336,7 @@ export function buildProjectTimelineEvents(params: {
           (ms.detail.includes("清单") && txt.includes("清单")) ||
           (ms.detail.includes("估价") && txt.includes("估价")),
       );
-    if (coveredByAction) continue;
+    if (coveredByAction || params.nodes?.some((n) => n.anchor.quote.includes(ms.detail))) continue;
 
     events.push({
       id: `tl-ms-${ms.id}`,
@@ -328,7 +347,7 @@ export function buildProjectTimelineEvents(params: {
         Date.parse("2027-01-05T09:00:00+08:00"),
       ),
       title: ms.detail,
-      subtitle: "关键节点",
+      subtitle: "摘要提取，尚未核实",
       status: ms.isUrgent ? "urgent" : "future",
     });
   }

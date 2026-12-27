@@ -41,6 +41,17 @@ export async function run(port, projectId, jobId) {
           await progress.locator("summary").click();
           assert(await progress.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
         }
+        const tabs = page.locator(".vault-module-tab");
+        await tabs.filter({ hasText: "详细进度" }).click();
+        const axis = page.locator(".project-timeline-axis");
+        await axis.getByText("已确认", { exact: true }).first().waitFor();
+        await axis
+          .locator(".tl-axis-item")
+          .filter({ hasText: "请确认查坝范围" })
+          .getByText("待确认", { exact: true })
+          .first()
+          .waitFor();
+        await tabs.filter({ hasText: "概览" }).click();
         await progress.getByRole("button", { name: /吕师傅/ }).click();
         const prep = page.getByRole("tab", { name: "沟通准备" });
         await prep.waitFor();

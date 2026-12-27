@@ -202,6 +202,8 @@ try {
     await api(`/${base.split("/")[1]}/decision-chain`, undefined, 403);
     await paste(jobs, "客户计划下周提交方案。");
     assert.equal((await chain()).progress.nodes[0]?.status, "计划");
+    await paste(jobs, "客户：请确认查坝范围。");
+    assert.equal((await chain()).progress.nodes[0]?.status, "待确认");
     await paste(jobs, "吕师傅：确认查坝独立推进，留意旧绳。");
     const before = await chain();
     const person = before.people[0];

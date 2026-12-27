@@ -307,7 +307,9 @@ export function readChain(projectId: string) {
         const certain =
           direct &&
           f.status === "verified" &&
-          !/如果|能否|是否|没|未|不|可能|转述|听说|[？?]/.test(line) &&
+          !/[\r\n]|如果|能否|是否|没|未|不|可能|转述|听说|请|需确认|待确认|再确认|[？?]/.test(
+            line,
+          ) &&
           /同意|已提交|已验收|确认|验收通过|暂缓|取消/.test(q);
         return [
           {
@@ -327,7 +329,9 @@ export function readChain(projectId: string) {
                     : certain
                       ? "已确认"
                       : "待确认",
-            paused: /暂停|暂缓|取消|拒绝/.test(q),
+            paused: q
+              .split(/[，。；,;]+/)
+              .some((part) => part.includes(topic) && /暂停|暂缓|取消|拒绝/.test(part)),
           },
         ];
       }),
@@ -341,8 +345,11 @@ export function readChain(projectId: string) {
         ) === i,
     );
   for (const topic of new Set(nodes.map((n) => n.topic))) {
-    const group = nodes.filter((n) => n.topic === topic && n.status === "已确认");
-    if (new Set(group.map((n) => n.paused)).size > 1) for (const n of group) n.status = "冲突待核";
+    const group = nodes.filter(
+      (n) => n.topic === topic && (n.status === "已确认" || n.status === "冲突待核"),
+    );
+    if (group.some((n) => n.status === "冲突待核") || new Set(group.map((n) => n.paused)).size > 1)
+      for (const n of group) n.status = "冲突待核";
   }
   const gaps = published
     .filter((f) => f.category === "missing_param" && !f.validUntil && !f.supersededByFactId)
@@ -359,6 +366,7 @@ export function readChain(projectId: string) {
     target[0] ??
     (confirmed.length === 1 ? people.find((p) => p.id === confirmed[0].person) : undefined);
   const progress = {
+    projectId,
     nodes,
     gaps,
     action,

@@ -59,6 +59,8 @@ export function ProjectTimelineView({
     setProjectTab,
     setSelectedKnowledgeDocId,
     setSelectedMaterialId,
+    focusChatCitation,
+    selectPerson,
     focusEvidenceQuote,
     openAgentFloat,
     setActiveNav,
@@ -73,15 +75,20 @@ export function ProjectTimelineView({
   const materials = vaultOverview?.materials ?? [];
   const snapshots = vaultOverview?.snapshots ?? [];
 
+  const nodes =
+    vaultOverview?.decisionProgress?.projectId === project?.id
+      ? vaultOverview?.decisionProgress?.nodes
+      : undefined;
   const allEvents = useMemo(
     () =>
       buildProjectTimelineEvents({
+        nodes,
         materials,
         actions,
         timelineOverview: truth?.timelineOverview,
         snapshots,
       }),
-    [materials, actions, truth?.timelineOverview, snapshots],
+    [materials, actions, truth?.timelineOverview, snapshots, nodes],
   );
 
   const counts = useMemo(
@@ -126,7 +133,7 @@ export function ProjectTimelineView({
       return <span className="tl-kind-tag is-snapshot">档案更新</span>;
     }
     if (ev.kind === "milestone") {
-      return <span className="tl-kind-tag is-milestone">关键节点</span>;
+      return <span className="tl-kind-tag is-milestone">{ev.decision?.status ?? "待核实"}</span>;
     }
     if (ev.completed) {
       return <span className="tl-kind-tag is-done">已完成</span>;
@@ -161,7 +168,7 @@ export function ProjectTimelineView({
               );
             })}
           </ol>
-          <span className="tl-readiness-badge num-tabular">就绪 {readinessPct}%</span>
+          <span className="tl-readiness-badge num-tabular">预计就绪 {readinessPct}%</span>
         </div>
         {unlockHint && <p className="tl-unlock-hint">{unlockHint}</p>}
       </section>
@@ -241,6 +248,29 @@ export function ProjectTimelineView({
 
                   {/* Contextual links */}
                   <div className="tl-event-actions">
+                    {ev.decision && (
+                      <>
+                        <button
+                          type="button"
+                          className="anchor-jump-btn"
+                          onClick={() => ev.decision && focusChatCitation(ev.decision.anchor)}
+                        >
+                          原话
+                        </button>
+                        {ev.decision.memberId && (
+                          <button
+                            type="button"
+                            className="anchor-jump-btn"
+                            onClick={() =>
+                              ev.decision?.memberId &&
+                              selectPerson(ev.decision.memberId, project?.id)
+                            }
+                          >
+                            沟通准备
+                          </button>
+                        )}
+                      </>
+                    )}
                     {ev.kind === "material" && ev.materialId && (
                       <button
                         type="button"
