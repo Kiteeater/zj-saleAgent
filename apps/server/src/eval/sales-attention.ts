@@ -15,7 +15,7 @@ Object.assign(process.env, {
 const { ensureTables, sqlite } = await import("../db/index.js");
 ensureTables();
 const { app } = await import("../app.js");
-const { setArchiveExtractorForTest } = await import("../agent/archive-extractor.js");
+const { setArchiveExtractorForTest } = await import("../agent/agents/archive-extractor.js");
 const { processArchiveJob } = await import("../vault/archive-jobs.js");
 async function api(url: string, body?: unknown, status = 200) {
   const r = await app.request(
@@ -186,7 +186,7 @@ try {
     const second = other.split("/")[1];
     process.env.SALES_ATTENTION_PROJECT = [id, second].join(",");
     const chat = `/${id}/chat/`;
-    const { setVaultChatResponderForTest } = await import("../agent/vault-chat-runner.js");
+    const { setVaultChatResponderForTest } = await import("../agent/agents/vault-chat.js");
     setVaultChatResponderForTest(async ({ message }) => ({
       content: message.includes("参考文件内容")
         ? "只读成功"
@@ -483,7 +483,7 @@ try {
     await paste(jobs, "出水口水深范围");
     const { db } = await import("../db/index.js");
     const { agentRuns, personProjectMemberships } = await import("../db/schema.js");
-    const { persistVaultCards } = await import("../db/seed.js");
+    const { persistVaultCards } = await import("../vault/cards.js");
     const { eq, desc } = await import("drizzle-orm");
     const { getLatestCompletedVault, getVaultTree } = await import("../vault/vault-manager.js");
     const run = db

@@ -6,13 +6,9 @@ import Database from "better-sqlite3";
 import { ensureTablesOn, sqlite } from "../db/index.js";
 import { rebuildDerivedIndexes } from "./derived-index.js";
 import { normalizeTextWithCoordinateMap } from "./file-parser.js";
-import {
-  fsyncDirSync,
-  normalizeRawText,
-  projectStorageFolder,
-  sha256Hex,
-  writeFileDurableSync,
-} from "./publish-service.js";
+import { fsyncDirSync, sha256Hex, writeFileDurableSync } from "./storage/files.js";
+import { projectStorageFolder } from "./storage/paths.js";
+import { normalizeRawText } from "./storage/raw-text.js";
 
 export const KV08_MIGRATION_VERSION = "kv08_legacy_to_scheme_c_v1";
 const WRITE_FREEZE_FLAG_KEY = "vault_write_frozen";

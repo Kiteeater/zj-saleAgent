@@ -40,7 +40,7 @@ async function main() {
   } = await import("../db/schema.js");
   const { eq } = await import("drizzle-orm");
   const { app } = await import("../app.js");
-  const { setArchiveExtractorForTest } = await import("../agent/archive-extractor.js");
+  const { setArchiveExtractorForTest } = await import("../agent/agents/archive-extractor.js");
   const { processArchiveJob, listArchiveJobEvents } = await import("../vault/archive-jobs.js");
   const {
     SimulatedPublishCrashError,

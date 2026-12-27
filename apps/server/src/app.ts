@@ -20,13 +20,10 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { computeVaultDiff } from "./agent/diff-engine.js";
-import {
-  askVaultAdvisor,
-  resolveLlmSettings,
-  runKnowledgeVaultAgent,
-} from "./agent/harness-runner.js";
-import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
+import { askVaultAdvisor } from "./agent/agents/advisor.js";
+import { runKnowledgeVaultAgent } from "./agent/agents/vault-builder.js";
+import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/agents/vault-chat.js";
+import { resolveLlmSettings } from "./agent/runtime/settings.js";
 import { allowed, handleAttention } from "./attention.js";
 import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
 import { db, ensureTables, sqlite } from "./db/index.js";
@@ -41,7 +38,8 @@ import {
   sourceMaterials,
   vaultRevisions,
 } from "./db/schema.js";
-import { persistVaultCards, seedSceneC } from "./db/seed.js";
+import { seedSceneC } from "./db/seed.js";
+import { persistVaultCards } from "./vault/cards.js";
 import {
   cancelArchiveJob,
   confirmArchiveJob,
@@ -55,6 +53,7 @@ import {
 } from "./vault/archive-jobs.js";
 import { prepareContact } from "./vault/contact-prep.js";
 import { decisionRoutes } from "./vault/decision-chain.js";
+import { computeVaultDiff } from "./vault/diff-engine.js";
 import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { attentionEnabled } from "./vault/impact-planner.js";

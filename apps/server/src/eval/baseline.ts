@@ -1,5 +1,5 @@
 import { type KnowledgeVault, KnowledgeVaultSchema } from "@cangting/shared";
-import type { RuntimeLlmSettings } from "../agent/harness-runner.js";
+import type { RuntimeLlmSettings } from "../agent/runtime/settings.js";
 import type { MaterialRow, ProjectRow } from "../db/schema.js";
 
 /**

@@ -9,7 +9,7 @@ import {
   vaultPublishRevisions,
 } from "../db/schema.js";
 import { resolveStrictEvidenceQuote } from "./impact-planner.js";
-import { listStructuredFactsForProject } from "./publish-service.js";
+import { listStructuredFactsForProject } from "./publish/queries.js";
 
 const historicalPerson = z.object({
   id: z.string(),

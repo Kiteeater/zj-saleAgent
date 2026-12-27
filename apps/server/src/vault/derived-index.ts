@@ -4,7 +4,6 @@ import path from "node:path";
 import type { VaultSearchHit } from "@cangting/shared";
 import type Database from "better-sqlite3";
 import { and, eq } from "drizzle-orm";
-import { CANGTING_HANDBOOK } from "../agent/cangting-skill.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
   peopleProfiles,
@@ -14,11 +13,8 @@ import {
   structuredFacts,
   vaultNotes,
 } from "../db/schema.js";
-import {
-  assertNoSymlinkEscape,
-  isReservedInternalVaultPath,
-  sha256Hex,
-} from "./publish-service.js";
+import { CANGTING_HANDBOOK } from "./cangting-policy.js";
+import { assertNoSymlinkEscape, isReservedInternalVaultPath, sha256Hex } from "./storage/files.js";
 
 export interface Fts5CapabilityReport {
   fts5Available: boolean;
