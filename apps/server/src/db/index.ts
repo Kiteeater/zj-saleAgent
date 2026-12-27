@@ -4,7 +4,10 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import * as schema from "./schema.js";
 
-const dbPath = path.resolve(process.cwd(), process.env.DATABASE_URL ?? "./data/cangting.db");
+const dbPath = path.resolve(
+  process.cwd(),
+  process.env.DATABASE_URL ?? "./data/knowledge-vault/cangting.db",
+);
 export const dbDir = path.dirname(dbPath);
 fs.mkdirSync(dbDir, { recursive: true });
 

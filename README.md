@@ -54,13 +54,15 @@ cp .env.example .env
 
 ```env
 PORT=3001
-DATABASE_URL=./data/cangting.db
+DATABASE_URL=./data/knowledge-vault/cangting.db
 LLM_BASE_URL=https://api.deepseek.com
 LLM_MODEL=deepseek-chat
 LLM_API_KEY=sk-your-api-key
 ```
 
 > 也可以暂不填 `.env`，直接启动服务后在页面右上角「模型设置」弹窗中临时配置本次会话的 Base URL / Model / API Key（仅存于当前浏览器内存，不落盘）。
+
+本地默认使用服务工作目录下的 `data/knowledge-vault/cangting.db` 与同目录的 `vault/`，首次启动为空库。旧版 `data/cangting.db` 和 `data/vault/` 保持独立。迁移前先在副本验证。显式设置的环境变量 `DATABASE_URL` 和 `VAULT_DIR` 优先。仅在独立演示库设置 `ENABLE_DEMO_SEED=1` 加载示例。
 
 ### 3. 启动开发或生产服务
 
