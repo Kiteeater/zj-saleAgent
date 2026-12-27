@@ -20,15 +20,22 @@ sqlite.pragma("foreign_keys = ON");
 
 export const db = drizzle(sqlite, { schema });
 
-function addColumnIfMissing(table: string, column: string, definition: string): void {
-  const rows = sqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+function addColumnIfMissing(
+  targetSqlite: Database.Database,
+  table: string,
+  column: string,
+  definition: string,
+): void {
+  const rows = targetSqlite.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+    name: string;
+  }>;
   if (!rows.some((r) => r.name === column)) {
-    sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    targetSqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 
-export function ensureTables(): void {
-  sqlite.exec(`
+export function ensureTablesOn(targetSqlite: Database.Database): void {
+  targetSqlite.exec(`
     CREATE TABLE IF NOT EXISTS projects (
       id TEXT PRIMARY KEY,
       code TEXT NOT NULL,
@@ -112,6 +119,7 @@ export function ensureTables(): void {
       content_hash TEXT,
       before_excerpt TEXT NOT NULL,
       after_excerpt TEXT NOT NULL,
+      excerpt_only INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
 
@@ -144,6 +152,7 @@ export function ensureTables(): void {
       trace_events TEXT NOT NULL,
       updated_notes TEXT NOT NULL,
       affected_people TEXT NOT NULL,
+      citations_json TEXT NOT NULL DEFAULT '[]',
       run_id TEXT,
       created_at INTEGER NOT NULL
     );
@@ -161,6 +170,7 @@ export function ensureTables(): void {
       coordinate_map TEXT NOT NULL,
       linked_task_id TEXT,
       readonly INTEGER NOT NULL DEFAULT 1,
+      is_historical_extract INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
     CREATE UNIQUE INDEX IF NOT EXISTS raw_materials_project_hash_idx
@@ -172,11 +182,22 @@ export function ensureTables(): void {
       idempotency_key TEXT,
       content_hash TEXT NOT NULL,
       material_id TEXT NOT NULL,
+      material_ids_json TEXT NOT NULL DEFAULT '[]',
+      supplement_note TEXT,
       user_message_id TEXT NOT NULL,
       assistant_message_id TEXT,
       status TEXT NOT NULL,
       stage_detail TEXT NOT NULL DEFAULT '',
       input_text TEXT NOT NULL,
+      input_fingerprint TEXT,
+      checkpoint_stage TEXT,
+      checkpoint_data_json TEXT,
+      tool_summary_json TEXT NOT NULL DEFAULT '[]',
+      waiting_reason TEXT,
+      next_run_at INTEGER,
+      max_attempts INTEGER NOT NULL DEFAULT 3,
+      impact_plan_json TEXT,
+      pending_confirmation_json TEXT,
       base_revision_id TEXT,
       published_revision_id TEXT,
       model_name TEXT,
@@ -241,6 +262,11 @@ export function ensureTables(): void {
       severity TEXT NOT NULL,
       related_people TEXT NOT NULL,
       evidence_json TEXT NOT NULL,
+      sources_json TEXT NOT NULL DEFAULT '[]',
+      valid_from TEXT,
+      valid_until TEXT,
+      supersedes_fact_id TEXT,
+      superseded_by_fact_id TEXT,
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS structured_facts_project_rev_idx
@@ -261,14 +287,231 @@ export function ensureTables(): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS person_project_memberships_pair_idx
       ON person_project_memberships(person_id, project_id);
+
+    CREATE TABLE IF NOT EXISTS raw_material_sources (
+      id TEXT PRIMARY KEY,
+      material_id TEXT NOT NULL,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      task_id TEXT,
+      source_type TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      source_author TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS raw_material_sources_proj_mat_idx
+      ON raw_material_sources(project_id, material_id);
+
+    CREATE TABLE IF NOT EXISTS archive_job_attachments (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL REFERENCES archive_jobs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL,
+      source_kind TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      byte_size INTEGER NOT NULL,
+      staging_path TEXT,
+      content_hash TEXT,
+      material_id TEXT,
+      parsed_meta_json TEXT,
+      status TEXT NOT NULL,
+      char_count INTEGER NOT NULL DEFAULT 0,
+      parse_version INTEGER NOT NULL DEFAULT 1,
+      error_message TEXT,
+      retry_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS archive_job_attachments_task_idx
+      ON archive_job_attachments(task_id, ordinal);
+
+    CREATE TABLE IF NOT EXISTS archive_job_decisions (
+      id TEXT PRIMARY KEY,
+      task_id TEXT NOT NULL,
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      base_revision_id TEXT,
+      decision TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      targets_json TEXT NOT NULL,
+      operator TEXT,
+      user_action TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS archive_job_decisions_task_idx
+      ON archive_job_decisions(project_id, task_id);
+
+    CREATE TABLE IF NOT EXISTS vault_entity_aliases (
+      id TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      entity_kind TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      alias TEXT NOT NULL,
+      normalized_alias TEXT NOT NULL,
+      source_revision_id TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS vault_entity_aliases_proj_norm_idx
+      ON vault_entity_aliases(project_id, normalized_alias);
+
+    CREATE TABLE IF NOT EXISTS vault_short_terms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT NOT NULL,
+      term TEXT NOT NULL,
+      target_kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      line_start INTEGER NOT NULL DEFAULT 1,
+      snippet TEXT NOT NULL,
+      weight INTEGER NOT NULL DEFAULT 1,
+      source_revision_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS vault_short_terms_proj_term_idx
+      ON vault_short_terms(project_id, term);
+    CREATE INDEX IF NOT EXISTS vault_short_terms_term_kind_idx
+      ON vault_short_terms(term, target_kind);
+
+    CREATE TABLE IF NOT EXISTS vault_backlinks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id TEXT,
+      source_path TEXT NOT NULL,
+      target_key TEXT NOT NULL,
+      resolved_target_id TEXT,
+      is_orphan INTEGER NOT NULL DEFAULT 0,
+      source_revision_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_index_meta (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      checkpoint_stage TEXT NOT NULL,
+      checkpoint_json TEXT NOT NULL,
+      status TEXT NOT NULL,
+      summary_json TEXT NOT NULL,
+      applied_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_path_aliases (
+      alias_path TEXT PRIMARY KEY,
+      canonical_path TEXT NOT NULL,
+      project_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS vault_migration_conflicts (
+      id TEXT PRIMARY KEY,
+      project_id TEXT,
+      note_path TEXT NOT NULL,
+      legacy_path TEXT NOT NULL,
+      db_content TEXT NOT NULL,
+      db_hash TEXT NOT NULL,
+      disk_content TEXT NOT NULL,
+      disk_hash TEXT NOT NULL,
+      db_backup_path TEXT NOT NULL,
+      disk_backup_path TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      resolved_at INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS person_read_cursors (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      person_id TEXT NOT NULL,
+      last_read_revision_id TEXT,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS person_read_cursors_triple_idx
+      ON person_read_cursors(user_id, project_id, person_id);
+
+    CREATE TABLE IF NOT EXISTS system_runtime_flags (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS migration_replay_logs (
+      id TEXT PRIMARY KEY,
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      project_id TEXT,
+      payload_digest TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS vault_search_fts USING fts5(
+      doc_id UNINDEXED,
+      project_id UNINDEXED,
+      target_kind UNINDEXED,
+      target_id UNINDEXED,
+      source_revision_id UNINDEXED,
+      title,
+      body,
+      tokenize='trigram'
+    );
   `);
 
-  addColumnIfMissing("vault_notes", "note_id", "TEXT");
-  addColumnIfMissing("vault_notes", "module_key", "TEXT");
-  addColumnIfMissing("vault_notes", "content_hash", "TEXT");
-  addColumnIfMissing("vault_notes", "published_revision_id", "TEXT");
-  addColumnIfMissing("vault_notes", "release_file_path", "TEXT");
-  addColumnIfMissing("vault_notes", "frozen", "INTEGER NOT NULL DEFAULT 0");
-  addColumnIfMissing("vault_revisions", "revision_id", "TEXT");
-  addColumnIfMissing("vault_revisions", "content_hash", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "note_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "module_key", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "content_hash", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "published_revision_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "release_file_path", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_notes", "frozen", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(targetSqlite, "vault_revisions", "revision_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_revisions", "content_hash", "TEXT");
+  addColumnIfMissing(targetSqlite, "vault_revisions", "excerpt_only", "INTEGER NOT NULL DEFAULT 0");
+  addColumnIfMissing(targetSqlite, "chat_messages", "citations_json", "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(
+    targetSqlite,
+    "raw_materials",
+    "is_historical_extract",
+    "INTEGER NOT NULL DEFAULT 0",
+  );
+  addColumnIfMissing(
+    targetSqlite,
+    "archive_jobs",
+    "material_ids_json",
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
+  addColumnIfMissing(targetSqlite, "archive_jobs", "supplement_note", "TEXT");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "input_fingerprint", "TEXT");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "checkpoint_stage", "TEXT");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "checkpoint_data_json", "TEXT");
+  addColumnIfMissing(
+    targetSqlite,
+    "archive_jobs",
+    "tool_summary_json",
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
+  addColumnIfMissing(targetSqlite, "archive_jobs", "waiting_reason", "TEXT");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "next_run_at", "INTEGER");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "max_attempts", "INTEGER NOT NULL DEFAULT 3");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "impact_plan_json", "TEXT");
+  addColumnIfMissing(targetSqlite, "archive_jobs", "pending_confirmation_json", "TEXT");
+  addColumnIfMissing(
+    targetSqlite,
+    "structured_facts",
+    "sources_json",
+    "TEXT NOT NULL DEFAULT '[]'",
+  );
+  addColumnIfMissing(targetSqlite, "structured_facts", "valid_from", "TEXT");
+  addColumnIfMissing(targetSqlite, "structured_facts", "valid_until", "TEXT");
+  addColumnIfMissing(targetSqlite, "structured_facts", "supersedes_fact_id", "TEXT");
+  addColumnIfMissing(targetSqlite, "structured_facts", "superseded_by_fact_id", "TEXT");
+}
+
+export function ensureTables(): void {
+  ensureTablesOn(sqlite);
 }
