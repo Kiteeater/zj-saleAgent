@@ -93,6 +93,17 @@ export function PersonDetailDrawer() {
     setMemoStatus(null);
   }, [selectedPersonId, prepProject]);
 
+  useEffect(() => {
+    if (!selectedPersonId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.isComposing) {
+        void selectPerson(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedPersonId, selectPerson]);
+
   const isLocalOnly = Boolean(selectedPersonId?.startsWith("local:") && localPersonFallback);
   const selectedPerson: PersonProfile | null =
     !selectedPersonId || isLocalOnly || selectedPersonDetail?.person.id !== selectedPersonId
@@ -156,6 +167,17 @@ export function PersonDetailDrawer() {
 
   return (
     <AnimatePresence>
+      {selectedPersonId && (
+        <motion.div
+          key="person-drawer-backdrop"
+          className="person-drawer-backdrop"
+          aria-hidden="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1, transition: { duration: 0.16, ease: EASE_OUT } }}
+          exit={{ opacity: 0, transition: { duration: 0.14, ease: EASE_OUT } }}
+          onClick={() => void selectPerson(null)}
+        />
+      )}
       {selectedPersonId && (
         <motion.aside
           key="person-drawer"
