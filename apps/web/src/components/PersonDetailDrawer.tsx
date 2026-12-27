@@ -128,7 +128,7 @@ export function PersonDetailDrawer() {
       </div>
 
       {!isLocalOnly && selectedPerson && (
-        <div className="drawer-tabs-bar">
+        <div className="drawer-tabs-bar person-view-tabs">
           <div className="seg-group" role="tablist" aria-label="人物卡片视图">
             <button
               type="button"
@@ -138,6 +138,16 @@ export function PersonDetailDrawer() {
               onClick={() => setDrawerTab("overview")}
             >
               档案概览
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={drawerTab === "prep"}
+              className={`seg-tab ${drawerTab === "prep" ? "seg-tab--active" : ""}`}
+              onClick={() => setDrawerTab("prep")}
+            >
+              <MessagesSquare size={13} aria-hidden="true" />
+              准备沟通
             </button>
             <button
               type="button"
@@ -165,7 +175,7 @@ export function PersonDetailDrawer() {
         </div>
       )}
 
-      <div className="drawer-body">
+      <div className="drawer-body" key={drawerTab}>
         {isLocalOnly && localPersonFallback ? (
           <>
             <p className="muted-copy">来自当前项目档案记录，尚未并入全局跨项目人物网。</p>
@@ -238,14 +248,6 @@ export function PersonDetailDrawer() {
             </div>
           ) : (
             <>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm self-start"
-                onClick={() => setDrawerTab("prep")}
-              >
-                <MessagesSquare size={14} aria-hidden="true" />
-                准备沟通
-              </button>
               {selectedPerson.aliases.length > 0 && (
                 <p className="muted-copy">别名 / 代号：{selectedPerson.aliases.join("、")}</p>
               )}
