@@ -314,6 +314,7 @@ try {
     const projectId = jobs.split("/")[1];
     await paste(jobs, "吕师傅：进水口水深 11–12 米，露出旧绳，有缠绕风险。");
     await paste(jobs, m1);
+    await paste(jobs, "出水口水深范围");
     const { db } = await import("../db/index.js");
     const { agentRuns, personProjectMemberships } = await import("../db/schema.js");
     const { persistVaultCards } = await import("../db/seed.js");
@@ -404,6 +405,28 @@ try {
     await request(copy, { ...body, projectId: "other" }, 409);
     await request(copy, { ...body, credential: "1.expired" }, 422);
     assert.equal((await request(check, { ...input(dam), content: "保证清干净" })).passed, false);
+    const { vaultNotes } = await import("../db/schema.js");
+    const { reviseBlock } = await import("../vault/publish-service.js");
+    const progress = db
+      .select()
+      .from(vaultNotes)
+      .where(eq(vaultNotes.projectId, projectId))
+      .all()
+      .find((n) => n.moduleKey === "progress");
+    assert(progress);
+    const flat = `${progress.content}\n**沟通草稿（按对象分开）**\n**查坝**（发给：吕师傅｜✅ 红线检查通过）\n目的：查坝\n\n\`\`\`text\n请核对查坝方案。\n\`\`\`\n\n**历史记录**\n`;
+    reviseBlock(progress, flat, "模拟新版进展笔记");
+    await request(
+      "/vault/note",
+      {
+        projectId,
+        path: progress.path,
+        operation: "replace_text",
+        oldText: dam.content,
+        newText: "保证清干净",
+      },
+      422,
+    );
     const change = "请再次核对查坝方案。";
     const reviewed = await request(check, { ...input(dam), content: change });
     const save = (credential: string, status: number) =>
@@ -420,6 +443,10 @@ try {
       );
     await save(verified.credential, 422);
     await save(reviewed.credential, 200);
+    assert.equal(
+      db.select().from(vaultNotes).where(eq(vaultNotes.path, progress.path)).get()?.content,
+      flat.replace(dam.content, change),
+    );
     await request(copy, body, 422);
     await paste(jobs, "清理先暂缓，查坝独立推进。");
     const current = getLatestCompletedVault(projectId)?.isolatedDrafts.drafts;
