@@ -1,57 +1,7 @@
 import type { ChatMessage } from "@cangting/shared";
-import { and, asc, count, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import {
-  type MaterialRow,
-  chatMessages,
-  peopleProfiles,
-  sourceMaterials,
-  structuredFacts,
-  vaultNotes,
-} from "../db/schema.js";
-
-export function listProjectMaterials(projectId: string) {
-  return db.select().from(sourceMaterials).where(eq(sourceMaterials.projectId, projectId)).all();
-}
-
-export function orderedProjectMaterials(projectId: string) {
-  return db
-    .select()
-    .from(sourceMaterials)
-    .where(eq(sourceMaterials.projectId, projectId))
-    .orderBy(asc(sourceMaterials.sortOrder))
-    .all();
-}
-
-export function countProjectMaterials(projectId: string) {
-  return (
-    db
-      .select({ total: count() })
-      .from(sourceMaterials)
-      .where(eq(sourceMaterials.projectId, projectId))
-      .get()?.total ?? 0
-  );
-}
-
-export function insertMaterial(row: MaterialRow) {
-  db.insert(sourceMaterials).values(row).run();
-}
-
-export function findProjectMaterial(projectId: string, id: string) {
-  return db
-    .select()
-    .from(sourceMaterials)
-    .where(and(eq(sourceMaterials.id, id), eq(sourceMaterials.projectId, projectId)))
-    .get();
-}
-
-export function materialExists(id: string) {
-  return !!db
-    .select({ id: sourceMaterials.id })
-    .from(sourceMaterials)
-    .where(eq(sourceMaterials.id, id))
-    .get();
-}
+import { chatMessages, peopleProfiles, structuredFacts, vaultNotes } from "../db/schema.js";
 
 export function listLinkedPeople(ids: ReadonlySet<string>) {
   return db

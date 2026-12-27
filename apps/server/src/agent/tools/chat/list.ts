@@ -1,6 +1,7 @@
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { JsonValue } from "@deepseek-ai/dsh-util-values";
-import { listLinkedPeople, orderedProjectMaterials } from "../../../vault/chat-repository.js";
+import { orderedProjectMaterials } from "../../../db/material-repository.js";
+import { listLinkedPeople } from "../../../vault/chat-repository.js";
 
 import { getVaultTree } from "../../../vault/vault-manager.js";
 import { toLosslessJson } from "../json.js";

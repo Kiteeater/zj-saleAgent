@@ -2,8 +2,9 @@ import crypto from "node:crypto";
 import type { SourceMaterialType } from "@cangting/shared";
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { JsonValue } from "@deepseek-ai/dsh-util-values";
+import { countProjectMaterials, insertMaterial } from "../../../db/material-repository.js";
 import type { MaterialRow } from "../../../db/schema.js";
-import { countProjectMaterials, insertMaterial } from "../../../vault/chat-repository.js";
+
 import { flagPeopleUnreadFromMaterials } from "../../../vault/vault-manager.js";
 import { toLosslessJson } from "../json.js";
 import type { ChatToolContext } from "./context.js";

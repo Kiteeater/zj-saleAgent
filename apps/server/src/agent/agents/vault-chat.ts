@@ -10,11 +10,11 @@ import type {
 } from "@cangting/shared";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { SessionId } from "@deepseek-ai/dsh-session";
+import { listProjectMaterials } from "../../db/material-repository.js";
 import type { MaterialRow, ProjectRow, structuredFacts } from "../../db/schema.js";
 import {
   listNoteVersions,
   listProjectFacts,
-  listProjectMaterials,
   recentChatHistory,
   saveChatMessage,
 } from "../../vault/chat-repository.js";

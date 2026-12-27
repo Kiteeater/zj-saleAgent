@@ -1,6 +1,6 @@
 import { defineTool } from "@deepseek-ai/dsh-tools";
 import type { JsonValue } from "@deepseek-ai/dsh-util-values";
-import { listProjectMaterials } from "../../../vault/chat-repository.js";
+import { listProjectMaterials } from "../../../db/material-repository.js";
 
 import { resolveStrictEvidenceQuote } from "../../../vault/impact-planner.js";
 import { toLosslessJson } from "../json.js";

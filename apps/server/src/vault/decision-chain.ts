@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AnchoredEvidenceLocation } from "@cangting/shared";
 import { eq } from "drizzle-orm";
-import { Hono } from "hono";
 import { z } from "zod";
 import { db, sqlite } from "../db/index.js";
 import {
@@ -22,7 +21,7 @@ const patterns: Record<(typeof roles)[number], RegExp> = {
   实际使用: /实际使用|使用人|使用方|一线操作|现场操作|日常使用/,
   推动: /推动|推进|牵头|协调人/,
 };
-const change = z.object({
+export const decisionChangeSchema = z.object({
   version: z.string(),
   person: z.string().min(1),
   other: z.string().nullable(),
@@ -30,7 +29,7 @@ const change = z.object({
   value: z.enum(["成立", "不成立", "未知", "恢复推断"]),
   reason: z.string().trim().min(1).max(300),
 });
-type Change = z.infer<typeof change>;
+type Change = z.infer<typeof decisionChangeSchema>;
 type Basis = {
   value: string;
   reason: string;
@@ -220,7 +219,7 @@ function readChain(projectId: string) {
     )
     .all(projectId) as { payload: string; at: number; source: string }[];
   for (const { payload, at, source } of history) {
-    const { person, other, kind, value, reason } = change.parse(JSON.parse(payload));
+    const { person, other, kind, value, reason } = decisionChangeSchema.parse(JSON.parse(payload));
     if (people.some((p) => p.id === person) && (!other || people.some((p) => p.id === other)))
       entry(person, kind, other).history.push({ value, reason, at, source });
   }
@@ -272,40 +271,35 @@ function readChain(projectId: string) {
 }
 export type DecisionChain = NonNullable<ReturnType<typeof readChain>>;
 
-export const decisionRoutes = new Hono()
-  .get("/:projectId/decision-chain", (c) => {
-    const chain = sqlite.transaction(readChain)(c.req.param("projectId"));
-    return chain ? c.json(chain) : c.json({ error: "项目不存在" }, 404);
-  })
-  .post("/:projectId/decision-chain", async (c) => {
-    const result = change.safeParse(await c.req.json().catch(() => null));
-    if (!result.success) return c.json({ error: "请填写角色、关系和修订依据" }, 400);
-    const data = result.data;
-    const projectId = c.req.param("projectId");
-    return sqlite
-      .transaction(() => {
-        const chain = readChain(projectId);
-        if (!chain) return c.json({ error: "项目不存在" }, 404);
-        if (data.version !== chain.version)
-          return c.json({ error: "项目资料已更新，请刷新后核对" }, 409);
-        const ids = new Set(chain.people.map((p) => p.id));
-        const edge = relations.some((kind) => kind === data.kind);
-        if (
-          !ids.has(data.person) ||
-          (edge
-            ? !data.other || !ids.has(data.other) || data.other === data.person
-            : data.other !== null)
+export function getDecisionChain(projectId: string) {
+  return sqlite.transaction(readChain)(projectId);
+}
+
+export function reviewDecisionChain(projectId: string, data: Change) {
+  return sqlite
+    .transaction(() => {
+      const chain = readChain(projectId);
+      if (!chain) return { error: "项目不存在", status: 404 } as const;
+      if (data.version !== chain.version)
+        return { error: "项目资料已更新，请刷新后核对", status: 409 } as const;
+      const ids = new Set(chain.people.map((p) => p.id));
+      const edge = relations.some((kind) => kind === data.kind);
+      if (
+        !ids.has(data.person) ||
+        (edge
+          ? !data.other || !ids.has(data.other) || data.other === data.person
+          : data.other !== null)
+      )
+        return { error: "请选择本项目的有效成员", status: 400 } as const;
+      if (data.kind === "协作" && data.other && data.person > data.other)
+        [data.person, data.other] = [data.other, data.person];
+      const source = chain.items.find((i) => keyOf(i) === keyOf(data))?.source ?? hash([]);
+      sqlite
+        .prepare(
+          "INSERT INTO decision_chain_reviews(project_id,payload,source,created_at) VALUES (?,?,?,?)",
         )
-          return c.json({ error: "请选择本项目的有效成员" }, 400);
-        if (data.kind === "协作" && data.other && data.person > data.other)
-          [data.person, data.other] = [data.other, data.person];
-        const source = chain.items.find((i) => keyOf(i) === keyOf(data))?.source ?? hash([]);
-        sqlite
-          .prepare(
-            "INSERT INTO decision_chain_reviews(project_id,payload,source,created_at) VALUES (?,?,?,?)",
-          )
-          .run(projectId, JSON.stringify(data), source, Date.now());
-        return c.json(readChain(projectId));
-      })
-      .immediate();
-  });
+        .run(projectId, JSON.stringify(data), source, Date.now());
+      return { chain: readChain(projectId) } as const;
+    })
+    .immediate();
+}
