@@ -705,7 +705,29 @@ export const ImpactPlanTargetSchema = z.object({
 });
 export type ImpactPlanTarget = z.infer<typeof ImpactPlanTargetSchema>;
 
+const BusinessValueSchema = z.object({
+  factId: z.string(),
+  basis: z.string(),
+  value: z.string(),
+  cny: z.number().optional(),
+  evidence: z.array(AnchoredEvidenceLocationSchema),
+});
+export const BusinessEventSchema = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  revisionId: z.string(),
+  kind: z.string(),
+  recordedAt: z.number(),
+  occurredAt: z.string().nullable(),
+  before: BusinessValueSchema.optional(),
+  after: BusinessValueSchema,
+  deltaCny: z.number().optional(),
+  evidenceIds: z.array(z.string()),
+  state: z.enum(["proposed", "published", "accepted", "rejected", "undone"]),
+});
+export type BusinessEvent = z.infer<typeof BusinessEventSchema>;
 export const ArchiveImpactPlanSchema = z.object({
+  businessFactIds: z.array(z.string()).optional(),
   taskId: z.string(),
   projectId: z.string(),
   baseRevisionId: z.string().nullable(),
@@ -754,6 +776,7 @@ export const ArchiveJobResultSummarySchema = z.object({
 export type ArchiveJobResultSummary = z.infer<typeof ArchiveJobResultSummarySchema>;
 
 export const ArchiveJobItemSchema = z.object({
+  businessEvents: z.array(BusinessEventSchema).optional(),
   id: z.string(),
   projectId: z.string(),
   idempotencyKey: z.string().nullable(),

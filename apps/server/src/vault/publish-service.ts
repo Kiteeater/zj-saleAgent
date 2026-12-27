@@ -1565,6 +1565,7 @@ export function commitStagedRevision(revisionId: string): {
       return { ok: false as const, status: 404, error: "项目不存在" };
     }
 
+    const businessFactIds: string[] = [];
     for (const fact of candidate.facts) {
       const existingFact = db
         .select()
@@ -1573,6 +1574,7 @@ export function commitStagedRevision(revisionId: string): {
         .get();
       const nextSources = fact.sources ?? [];
       if (!existingFact) {
+        if (fact.predicate.startsWith("业务原话/")) businessFactIds.push(fact.id);
         db.insert(structuredFacts)
           .values({
             id: fact.id,
@@ -2017,7 +2019,7 @@ export function commitStagedRevision(revisionId: string): {
         checkpointStage: "succeeded",
         waitingReason: null,
         pendingConfirmationJson: null,
-        impactPlanJson: candidate.impactPlan ?? null,
+        impactPlanJson: candidate.impactPlan ? { ...candidate.impactPlan, businessFactIds } : null,
         publishedRevisionId: revisionId,
         assistantMessageId,
         resultSummary,

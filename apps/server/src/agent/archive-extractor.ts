@@ -383,7 +383,7 @@ export async function runArchiveExtractionAgent(
         content: [
           {
             type: "text",
-            text: `请先调用 read_archive_input 读取项目「${input.project.name}」的新增原件（materialId=${input.material.id}），提取其中明确的人物和带逐字引用的事实，每个本项目明确承诺或待核实的行动单列 confirmed_action，subject 为承诺方，predicate 为具体动作，value 为交付内容和时间，title 为简短行动。填写 commitment：owner 谁答应、targetParty 答应谁、side 按承诺方分我方销售、客户、内部协作或待确认（枚举我方|客户|内部|待确认），deadline 逐字保留日期时间。人名和时间只摘录原话，不明填待确认，含糊或指代不清标 pending，不推算日期。排除建议、已完成、取消及其他项目行动。然后调用 commit_archive_extraction 提交。`,
+            text: `请先调用 read_archive_input 读取项目「${input.project.name}」的新增原件（materialId=${input.material.id}），提取其中明确的人物和带逐字引用的事实，每个本项目明确承诺或待核实的行动单列 confirmed_action，subject 为承诺方，predicate 为具体动作，value 为交付内容和时间，title 为简短行动。填写 commitment：owner 谁答应、targetParty 答应谁、side 按承诺方分我方销售、客户、内部协作或待确认（枚举我方|客户|内部|待确认），deadline 逐字保留日期时间。人名和时间只摘录原话，不明填待确认，含糊或指代不清标 pending，不推算日期。排除建议、已完成、取消及其他项目行动。预算估算与上限分开，客户意向、请求、暂缓、独立推进、研发未确认、点位测量及风险分别逐句摘录，不得把请求或意向当成承诺。然后调用 commit_archive_extraction 提交。`,
           },
         ],
         source: { kind: "user" },

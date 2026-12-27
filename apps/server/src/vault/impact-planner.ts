@@ -675,6 +675,7 @@ export function buildArchiveImpactPlan(params: {
     }
   }
 
+  if (attentionEnabled(project.id)) effectiveFacts = splitStatements(project.id, effectiveFacts);
   const activeFacts = db
     .select()
     .from(structuredFacts)
@@ -896,4 +897,104 @@ export function buildArchiveImpactPlan(params: {
     personResolutionMap,
     allowManualOverridePaths,
   };
+}
+
+export function attentionEnabled(projectId: string) {
+  return process.env.SALES_ATTENTION_PROJECT === projectId;
+}
+
+type Statement = ArchiveExtractionOutput["facts"][number];
+function splitStatements(projectId: string, facts: Statement[]) {
+  const out = new Map<string, Statement>();
+  for (const f of facts) {
+    let matched = false;
+    for (const e of f.evidence) {
+      const add = (basis: string, value: string, pending = false) => {
+        matched = true;
+        const key = basis + value;
+        const prev = out.get(key);
+        if (prev) {
+          if (!prev.evidence.some((a) => a.materialId === e.materialId && a.quote === e.quote))
+            prev.evidence.push(e);
+          return;
+        }
+        const title = `${basis} · ${value}`;
+        out.set(key, {
+          ...f,
+          subject: projectId,
+          predicate: `业务原话/${basis}`,
+          value,
+          category: "confirmed_fact",
+          commitment: undefined,
+          title,
+          statement: title,
+          status: pending ? "pending" : "verified",
+          evidence: [e],
+          validFrom: e.timestamp,
+        });
+      };
+      const q = e.quote;
+      if (/美元|港币|欧元|假设|如果|并非|不是|是否|其他项目/.test(q)) continue;
+      const m = q.match(/预算(?:先按|估算为?|上限(?:改为|为)?)\s*(\d+(?:\.\d{1,4})?)\s*万/);
+      if (m && Number.isSafeInteger(Math.round(Number(m[1]) * 10000))) {
+        const limit = m[0].includes("上限");
+        add(limit ? "新上限（待裁决）" : "原估", `${Number(m[1])} 万`, limit);
+      }
+      if (/希望做清理/.test(q)) add("清理意向", "未承诺");
+      const request = q.match(/请(周[一二三四五六日]前)回复/);
+      if (request) add("客户请求", `${request[1]}回复 · 负责人未定`);
+      if (/研发还?没确认/.test(q)) add("研发可行性", "未确认");
+    }
+    if (!matched) out.set(`fact:${out.size}`, f);
+  }
+  return [...out.values()];
+}
+
+export function businessEvents(
+  projectId: string,
+  revisionId: string,
+  ids: string[],
+): import("@cangting/shared").BusinessEvent[] {
+  if (!ids.length || !attentionEnabled(projectId)) return [];
+  const facts = db
+    .select()
+    .from(structuredFacts)
+    .where(eq(structuredFacts.projectId, projectId))
+    .all();
+  const value = (f: (typeof facts)[number]) => {
+    const basis = f.predicate.replace("业务原话/", "");
+    return {
+      factId: f.id,
+      basis,
+      value: f.value,
+      evidence: f.evidenceJson,
+      cny: /^(原估|新上限)/.test(basis)
+        ? Math.round(Number.parseFloat(f.value) * 10000)
+        : undefined,
+    };
+  };
+  const estimates = facts.filter((f) => f.predicate === "业务原话/原估");
+  return facts
+    .filter((f) => ids.includes(f.id))
+    .map((f) => {
+      const after = value(f);
+      const limit = after.basis.startsWith("新上限");
+      const before = limit && estimates.length === 1 ? value(estimates[0]) : undefined;
+      return {
+        projectId,
+        revisionId,
+        id: `${projectId}:${f.id}`,
+        kind: limit ? "budget_limit_proposed" : after.basis,
+        recordedAt: f.createdAt,
+        occurredAt: f.validFrom,
+        before,
+        after,
+        deltaCny:
+          before?.cny !== undefined && after.cny !== undefined ? after.cny - before.cny : undefined,
+        state: limit ? "proposed" : "published",
+        evidenceIds: [...(before?.evidence ?? []), ...after.evidence].map((e) =>
+          [e.materialId, e.parseVersion, e.startOffset, e.endOffset].join(":"),
+        ),
+      };
+    });
 }

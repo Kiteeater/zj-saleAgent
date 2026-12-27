@@ -40,7 +40,7 @@ import {
   parseRawTextImport,
   parseUploadedFileBuffer,
 } from "./file-parser.js";
-import type { ConfirmationResolution } from "./impact-planner.js";
+import { type ConfirmationResolution, businessEvents } from "./impact-planner.js";
 import {
   type PublishCrashPoint,
   SimulatedPublishCrashError,
@@ -153,6 +153,14 @@ function toJobItem(row: ArchiveJobRow): ArchiveJobItem {
     toolSummary: row.toolSummaryJson ?? [],
     waitingReason: row.waitingReason ?? null,
     nextRunAt: row.nextRunAt ?? null,
+    businessEvents:
+      row.status === "succeeded" && row.publishedRevisionId
+        ? businessEvents(
+            row.projectId,
+            row.publishedRevisionId,
+            row.impactPlanJson?.businessFactIds ?? [],
+          )
+        : [],
     impactPlan: row.impactPlanJson ?? null,
     pendingConfirmation: row.pendingConfirmationJson ?? null,
     errorMessage: row.errorMessage,

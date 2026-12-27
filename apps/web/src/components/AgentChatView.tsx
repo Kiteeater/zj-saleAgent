@@ -302,6 +302,21 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
         </ul>
       )}
 
+      {job.businessEvents?.map((event) => (
+        <details key={event.id} className="archive-job-detail">
+          <summary>
+            {event.before && `${event.before.basis} ${event.before.value} → `}
+            {event.after.basis} {event.after.value}{" "}
+            {event.deltaCny !== undefined && `（数值差 ${event.deltaCny / 10000} 万，口径不同）`} ·{" "}
+            {event.state === "proposed" ? "待确认" : "已记录"} · 查看原话
+          </summary>
+          {[...(event.before?.evidence ?? []), ...event.after.evidence].map((e, i) => (
+            <blockquote key={event.evidenceIds[i]}>
+              {e.materialTitle} · {e.speaker} {e.lineStart && `第${e.lineStart}行`}「{e.quote}」
+            </blockquote>
+          ))}
+        </details>
+      ))}
       {pending && job.status === "waiting" && (
         <section className="archive-confirm-box" aria-label="待确认裁决">
           <div className="archive-confirm-head">
