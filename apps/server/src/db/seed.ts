@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import type { KnowledgeVault } from "@cangting/shared";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
-import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import { persistVaultCards } from "../vault/cards.js";
+import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import { syncObsidianVaultFromRun } from "../vault/sync.js";
 import { db, ensureTables, getVaultDir } from "./index.js";
 import {

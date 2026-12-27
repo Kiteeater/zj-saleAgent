@@ -1,0 +1,636 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>砚湖水库 · 一份清单发出去以后</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        max-width: 780px;
+        margin: clamp(16px, 6vw, 72px) auto;
+        padding: 0 clamp(10px, 3vw, 26px);
+        color: var(--foreground, #1d1d1b);
+        background: var(--background, #fff);
+        font: 14px/1.6
+          var(
+            --font-sans,
+            -apple-system,
+            BlinkMacSystemFont,
+            "PingFang SC",
+            "Microsoft YaHei",
+            sans-serif
+          );
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      select {
+        font: inherit;
+        color: inherit;
+        line-height: 1.4;
+        cursor: pointer;
+        background: transparent;
+        border: 0;
+        padding: 0;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+      }
+      button:focus-visible,
+      summary:focus-visible,
+      select:focus-visible {
+        outline: 2px solid var(--ring, #2f6ba8);
+        outline-offset: 3px;
+      }
+      button:hover,
+      summary:hover {
+        text-decoration: underline;
+        text-underline-offset: 3px;
+      }
+      svg {
+        width: 16px;
+        height: 16px;
+        flex: none;
+        vertical-align: middle;
+      }
+      p,
+      h1,
+      h2,
+      blockquote {
+        margin: 0;
+      }
+      small,
+      .sub {
+        color: var(--muted-foreground, #686862);
+        font-size: 12px;
+        font-weight: 450;
+      }
+      .top,
+      .row,
+      .line,
+      .actions,
+      .tabs,
+      .footer,
+      .copyline {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      .top,
+      .row,
+      .footer,
+      .copyline {
+        justify-content: space-between;
+      }
+      .top {
+        margin-bottom: 10px;
+      }
+      .top span {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .top button,
+      .footer button {
+        font-size: 12px;
+        color: var(--muted-foreground, #686862);
+      }
+      .tabs {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 5px;
+        margin: 0 0 12px;
+      }
+      .tabs button {
+        border-radius: 8px;
+        min-height: 36px;
+        font-size: 13px;
+        padding: 7px 4px;
+        color: var(--muted-foreground, #62625d);
+        border: 1px solid var(--border, #dededb);
+        font-weight: 500;
+      }
+      .tabs button:hover {
+        color: var(--accent-foreground, #171717);
+        background: var(--accent, #f4f4f1);
+        text-decoration: none;
+      }
+      .tabs [aria-pressed="true"],
+      .tabs [aria-pressed="true"]:hover,
+      .primary {
+        background: var(--primary, #1d1d1b);
+        color: var(--primary-foreground, #fff);
+        border-color: transparent;
+      }
+      .screen {
+        background: var(--muted, #f5f5f3);
+        border-radius: var(--radius, 14px);
+        padding: 18px 20px 16px;
+      }
+      .screen h1 {
+        font-size: 18px;
+        font-weight: 650;
+        letter-spacing: -0.5px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .date,
+      .tag {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .date {
+        color: var(--muted-foreground, #676760);
+      }
+      article {
+        margin: 14px 0 12px;
+        border-radius: var(--radius, 12px);
+        background: var(--card, #fff);
+        color: var(--card-foreground, #1d1d1b);
+        padding: 20px;
+        border: 1px solid var(--border, #e2e2de);
+      }
+      .tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 570;
+        flex: none;
+      }
+      .tag:before {
+        display: block;
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--chart-2, #267850);
+      }
+      .tag.due:before {
+        background: #d99032;
+      }
+      .tag.wait:before {
+        background: #8f928f;
+      }
+      .eyebrow {
+        font-size: 12px;
+        font-weight: 560;
+        color: var(--muted-foreground, #656560);
+      }
+      h2 {
+        font-size: clamp(18px, 3.3vw, 22px);
+        line-height: 1.42;
+        font-weight: 640;
+        letter-spacing: -0.45px;
+        margin: 13px 0 6px;
+        text-wrap: pretty;
+      }
+      .hint {
+        font-size: 14px;
+        line-height: 1.7;
+        color: var(--card-foreground, #363633);
+      }
+      .primary,
+      .secondary {
+        font-size: 13px;
+        font-weight: 570;
+        border-radius: 8px;
+        padding: 9px 14px;
+        min-height: 36px;
+      }
+      .primary:hover {
+        opacity: 0.85;
+        text-decoration: none;
+      }
+      .secondary {
+        border: 1px solid var(--border, #ddddd9);
+      }
+      .secondary:hover {
+        color: var(--accent-foreground, #171717);
+        background: var(--accent, #f4f4f1);
+        text-decoration: none;
+      }
+      .actions {
+        flex-wrap: wrap;
+        margin-top: 17px;
+        gap: 10px 16px;
+      }
+      .link {
+        font-size: 13px;
+        color: var(--muted-foreground, #5f5f5a);
+      }
+      .note {
+        display: flex;
+        gap: 9px;
+        align-items: baseline;
+        padding: 2px 2px 0;
+        font-size: 13px;
+        line-height: 1.65;
+      }
+      .note svg {
+        align-self: flex-start;
+        margin-top: 2px;
+        flex: none;
+      }
+      .note strong {
+        font-weight: 590;
+      }
+      .draft,
+      .proof {
+        border-top: 1px solid var(--border, #e3e3df);
+        margin-top: 17px;
+        padding-top: 14px;
+      }
+      .draftText {
+        white-space: pre-line;
+        margin: 8px 0 0;
+        font-size: 14px;
+        line-height: 1.78;
+      }
+      .copyline {
+        font-size: 12px;
+        color: var(--muted-foreground, #686862);
+        justify-content: flex-start;
+        gap: 6px;
+        margin: 13px 0 -5px;
+      }
+      blockquote {
+        padding-left: 12px;
+        border-left: 2px solid var(--border, #e1e1de);
+        margin-top: 10px;
+        font-size: 13px;
+      }
+      blockquote:first-child {
+        margin: 0;
+      }
+      blockquote small {
+        display: block;
+        margin-bottom: 3px;
+      }
+      .footer {
+        margin-top: 12px;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+      .footer button {
+        font-weight: 540;
+        color: var(--foreground, #262621);
+      }
+      details {
+        margin: 12px 0 0;
+        border-top: 1px solid var(--border, #deded9);
+        padding-top: 11px;
+        font-size: 13px;
+      }
+      summary {
+        font-weight: 570;
+        cursor: pointer;
+      }
+      details p {
+        margin-top: 8px;
+        line-height: 1.72;
+      }
+      select {
+        font-size: 13px;
+        background: var(--card, #fff);
+        border: 1px solid var(--border, #dededb);
+        border-radius: 7px;
+        padding: 6px 8px;
+        max-width: 100%;
+      }
+      label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        margin-top: 16px;
+        font-size: 13px;
+      }
+      @media (max-width: 460px) {
+        .tabs {
+          grid-template-columns: 1fr 1fr;
+        }
+        .screen {
+          padding: 16px;
+        }
+        article {
+          padding: 16px;
+        }
+        .actions {
+          gap: 12px;
+        }
+        .date,
+        .tag,
+        .eyebrow {
+          font-size: 12px;
+        }
+        .row {
+          flex-wrap: wrap;
+          gap: 4px 8px;
+        }
+        .primary,
+        .secondary {
+          padding: 9px 12px;
+        }
+        .screen h1 {
+          font-size: 17px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top"><span>砚湖水库 · 跟进演示</span><button data-do="reset" id="restart"></button></div>
+    <p class="sub" style="margin: 0 0 14px">
+      点「查看清单」开始。最后两种情况是同一笔跟进的不同结果，可以来回对比。
+    </p>
+    <div class="tabs" role="group" aria-label="切换演示情境">
+      <button data-step="0">刚整理完</button><button data-step="1">已发清单</button
+      ><button data-step="2">只回了一部分</button><button data-step="3">到点未见回复</button>
+    </div>
+    <main class="screen" aria-label="销售看到的今日事项">
+      <div class="row">
+        <h1 id="heading"></h1>
+        <span class="date" id="date"></span>
+      </div>
+      <article aria-live="polite" id="task"></article>
+      <div class="note" id="note"></div>
+    </main>
+    <div class="footer">
+      <small>演示时间为模拟值。不会发送消息、写入剪贴板或改动项目。</small
+      ><button id="advance" data-do="next"></button>
+    </div>
+    <details id="why">
+      <summary>看 Agent 的判断依据</summary>
+      <p id="reason"></p>
+    </details>
+    <script>
+      const byId = (id) => document.getElementById(id);
+      const paths = {
+        reset: "M3 10a9 9 0 1 1 2 8M3 4v6h6",
+        clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+        sun: "M2 18h20M5 21h14M6 15a6 6 0 0 1 12 0M12 2v3M3 6l2 2m14 0 2-2M1 13h2m18 0h2",
+        arrow: "M4 12h16m-6-6 6 6-6 6",
+        source: "M5 3h10l4 4v14H5zM8 11h8m-8 4h6M14 3v5h5",
+        check: "M4 12l5 5L20 6",
+        copy: "M9 9h12v12H9zM5 15H3V3h12v2",
+        person: "M15 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 21v-2a7 6 0 0 1 14 0v2",
+      };
+      const icon = (k) =>
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="' +
+        paths[k] +
+        '"/></svg>';
+      const sourceQ = [
+        [
+          "12 月 22 日 · 现场录音 00:05:54 · 林可",
+          "没问题，明天下午我列个清单发您，吕师傅这边我们加一个。",
+        ],
+        ["12 月 22 日 · 微信 17:09 · 邱主任", "小林，明天下午那个单子你直接发我，我好分给他们几个去找"],
+        ["12 月 22 日 · 微信 17:10 · 邱主任", "周四我们交接班碰一下，你不用专门跑过来"],
+        [
+          "12 月 22 日 · 微信 17:18 · 邱主任",
+          "那套片子在资料室，你们来的时候我让人开门。整套不能往外发",
+        ],
+      ];
+      const sourceL = [
+        [
+          "12 月 24 日 · 微信示例 09:15 · 吕师傅",
+          "小林，刚查了运行记录，进水口拦污栅那块水深大概11到12米，缠住的不光是树枝，还有早年施工留下的细铁丝和编织袋，你们让研发评估机械爪的时候一定算进去。",
+        ],
+      ];
+      const draftQ =
+        "邱主任您好，麻烦您明天交班时帮忙分两件事。\n1. 请熟悉坝面的同事确认要复查哪几处接缝，以及上次拍摄的年份。老照片我们到资料室看就行。\n2. 请运行班帮忙确认进水口拦污栅附近的水深范围。\n到现场时，还得麻烦您安排一位熟悉接缝点位的同事和一位资料室同事对接。谢谢！";
+      let step = 0,
+        open = false,
+        copied = false,
+        proof = false,
+        logged = false,
+        reviewAt = "16:00";
+      const btn = (action, label, kind = "link", image = "") =>
+        '<button data-do="' +
+        action +
+        '" class="' +
+        kind +
+        '">' +
+        (image ? icon(image) : "") +
+        label +
+        "</button>";
+      function jump(n) {
+        step = n;
+        open = false;
+        copied = false;
+        proof = false;
+        logged = false;
+        render();
+      }
+      function render() {
+        const content = [
+          {
+            time: "12 月 23 日  周三  13:50",
+            status: "今天下午",
+            tag: "due",
+            title: "把资料清单发给邱主任",
+            hint: "你答应今天下午发。邱主任明天交班时要安排同事找资料。",
+            note: "周四是水库内部短会，邱主任说你不用到场。",
+            why: "把林可的承诺和邱主任的微信合成一件事。今天下午发清单这件事已由销售核过。清单只写资料和到场人员，旧照片留在资料室看。周四短会只解释时间，不建参会提醒。",
+            target: "邱主任 · 微信",
+            text: draftQ,
+            cta: "查看清单",
+            sources: sourceQ,
+          },
+          {
+            time: "12 月 23 日  周三  14:05",
+            status: "等回复",
+            tag: "wait",
+            title: "清单已发，今天不用再催",
+            hint:
+              "等接缝点位、旧照年份和进水口水深范围。周四 " +
+              reviewAt +
+              " 前如果有新消息，只跟进还缺的部分。",
+            note: "发清单的承诺已兑现。复查时间由你设置，客户没有承诺在这个时间回复。",
+            why: "你明确记录了已发。结束“发清单”这件事，另记待收的资料。等回复期间从今日的首要事项移走，原来的承诺时间保留。",
+            target: "邱主任 · 已发清单",
+            text: draftQ,
+            cta: "查看已发内容",
+            sources: sourceQ,
+          },
+          {
+            time: "12 月 24 日  周四  09:15",
+            status: "有新情况",
+            tag: "",
+            title: "请研发评估铁丝缠绕风险",
+            hint: "吕师傅说进水口水深约 11–12 米，还有细铁丝和编织袋。水深不用再问，能否清理仍要等研发判断。",
+            note: "周四 " + reviewAt + " 再看接缝点位和旧照年份，原来催全部资料的消息已停用。",
+            why: "这条消息补了进水口水深范围，不能填成实测 12 米，也不能套用到坝面。旧清单保留。取消对水深的追问，其他缺项继续等。把风险放进给研发的消息，业主稿里不加清理承诺。",
+            target: "研发工具组 · 内部消息",
+            text: "吕师傅查到进水口拦污栅附近水深约 11–12 米，杂物里有细铁丝和编织袋。麻烦评估现有机械爪和线缆的缠绕风险。是否需要先拍局部近照？还缺哪些现场条件才能判断能不能做？",
+            cta: "看给研发的消息",
+            sources: sourceL,
+          },
+          {
+            time: "12 月 24 日  周四  " + reviewAt,
+            status: "到点跟进",
+            tag: "due",
+            title: "问邱主任资料准备得怎么样了",
+            hint: "到了你定的复查时间。项目里还没看到接缝点位、旧照年份和进水口水深范围的回复。",
+            note: "若已在微信收到回复，先把消息交给 Agent，避免重复催问。",
+            why: "只有复查时间到了，才把这件事放回今日。当前记录里没有回复，不能据此断言客户没回。跟进稿保留全部缺项，不擅自加上客户承诺。",
+            target: "邱主任 · 微信",
+            text: "邱主任您好，昨天那份清单里，接缝点位、上次拍摄年份和进水口水深范围，哪几项已经有消息了？先告诉我方便确认的部分就行，老照片等我们到资料室再看。",
+            cta: "查看跟进微信",
+            sources: sourceQ,
+          },
+        ][step];
+        document
+          .querySelectorAll("[data-step]")
+          .forEach((b, i) => b.setAttribute("aria-pressed", String(i === step)));
+        byId("heading").innerHTML =
+          icon(step === 1 || logged ? "clock" : "sun") + (step === 1 || logged ? "等待中" : "今日");
+        byId("date").textContent = content.time;
+        byId("reason").textContent = logged
+          ? "这次联系已经记录。只更新这条消息对应的跟进事项。尚未收到的资料和研发结论都保留为待确认。"
+          : content.why;
+        byId("note").innerHTML =
+          icon(step === 0 || step === 1 ? "check" : "clock") + "<span>" + content.note + "</span>";
+        byId("advance").innerHTML =
+          ["模拟已发出", "模拟收到部分回复", "换成未见回复", "回到刚整理完"][step] + icon("arrow");
+        let heading = logged
+          ? step === 2
+            ? "已问研发，等评估结果"
+            : "已跟进，等邱主任回复"
+          : content.title;
+        let desc = logged
+          ? step === 2
+            ? "还不能向客户承诺能清理。周五上午再看研发的回复。"
+            : "资料尚未收齐。周五上午再看进展。"
+          : content.hint;
+        let out =
+          '<div class="row"><span class="eyebrow">砚湖水库 · ' +
+          (step === 2 ? "清理评估" : "资料准备") +
+          '</span><span class="tag ' +
+          (logged ? "wait" : content.tag) +
+          '">' +
+          (logged ? "等回复" : content.status) +
+          "</span></div><h2>" +
+          heading +
+          '</h2><p class="hint">' +
+          desc +
+          "</p>";
+        if (step === 1)
+          out +=
+            '<label>复查时间<select aria-label="选择复查时间" id="time">' +
+            ["14:00", "16:00", "17:00"]
+              .map(
+                (t) =>
+                  '<option value="' +
+                  t +
+                  '" ' +
+                  (reviewAt === t ? "selected" : "") +
+                  ">周四 " +
+                  t +
+                  "</option>",
+              )
+              .join("") +
+            "</select></label>";
+        if (open)
+          out +=
+            '<section class="draft"><div class="line sub">' +
+            icon("person") +
+            content.target +
+            '</div><p class="draftText">' +
+            content.text +
+            "</p></section>";
+        if (step === 2)
+          out +=
+            "<details><summary>周四 " +
+            reviewAt +
+            " 还没补齐，会怎么问？</summary><p>邱主任您好，进水口的水深范围吕师傅已经告诉我了。麻烦您再帮我确认一下需要复查的接缝点位和上次拍摄的年份，老照片我们到资料室看。谢谢！</p></details>";
+        if (copied && !logged)
+          out += '<div class="copyline">' + icon("check") + "已模拟复制。等你发出后再记录。</div>";
+        let actions = "";
+        if (!open)
+          actions = btn(
+            "open",
+            logged ? "查看已发内容" : content.cta,
+            step === 1 || logged ? "secondary" : "primary",
+            "source",
+          );
+        else {
+          if (step !== 1 && !logged)
+            actions += copied
+              ? btn(
+                  "sent",
+                  step === 0 ? "我已发，周四 " + reviewAt + " 再看" : "我已发，周五上午再看",
+                  "primary",
+                  "check",
+                )
+              : btn("copy", "模拟复制", "primary", "copy");
+          actions += btn("open", "收起");
+        }
+        actions += btn("evidence", proof ? "收起原话" : "看原话");
+        if (logged || step === 1) actions += btn("undo", "撤销记录");
+        out += '<div class="actions">' + actions + "</div>";
+        if (proof)
+          out +=
+            '<div class="proof">' +
+            content.sources
+              .map(([a, b]) => "<blockquote><small>" + a + "</small>" + b + "</blockquote>")
+              .join("") +
+            "</div>";
+        const focus = document.activeElement?.dataset?.do;
+        byId("task").innerHTML = out;
+        if (focus) {
+          const fallback = byId("task").querySelector("button");
+          const current = byId("task").querySelector('[data-do="' + focus + '"]');
+          if (["sent", "open", "undo", "copy", "evidence"].includes(focus))
+            (current ?? fallback)?.focus({ preventScroll: true });
+        }
+      }
+      byId("restart").innerHTML = icon("reset") + "重新体验";
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button");
+        if (!b) return;
+        if (b.hasAttribute("data-step")) return jump(Number(b.dataset.step));
+        switch (b.dataset.do) {
+          case "reset":
+            reviewAt = "16:00";
+            byId("why").open = false;
+            return jump(0);
+          case "next":
+            return jump((step + 1) % 4);
+          case "open":
+            open = !open;
+            break;
+          case "copy":
+            copied = true;
+            break;
+          case "evidence":
+            proof = !proof;
+            break;
+          case "sent":
+            if (step === 0) return jump(1);
+            logged = true;
+            open = false;
+            copied = false;
+            break;
+          case "undo":
+            if (step === 1) return jump(0);
+            logged = false;
+            break;
+        }
+        render();
+      });
+      document.addEventListener("change", (e) => {
+        if (e.target.id === "time") {
+          reviewAt = e.target.value;
+          render();
+          byId("time").focus();
+        }
+      });
+      render();
+    </script>
+  </body>
+</html>

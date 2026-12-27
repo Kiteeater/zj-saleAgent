@@ -863,7 +863,7 @@ export function AgentChatView() {
       <header className="agent-header">
         <div className="agent-header-inner">
           <div className="agent-header-left">
-            <h1 className="agent-page-title">Agent</h1>
+            <h1 className="agent-page-title">Agent · 信息录入</h1>
 
             <div className="agent-conv-controls">
               <div className="agent-project-select-wrap">
@@ -1098,6 +1098,12 @@ export function AgentChatView() {
                     )}
                   </div>
                   <h2 className="agent-welcome-title">{project.name}</h2>
+                  <p className="agent-welcome-desc">
+                    {pilot
+                      ? "默认仅分析。要归档微信记录、拜访笔记或文件，请先选择「整理到」并确认项目。"
+                      : "默认仅分析。选择「整理到」并确认项目后，微信记录、拜访笔记和文件才会归档到项目时间轴与知识库。"}
+                    查细节请点项目页的「问 Agent」。
+                  </p>
 
                   {activeProjectMeta?.stats && (
                     <div className="agent-welcome-kpis num-tabular">
@@ -1115,6 +1121,16 @@ export function AgentChatView() {
                     </div>
                   )}
 
+                  <div className="agent-welcome-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => fileInputRef.current?.click()}
+                    >
+                      <Upload size={13} aria-hidden="true" />
+                      {!archive ? "选择参考文件" : "选择文件导入"}
+                    </button>
+                  </div>
                   {unreadPeople.length > 0 && (
                     <div className="agent-welcome-unread">
                       <span className="muted-copy">待阅</span>
@@ -1340,16 +1356,14 @@ export function AgentChatView() {
                     className="prompt-chip"
                     onClick={() => void handlePresetUploadDepth()}
                   >
-                    导入演示：补报 12 米水深
+                    导入演示：补报 12 米水深与铁丝缠绕
                   </button>
                   <button
                     type="button"
                     className="prompt-chip"
-                    onClick={() =>
-                      setInputText("周五中午前我该先推进哪些事？分别有哪些不能说的话？")
-                    }
+                    onClick={() => setInputText("补充一条刚收到的客户反馈：")}
                   >
-                    周五前先做什么？
+                    口头补充：记录一条客户新反馈
                   </button>
                   <button
                     type="button"
@@ -1360,7 +1374,7 @@ export function AgentChatView() {
                       )
                     }
                   >
-                    同步水深并改研发草稿
+                    纠错更新：同步水深并改研发草稿
                   </button>
                 </>
               ) : (
@@ -1368,16 +1382,16 @@ export function AgentChatView() {
                   <button
                     type="button"
                     className="prompt-chip"
-                    onClick={() => setInputText("帮我总结这个项目当前的推进重点与风险冲突")}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    推进重点与风险
+                    {!archive ? "选择参考文件" : "选择文件导入"}
                   </button>
                   <button
                     type="button"
                     className="prompt-chip"
-                    onClick={() => setInputText("帮我列一下这个项目对外沟通不能说的话")}
+                    onClick={() => setInputText("记录一条最新跟进情况：")}
                   >
-                    沟通红线提醒
+                    口头补充跟进记录
                   </button>
                 </>
               )}
@@ -1448,7 +1462,9 @@ export function AgentChatView() {
                   ? archive
                     ? "粘贴原话或拖入同一项目的文件…"
                     : "问进度或拖入参考文件，仅分析不归档…"
-                  : "问进度、改草稿，或拖入文件…"
+                  : archive
+                    ? "粘贴微信记录、拜访笔记，或拖入文件归档…"
+                    : "粘贴微信记录、拜访笔记，或拖入文件，仅分析不归档…"
               }
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}

@@ -12,6 +12,7 @@ import {
 import { MotionConfig } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Toaster } from "sonner";
+import { AgentAskFloat } from "./components/AgentAskFloat";
 import { AgentChatView } from "./components/AgentChatView";
 import { CreateProjectModal } from "./components/CreateProjectModal";
 import { ObsidianRail } from "./components/ObsidianRail";
@@ -93,6 +94,7 @@ export function App() {
     jumpToPerson,
     jumpToVaultNote,
     setSelectedMaterialId,
+    setSelectedKnowledgeDocId,
   } = useWorkspaceStore();
 
   const [theme, setTheme] = useState<"light" | "dark">(() => {
@@ -223,8 +225,10 @@ export function App() {
                           void jumpToPerson(hit.id);
                         } else if (hit.kind === "material") {
                           setSelectedMaterialId(hit.pathOrMaterialId);
+                          setSelectedKnowledgeDocId(`material:${hit.pathOrMaterialId}`);
                           void openProjectDetail(
                             hit.projectId ?? project?.id ?? DEFAULT_PROJECT_ID,
+                            "knowledge",
                             "materials",
                           );
                         } else {
@@ -292,6 +296,7 @@ export function App() {
           </main>
 
           <PersonDetailDrawer />
+          <AgentAskFloat />
         </div>
 
         <SettingsModal />

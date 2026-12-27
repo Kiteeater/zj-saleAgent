@@ -14,6 +14,17 @@ const runAgentBodySchema = z.object({
 
 const askBodySchema = z.object({
   question: z.string().min(1, "问题不能为空").max(2000),
+  contextDocTitle: z.string().max(200).optional(),
+  contextDocExcerpt: z.string().max(4000).optional(),
+  history: z
+    .array(
+      z.object({
+        role: z.enum(["user", "assistant"]),
+        content: z.string().max(4000),
+      }),
+    )
+    .max(10)
+    .optional(),
   llmOverride: llmOverrideSchema,
 });
 

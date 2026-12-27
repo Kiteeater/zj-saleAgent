@@ -4,6 +4,7 @@ import type {
   AgentTraceEvent,
   ArchiveJobEventItem,
   ArchiveJobItem,
+  ChatCitationItem,
   ChatMessage,
   ChatStreamEvent,
   ConfirmArchiveJobInput,
@@ -905,4 +906,38 @@ export async function updateAttention(
     },
   );
   if (!res.ok) throw new Error("更新失败");
+}
+
+export interface AskProjectAgentResponse {
+  answer: string;
+  modelName: string;
+  durationMs: number;
+  mode: "llm" | "local_vault";
+  citations: ChatCitationItem[];
+}
+
+export async function askProjectAgentApi(
+  projectId: string,
+  body: {
+    question: string;
+    contextDocTitle?: string;
+    contextDocExcerpt?: string;
+    history?: Array<{ role: "user" | "assistant"; content: string }>;
+    llmOverride?: LlmOverrideConfig;
+  },
+  signal?: AbortSignal,
+): Promise<AskProjectAgentResponse> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const data = (await res.json().catch(() => null)) as
+    | (AskProjectAgentResponse & { error?: string })
+    | null;
+  if (!res.ok || !data || typeof data.answer !== "string") {
+    throw new Error(data?.error ?? `提问失败 (${res.status})`);
+  }
+  return data;
 }

@@ -74,8 +74,31 @@ export interface LocalPersonFallback {
   projectCode?: string;
   projectName?: string;
 }
-export type ProjectDetailTab = "overview" | "drafts" | "boundary" | "materials" | "verify";
+export type ProjectDetailTab =
+  | "overview"
+  | "progress"
+  | "knowledge"
+  | "drafts"
+  | "boundary"
+  | "materials"
+  | "verify";
 export type VerifySubSection = "boundary" | "knowledge" | "materials";
+
+export interface AgentFloatContext {
+  docId?: string;
+  docTitle: string;
+  excerpt?: string;
+}
+
+export interface FloatingQaMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  mode?: "llm" | "local_vault";
+  citations?: ChatCitationItem[];
+  contextDocTitle?: string;
+  createdAt: number;
+}
 
 export interface OnboardingState {
   inspectedProgress: boolean;
@@ -410,7 +433,14 @@ interface WorkspaceState {
   loadingNoteDetail: boolean;
   projectViewMode: "structured" | "markdown";
   selectedMaterialId: string | null;
+  selectedKnowledgeDocId: string | null;
   focusedAnchor: FocusedAnchorState | null;
+
+  agentFloatOpen: boolean;
+  agentFloatContext: AgentFloatContext | null;
+  agentFloatDraftQuestion: string;
+  agentFloatAutoSendSeq: number;
+  floatingQaByProject: Record<string, FloatingQaMessage[]>;
 
   globalSearchQuery: string;
   globalSearchHits: VaultSearchHit[];
@@ -429,7 +459,19 @@ interface WorkspaceState {
   openDraftForRecipient: (draftIdOrRecipient?: string | null) => void;
   setProjectViewMode: (mode: "structured" | "markdown") => void;
   setSelectedMaterialId: (materialId: string | null) => void;
+  setSelectedKnowledgeDocId: (docId: string | null) => void;
   clearFocusedAnchor: () => void;
+
+  openAgentFloat: (opts?: {
+    prompt?: string;
+    autoSend?: boolean;
+    context?: AgentFloatContext | null;
+  }) => void;
+  closeAgentFloat: () => void;
+  clearAgentFloatContext: () => void;
+  clearAgentFloatDraftQuestion: () => void;
+  appendFloatingQaMessage: (projectId: string, msg: FloatingQaMessage) => void;
+  clearFloatingQa: (projectId: string) => void;
 
   bootstrapWorkspace: () => Promise<void>;
   loadHealth: () => Promise<void>;
@@ -631,7 +673,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   loadingNoteDetail: false,
   projectViewMode: "structured",
   selectedMaterialId: null,
+  selectedKnowledgeDocId: null,
   focusedAnchor: null,
+
+  agentFloatOpen: false,
+  agentFloatContext: null,
+  agentFloatDraftQuestion: "",
+  agentFloatAutoSendSeq: 0,
+  floatingQaByProject: {},
 
   globalSearchQuery: "",
   globalSearchHits: [],
@@ -709,7 +758,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }),
   setProjectViewMode: (mode) => set({ projectViewMode: mode }),
   setSelectedMaterialId: (materialId) => set({ selectedMaterialId: materialId }),
+  setSelectedKnowledgeDocId: (docId) => set({ selectedKnowledgeDocId: docId }),
   clearFocusedAnchor: () => set({ focusedAnchor: null }),
+
+  openAgentFloat: (opts) =>
+    set((s) => ({
+      agentFloatOpen: true,
+      agentFloatContext: opts?.context === undefined ? s.agentFloatContext : opts.context,
+      ...(opts?.prompt !== undefined ? { agentFloatDraftQuestion: opts.prompt } : {}),
+      ...(opts?.autoSend && opts?.prompt?.trim()
+        ? { agentFloatAutoSendSeq: s.agentFloatAutoSendSeq + 1 }
+        : {}),
+    })),
+  closeAgentFloat: () => set({ agentFloatOpen: false }),
+  clearAgentFloatContext: () => set({ agentFloatContext: null }),
+  clearAgentFloatDraftQuestion: () => set({ agentFloatDraftQuestion: "" }),
+  appendFloatingQaMessage: (projectId, msg) =>
+    set((s) => ({
+      floatingQaByProject: {
+        ...s.floatingQaByProject,
+        [projectId]: [...(s.floatingQaByProject[projectId] ?? []), msg],
+      },
+    })),
+  clearFloatingQa: (projectId) =>
+    set((s) => ({
+      floatingQaByProject: {
+        ...s.floatingQaByProject,
+        [projectId]: [],
+      },
+    })),
 
   loadHealth: async () => {
     try {
@@ -776,20 +853,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   openProjectDetail: async (projectId, tab = "overview", verifySection = undefined) => {
     const activeId = get().project?.id;
     const normalizedTab: ProjectDetailTab =
-      tab === "verify" ? (verifySection === "materials" ? "materials" : "boundary") : tab;
+      tab === "verify" || tab === "boundary" || tab === "materials" ? "knowledge" : tab;
     const noteKey =
-      normalizedTab === "materials"
-        ? "facts"
-        : normalizedTab === "drafts"
+      normalizedTab === "knowledge"
+        ? verifySection === "materials" || tab === "materials"
+          ? "facts"
+          : "background"
+        : normalizedTab === "drafts" || normalizedTab === "progress"
           ? "progress"
           : "background";
     const nextVerifySection =
       verifySection ??
-      (normalizedTab === "materials"
-        ? "materials"
-        : normalizedTab === "boundary"
-          ? "boundary"
-          : get().verifySection);
+      (tab === "materials" ? "materials" : tab === "boundary" ? "boundary" : get().verifySection);
     if (activeId === projectId) {
       set({
         activeNav: "projects",
@@ -889,7 +964,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       loadingNoteDetail: false,
       projectViewMode: "structured",
       selectedMaterialId: null,
+      selectedKnowledgeDocId: null,
       focusedAnchor: null,
+      agentFloatContext: null,
       selectedPersonId: null,
       selectedPersonDetail: null,
     });
@@ -1449,7 +1526,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       await get().switchProject(targetProjectId, {
         navigateTo: "projects",
         noteKey: "facts",
-        projectTab: "verify",
+        projectTab: "knowledge",
         verifySection: "materials",
       });
     }
@@ -1468,7 +1545,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           : !source.content.includes(citation.quote))
       )
         throw new Error();
-      set({ materials });
+      set((s) => ({
+        materials,
+        vaultOverview: s.vaultOverview ? { ...s.vaultOverview, materials } : s.vaultOverview,
+      }));
     } catch {
       get().pushToast("warn", "原文已变或不可查看，请重新核对");
       return;
@@ -1477,12 +1557,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "materials",
+      projectTab: "knowledge",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
       localPersonFallback: null,
       selectedMaterialId: citation.materialId,
+      selectedKnowledgeDocId: `material:${citation.materialId}`,
       focusedAnchor: {
         factId: citation.factId ?? citation.evidenceId ?? "chat-citation",
         factTitle: citation.materialTitle,
@@ -1670,12 +1751,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "materials",
+      projectTab: "knowledge",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
       localPersonFallback: null,
       selectedMaterialId: targetAnchor.materialId,
+      selectedKnowledgeDocId: `material:${targetAnchor.materialId}`,
       focusedAnchor: {
         factId: fact.id,
         factTitle: fact.title,
@@ -1721,12 +1803,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: "materials",
+      projectTab: "knowledge",
       verifySection: "materials",
       selectedPersonId: null,
       selectedPersonDetail: null,
       localPersonFallback: null,
       selectedMaterialId: quote.materialId,
+      selectedKnowledgeDocId: `material:${quote.materialId}`,
       focusedAnchor: {
         factId: "evidence-jump",
         factTitle: labelHint || quote.materialTitle,
@@ -1811,11 +1894,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   jumpToVaultNote: async (notePathOrModule, mode) => {
     const clean = notePathOrModule.replace(/\[\[|\]\]/g, "").trim();
     if (clean === "background" || clean === "progress" || clean === "people" || clean === "facts") {
+      const note = findProjectModuleNote(get().vaultOverview?.notes, get().activeProjectId, clean);
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean === "facts" ? "materials" : "overview",
-        verifySection: "materials",
+        projectTab: "knowledge",
+        verifySection: clean === "facts" ? "materials" : "boundary",
+        ...(note ? { selectedKnowledgeDocId: `note:${note.path}` } : {}),
       });
       await get().selectProjectModule(clean, mode ?? "structured");
       return;
@@ -1831,8 +1916,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       set({
         activeNav: "projects",
         projectsSubView: "detail",
-        projectTab: clean.includes("事实") ? "materials" : "overview",
-        verifySection: "materials",
+        projectTab: "overview",
+        verifySection: "boundary",
       });
       await get().selectProjectModule("background", mode ?? "structured");
       return;
@@ -1847,8 +1932,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       activeNav: "projects",
       projectsSubView: "detail",
-      projectTab: clean.includes("事实") ? "materials" : "overview",
-      verifySection: "materials",
+      projectTab: "knowledge",
+      verifySection: clean.includes("事实") ? "materials" : "boundary",
+      selectedKnowledgeDocId: `note:${targetPath}`,
     });
     await get().selectVaultNote(targetPath, mode);
   },
@@ -1936,7 +2022,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const scopedMaterialId =
       get().activeNav === "projects" &&
       get().projectsSubView === "detail" &&
-      get().projectTab === "materials"
+      (get().projectTab === "materials" ||
+        (get().projectTab === "knowledge" && get().verifySection === "materials"))
         ? get().selectedMaterialId
         : null;
 

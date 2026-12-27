@@ -121,7 +121,7 @@ export async function run(port, projectId, jobId) {
       }
       await nav("项目");
       await page.locator(".project-dir-card").filter({ hasText: "SA3泵站" }).click();
-      await page.locator(".vault-module-tab").filter({ hasText: "边界" }).click();
+      await page.locator(".vault-module-tab").filter({ hasText: "知识库" }).click();
       const confirm = page.getByRole("button", { name: "确认", exact: true });
       page.once("dialog", (dialog) => dialog.accept("13米"));
       await confirm.click();
