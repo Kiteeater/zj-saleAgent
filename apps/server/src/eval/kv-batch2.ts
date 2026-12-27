@@ -1109,6 +1109,19 @@ async function main() {
         .all();
       const matMap = new Map(p1Mats.map((m) => [m.id, m]));
 
+      assert.equal(
+        resolveStrictEvidenceQuote(
+          {
+            materialId: dupMatId,
+            materialTitle: "重复句测试材料",
+            quote: "第一段确认水深正常。",
+            paragraphIndex: 99,
+          },
+          matMap,
+          proj1Id,
+        ).ok,
+        false,
+      );
       const occ0 = resolveStrictEvidenceQuote(
         {
           materialId: dupMatId,

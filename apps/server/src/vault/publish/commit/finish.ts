@@ -190,7 +190,9 @@ export function finishPublication(
     db.update(archiveJobs)
       .set({
         status: "succeeded",
-        stageDetail: `已发布版本 ${revisionId}`,
+        stageDetail: groupCounts.failedCount
+          ? `已部分发布，${groupCounts.failedCount} 项未通过核验`
+          : `已发布版本 ${revisionId}`,
         checkpointStage: "succeeded",
         waitingReason: null,
         pendingConfirmationJson: null,

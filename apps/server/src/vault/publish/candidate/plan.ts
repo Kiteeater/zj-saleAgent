@@ -237,8 +237,10 @@ export function validateAndPlanPublishCandidate(params: CandidateInput):
     pendingRows.length > 0
       ? `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」独立组自动发布，其余 ${pendingRows.length} 项保留待确认：`
       : `已完成项目「${project.name}${project.code ? ` ${project.code}` : ""}」的后台核实与发布：`,
-    "",
-    validatedFacts.length > 0 ? `**新增已核实事实**\n${factSummaryLine}` : "",
+    groupCounts.failedCount
+      ? `有 ${groupCounts.failedCount} 项未通过核验，未写入档案，请查看处理详情。`
+      : "",
+    validatedFacts.length > 0 ? `**新增记录**\n${factSummaryLine}` : "",
     validatedPeople.length > 0 ? `\n**人物动态更新**\n${peopleSummaryLine}` : "",
     actions.length ? `请去「待办」核对 ${actions.length} 件事的负责人、对接人和截止时间。` : "",
     pendingSummaryLine,

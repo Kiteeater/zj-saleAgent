@@ -308,6 +308,13 @@ try {
     .all(project.id);
   for (const value of ["周敏", "还没审批通过", "150 万", "180 万"])
     assert(active.includes(value), String(active));
+  assert.equal(second.groupCounts?.failedCount, 0);
+  assert(
+    snapshot.deterministicFacts.some(
+      (f: { anchors: { quote: string; paragraphIndex: number }[] }) =>
+        f.anchors.some((a) => a.quote.includes("不能承诺") && a.paragraphIndex === 1),
+    ),
+  );
   console.log("青溪泵站增量归档回放通过");
 } finally {
   sqlite.close();

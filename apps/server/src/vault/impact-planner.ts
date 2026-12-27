@@ -221,7 +221,14 @@ export function resolveStrictEvidenceQuote(
       coordMap.paragraphs.find((p) => chosenStart >= p.startOffset && chosenEnd <= p.endOffset) ??
       coordMap.paragraphs.find((p) => p.startOffset < chosenEnd && p.endOffset > chosenStart) ??
       null;
-    if (ev.paragraphIndex !== undefined) {
+    if (
+      occurrences.length === 1 &&
+      coveringPara &&
+      chosenStart >= coveringPara.startOffset &&
+      chosenEnd <= coveringPara.endOffset
+    ) {
+      matchedParagraphIndex = coveringPara.index;
+    } else if (ev.paragraphIndex !== undefined) {
       const explicitPara = coordMap.paragraphs.find((p) => p.index === ev.paragraphIndex);
       if (!explicitPara) {
         return {
