@@ -96,7 +96,7 @@ export function App() {
     isSearchingVault,
     toasts,
     dismissToast,
-    loadWorkspaceAll,
+    bootstrapWorkspace,
     setActiveNav,
     setProjectsSubView,
     openProjectDetail,
@@ -113,8 +113,8 @@ export function App() {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    void loadWorkspaceAll("scene-c-yanhu");
-  }, [loadWorkspaceAll]);
+    void bootstrapWorkspace();
+  }, [bootstrapWorkspace]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {

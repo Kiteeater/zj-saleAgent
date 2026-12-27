@@ -1028,7 +1028,7 @@ export function ProjectVaultView() {
   }
 
   const currentPaths = getProjectNotePaths(project);
-  const canShowStructured = isStructuredPath(selectedNotePath);
+  const canShowStructured = !selectedNotePath || isStructuredPath(selectedNotePath);
   const isMarkdownMode = projectViewMode === "markdown" || !canShowStructured;
 
   const isEmptyProject =
@@ -1802,7 +1802,7 @@ export function ProjectVaultView() {
                     className="btn btn-secondary btn-sm"
                     onClick={() => {
                       setProjectViewMode("structured");
-                      if (!isStructuredPath(selectedNotePath)) {
+                      if (!selectedNotePath || !isStructuredPath(selectedNotePath)) {
                         void selectVaultNote(currentTabNotePath, "structured");
                       }
                     }}
@@ -1813,7 +1813,7 @@ export function ProjectVaultView() {
                   <select
                     className="select markdown-note-select"
                     aria-label="选择 Markdown 文档"
-                    value={selectedNotePath}
+                    value={selectedNotePath ?? ""}
                     onChange={(e) => void selectVaultNote(e.target.value, "markdown")}
                   >
                     {allEditableNotes.map((n) => (

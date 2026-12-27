@@ -311,7 +311,10 @@ export function seedSceneC(forceReset = false): void {
   }
 
   const now = Date.now();
-  db.delete(projects).run();
+  if (existing) {
+    db.delete(projects).where(eq(projects.id, SCENE_C_PROJECT.id)).run();
+    db.delete(vaultNotes).where(eq(vaultNotes.projectId, SCENE_C_PROJECT.id)).run();
+  }
 
   db.insert(projects)
     .values({

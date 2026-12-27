@@ -1,6 +1,6 @@
-import type { AgentTraceEvent, ChatMessage } from "@cangting/shared";
+import type { AgentTraceEvent, ArchiveJobItem, ChatMessage } from "@cangting/shared";
 import {
-  AlertCircle,
+  AlertCircle, CheckCircle2, Clock, FolderPlus, Wrench,
   ChevronDown,
   ChevronRight,
   FilePlus2,
@@ -20,6 +20,21 @@ import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { WikilinkText } from "./WikilinkText";
 
 const ACCEPTED_EXT = ".docx,.xlsx,.xls,.csv,.txt,.md";
+
+const JOB_STATUS_META: Record<
+  ArchiveJobItem["status"],
+  { label: string; cls: string; active: boolean }
+> = {
+  queued: { label: "排队中", cls: "badge-neutral", active: true },
+  parsing: { label: "解析原话", cls: "badge--constant", active: true },
+  planning: { label: "生成提案", cls: "badge--constant", active: true },
+  validating: { label: "门禁校验", cls: "badge--constant", active: true },
+  publishing: { label: "原子发布", cls: "badge--constant", active: true },
+  succeeded: { label: "已完成", cls: "badge-ok", active: false },
+  waiting: { label: "待补充/确认", cls: "badge-warn", active: false },
+  failed: { label: "执行失败", cls: "badge-danger", active: false },
+  cancelled: { label: "已取消", cls: "badge-neutral", active: false },
+};
 
 function formatClock(ms: number): string {
   return new Date(ms).toLocaleTimeString("zh-CN", {
@@ -86,7 +101,7 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 }
 
 function AgentTurn({ message }: { message: ChatMessage }) {
-  const { jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
+  const { focusChatCitation,jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
   const isUser = message.role === "user";
 
   return (
@@ -116,6 +131,30 @@ function AgentTurn({ message }: { message: ChatMessage }) {
         <WikilinkText text={message.content} multiline />
       </div>
 
+      {!isUser && message.citations && message.citations.length > 0 && (
+        <div className="chat-citations-row">
+          {message.citations.map((cit, idx) => (
+            <button
+              key={`${cit.materialId}-${cit.startOffset ?? idx}`}
+              type="button"
+              className="citation-chip"
+              onClick={() => void focusChatCitation(cit)}
+            >
+              <FileText size={11} aria-hidden="true" />
+              <span>
+                {cit.materialTitle}
+                {cit.sheetName && cit.cellRef
+                  ? ` · ${cit.sheetName}!${cit.cellRef}`
+                  : cit.paragraphIndex
+                    ? ` · ¶${cit.paragraphIndex}`
+                    : cit.lineStart
+                      ? ` · L${cit.lineStart}`
+                      : ""}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {!isUser && <TraceAccordion events={message.traceEvents} />}
 
       {(message.updatedNotes.length > 0 || message.affectedPeople.length > 0) && (
@@ -148,10 +187,326 @@ function AgentTurn({ message }: { message: ChatMessage }) {
   );
 }
 
+const ATT_STATUS_META: Record<string, { label: string; cls: string }> = {
+  queued: { label: "待解析", cls: "badge-neutral" },
+  parsing: { label: "解析中", cls: "badge--constant" },
+  parsed: { label: "已解析", cls: "badge-ok" },
+  reused: { label: "已复用", cls: "badge-ok" },
+  failed: { label: "失败", cls: "badge-danger" },
+  skipped: { label: "已跳过", cls: "badge-neutral" },
+};
+
+function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
+  const {
+    archiveJobEventsByTask,
+    jumpToPerson,
+    jumpToVaultNote,
+    setShowSettingsModal,
+    retryArchiveJob,
+    resumeArchiveJob,
+    cancelArchiveJob,
+    confirmArchiveJob,
+  } = useWorkspaceStore();
+  const meta = JOB_STATUS_META[job.status];
+  const events = archiveJobEventsByTask[job.id] ?? [];
+  const [eventsOpen, setEventsOpen] = useState(meta.active);
+  const [supplementInput, setSupplementInput] = useState("");
+  const [acting, setActing] = useState(false);
+  const summary = job.resultSummary;
+  const attachments = job.attachments ?? [];
+  const failedAtts = attachments.filter((a) => a.status === "failed");
+  const isTerminal = job.status === "succeeded" || job.status === "cancelled";
+  const pending = job.pendingConfirmation ?? null;
+  const impactDecision = job.impactPlan?.overallDecision ?? summary?.decision ?? null;
+
+  const runAction = async (fn: () => Promise<unknown>) => {
+    if (acting) return;
+    setActing(true);
+    try {
+      await fn();
+    } finally {
+      setActing(false);
+    }
+  };
+
+  return (
+    <article className="archive-job-card" data-job-id={job.id} data-job-status={job.status}>
+      <div className="archive-job-head">
+        <div className="archive-job-title-row">
+          {meta.active ? (
+            <Loader2 size={14} className="spin" aria-hidden="true" />
+          ) : job.status === "succeeded" ? (
+            <CheckCircle2 size={14} className="text-ok" aria-hidden="true" />
+          ) : (
+            <AlertCircle size={14} className="text-danger" aria-hidden="true" />
+          )}
+          <span className="archive-job-id num-tabular">{job.id}</span>
+          <span className={`badge ${meta.cls}`}>{meta.label}</span>
+          {impactDecision && <span className="badge badge-neutral">决策：{impactDecision}</span>}
+        </div>
+        <span className="chat-time num-tabular">{formatClock(job.updatedAt)}</span>
+      </div>
+
+      {job.supplementNote && (
+        <div className="archive-supplement-banner">
+          <strong>补充说明（不计为证据原文）：</strong>
+          <span>{job.supplementNote}</span>
+        </div>
+      )}
+
+      {job.stageDetail && <p className="archive-job-detail">{job.stageDetail}</p>}
+      {job.errorMessage && (
+        <div className="archive-job-error">
+          <span>{job.errorMessage}</span>
+          {(job.errorMessage.includes("API Key") ||
+            job.waitingReason === "missing_api_key" ||
+            job.waitingReason === "invalid_api_key") && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setShowSettingsModal(true)}
+            >
+              配置 API Key
+            </button>
+          )}
+        </div>
+      )}
+
+      {attachments.length > 0 && (
+        <ul className="archive-attachment-list">
+          {attachments.map((att) => {
+            const aMeta = ATT_STATUS_META[att.status] ?? ATT_STATUS_META.queued;
+            return (
+              <li key={att.id} className="archive-attachment-row">
+                <span className="archive-att-name">
+                  <FileText size={12} aria-hidden="true" />
+                  <span>{att.fileName}</span>
+                  {att.sourceKind === "supplement" && (
+                    <span className="badge badge-neutral">补充说明</span>
+                  )}
+                </span>
+                <span className="archive-att-right">
+                  {att.errorMessage && <span className="text-danger">{att.errorMessage}</span>}
+                  <span className={`badge ${aMeta.cls}`}>{aMeta.label}</span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {pending && job.status === "waiting" && (
+        <section className="archive-confirm-box" aria-label="待确认裁决">
+          <div className="archive-confirm-head">
+            <strong>{pending.prompt}</strong>
+            <span className="badge badge-warn">{pending.kind}</span>
+          </div>
+          {pending.impactSummary.length > 0 && (
+            <ul className="archive-confirm-impact">
+              {pending.impactSummary.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          )}
+          <div className="archive-confirm-actions">
+            {pending.candidates.map((cand) => (
+              <button
+                key={cand.id}
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={acting}
+                onClick={() =>
+                  void runAction(() =>
+                    confirmArchiveJob(job.id, {
+                      expectedBaseRevisionId: job.baseRevisionId ?? null,
+                      action:
+                        pending.allowSplit && cand.actionKind === "keep_current_project"
+                          ? "split"
+                          : "select_candidate",
+                      selectedCandidateId: cand.id,
+                    }),
+                  )
+                }
+              >
+                {cand.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={acting}
+              onClick={() =>
+                void runAction(() =>
+                  confirmArchiveJob(job.id, {
+                    expectedBaseRevisionId: job.baseRevisionId ?? null,
+                    action: "reject",
+                  }),
+                )
+              }
+            >
+              拒绝并取消
+            </button>
+          </div>
+          <div className="archive-confirm-supplement">
+            <input
+              type="text"
+              className="input"
+              aria-label="补充说明文本"
+              placeholder="补充说明（将重新规划，不计为证据原文）…"
+              value={supplementInput}
+              onChange={(e) => setSupplementInput(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting || !supplementInput.trim()}
+              onClick={() =>
+                void runAction(async () => {
+                  const text = supplementInput.trim();
+                  setSupplementInput("");
+                  await confirmArchiveJob(job.id, {
+                    expectedBaseRevisionId: job.baseRevisionId ?? null,
+                    action: "supplement",
+                    supplementText: text,
+                  });
+                })
+              }
+            >
+              提交补充
+            </button>
+          </div>
+        </section>
+      )}
+
+      {!isTerminal && (
+        <div className="archive-job-controls">
+          {(job.status === "failed" || job.waitingReason === "attachment_parse_failed") && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting}
+              onClick={() => void runAction(() => retryArchiveJob({ taskId: job.id }))}
+            >
+              重试
+            </button>
+          )}
+          {failedAtts.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={acting}
+              onClick={() =>
+                void runAction(() =>
+                  retryArchiveJob({ taskId: job.id, skipFailedAttachments: true }),
+                )
+              }
+            >
+              跳过失败附件继续
+            </button>
+          )}
+          {(job.waitingReason === "missing_api_key" ||
+            job.waitingReason === "invalid_api_key" ||
+            job.waitingReason === "revision_conflict") && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={acting}
+              onClick={() => void runAction(() => resumeArchiveJob(job.id))}
+            >
+              从检查点恢复
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={acting}
+            onClick={() => void runAction(() => cancelArchiveJob(job.id))}
+          >
+            取消任务
+          </button>
+        </div>
+      )}
+
+      <div className="archive-job-meta-row num-tabular">
+        <span>原料：{job.materialId}</span>
+        {job.publishedRevisionId && <span>版本：{job.publishedRevisionId}</span>}
+        {summary && <span>事实：{summary.factIds.length} 条</span>}
+      </div>
+
+      {job.status === "succeeded" && (
+        <div className="chat-effects">
+          <button
+            type="button"
+            className="effect-chip is-note"
+            onClick={() => void jumpToVaultNote("background", "structured")}
+          >
+            <FilePlus2 size={12} aria-hidden="true" />
+            <span>项目背景 (01)</span>
+          </button>
+          <button
+            type="button"
+            className="effect-chip is-note"
+            onClick={() => void jumpToVaultNote("facts", "structured")}
+          >
+            <FileText size={12} aria-hidden="true" />
+            <span>事实索引与原话 (04)</span>
+          </button>
+          {(summary?.affectedPeople ?? []).map((p) => (
+            <button
+              key={p.personId}
+              type="button"
+              className="effect-chip is-person"
+              onClick={() => void jumpToPerson(p.personId)}
+            >
+              {p.hasUnreadUpdate && <span className="dot-indicator dot-blue" aria-hidden="true" />}
+              <span>[[{p.name}]] · 查看人物档案</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {events.length > 0 && (
+        <div className="chat-trace-wrap">
+          <button
+            type="button"
+            className="chat-trace-toggle"
+            aria-expanded={eventsOpen}
+            onClick={() => setEventsOpen((v) => !v)}
+          >
+            {eventsOpen ? (
+              <ChevronDown size={13} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={13} aria-hidden="true" />
+            )}
+            <Clock size={12} aria-hidden="true" />
+            <span>后台任务事件流</span>
+            <span className="num-tabular">({events.length} 条)</span>
+          </button>
+          {eventsOpen && (
+            <ul className="archive-job-events">
+              {events.map((ev) => (
+                <li key={`${ev.taskId}-${ev.seq}`} className="archive-job-event-row">
+                  <span className="badge badge-neutral num-tabular">#{ev.seq}</span>
+                  <span className="trace-tag">{ev.eventType}</span>
+                  <span className="trace-text">
+                    {typeof ev.payload.message === "string"
+                      ? ev.payload.message
+                      : JSON.stringify(ev.payload)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
 export function AgentChatView() {
   const {
     project,
-    projectsList,
+    projectsList, archiveJobs, pendingProjectCreation, requestProjectCreationFromChat, confirmPendingProjectCreation,cancelPendingProjectCreation,submittingArchiveJob,
     peopleGraph,
     chatMessages,
     isStreamingChat,
@@ -171,18 +526,30 @@ export function AgentChatView() {
   } = useWorkspaceStore();
 
   const [inputText, setInputText] = useState("");
+  const [supplementText, setSupplementText] = useState("");
+  const [showSupplement, setShowSupplement] = useState(false);
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
+  const [mode, setMode] = useState<"auto" | "ingest" | "chat">("auto");
   const [dragActive, setDragActive] = useState(false);
+  const [confirmName, setConfirmName] = useState("");
+  const [confirmCode, setConfirmCode] = useState("");
+  const [confirmingCreate, setConfirmingCreate] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const draftIdempotencyKeyRef = useRef<string | null>(null);
 
+  useEffect(() => {
+    if (!pendingProjectCreation) return;
+    setConfirmName(pendingProjectCreation.suggestedName);
+    setConfirmCode(pendingProjectCreation.suggestedCode);
+  }, [pendingProjectCreation]);
   const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
   const effectiveModel = llmOverride.model || health?.model || "离线解析态";
   const unreadPeople = (peopleGraph?.people ?? []).filter((p) => p.hasUnreadUpdate);
   const isSceneC = project?.id === "scene-c-yanhu";
 
-  const autoScrollKey = `${chatMessages.length}:${streamingText.length}:${streamingTrace.length}`;
+  const autoScrollKey = `${archiveJobs.length}:${!!pendingProjectCreation}:${chatMessages.length}:${streamingText.length}:${streamingTrace.length}`;
   useEffect(() => {
     if (!autoScrollKey) return;
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -207,12 +574,44 @@ export function AgentChatView() {
   };
 
   const handleSend = async () => {
+    if (submittingArchiveJob || isStreamingChat) return;
     if (!inputText.trim() && stagedFiles.length === 0) return;
+
+    if (!project) {
+      requestProjectCreationFromChat(inputText, stagedFiles, supplementText.trim() || undefined);
+      return;
+    }
+
+    if (!draftIdempotencyKeyRef.current) {
+      draftIdempotencyKeyRef.current = `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    const idempotencyKey = draftIdempotencyKeyRef.current;
     const msg = inputText;
     const files = stagedFiles;
+    const supplementNote = supplementText.trim() || undefined;
     setInputText("");
+    setSupplementText("");
     setStagedFiles([]);
-    await sendChatTurn({ message: msg, files, mode: "auto" });
+    draftIdempotencyKeyRef.current = null;
+    await sendChatTurn({ message: msg, supplementNote, files, mode, idempotencyKey });
+  };
+
+  const handleConfirmProjectCreation = async () => {
+    if (!confirmName.trim() || confirmingCreate) return;
+    setConfirmingCreate(true);
+    try {
+      const ok = await confirmPendingProjectCreation({
+        name: confirmName,
+        code: confirmCode,
+      });
+      if (ok) {
+        setInputText("");
+        setStagedFiles([]);
+        draftIdempotencyKeyRef.current = null;
+      }
+    } finally {
+      setConfirmingCreate(false);
+    }
   };
 
   const handlePresetUploadDepth = async () => {
@@ -267,11 +666,30 @@ export function AgentChatView() {
             <SlidersHorizontal size={12} aria-hidden="true" />
           </button>
         </div>
+          <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
+            {(
+              [
+                { id: "auto", label: "自动识别" },
+                { id: "ingest", label: "材料入库" },
+                { id: "chat", label: "问答 / 纠错" },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
+                aria-pressed={mode === m.id}
+                onClick={() => setMode(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </fieldset>
       </header>
 
       <div className="agent-stream">
         <div className="agent-stream-inner">
-          {unreadPeople.length > 0 && isSceneC && (
+          {unreadPeople.length > 0 && (
             <div className="agent-unread-strip">
               <span className="agent-unread-label">待查阅人物动态：</span>
               <div className="chip-wrap">
@@ -294,6 +712,59 @@ export function AgentChatView() {
             <AgentTurn key={msg.id} message={msg} />
           ))}
 
+          {archiveJobs.map(job=><ArchiveJobCard key={job.id} job={job}/>)}
+            {pendingProjectCreation && (
+              <section className="inline-confirm-card" aria-label="确认新建项目并开始归档">
+                <div className="inline-confirm-head">
+                  <strong>当前尚无归属项目，确认新建并归档这段原话？</strong>
+                  <span className="badge badge--constant">待确认</span>
+                </div>
+                <blockquote className="rich-text-quote">
+                  {pendingProjectCreation.originalMessage}
+                </blockquote>
+                <div className="inline-confirm-grid">
+                  <label className="field">
+                    <span className="field-label">项目名称 *</span>
+                    <input
+                      className="input"
+                      aria-label="待新建项目名称"
+                      value={confirmName}
+                      onChange={(e) => setConfirmName(e.target.value)}
+                      placeholder="例如：青岚泵站"
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field-label">项目代号</span>
+                    <input
+                      className="input"
+                      aria-label="待新建项目代号"
+                      value={confirmCode}
+                      onChange={(e) => setConfirmCode(e.target.value)}
+                      placeholder="例如：QL-01"
+                    />
+                  </label>
+                </div>
+                <div className="inline-confirm-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={confirmingCreate}
+                    onClick={cancelPendingProjectCreation}
+                  >
+                    取消（保留输入）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={confirmingCreate || !confirmName.trim()}
+                    onClick={() => void handleConfirmProjectCreation()}
+                  >
+                    <FolderPlus size={14} aria-hidden="true" />
+                    {confirmingCreate ? "创建并提交中…" : "确认新建并归档"}
+                  </button>
+                </div>
+              </section>
+            )}
           {isStreamingChat && (
             <article className="agent-turn is-assistant is-streaming">
               <div className="agent-turn-meta">

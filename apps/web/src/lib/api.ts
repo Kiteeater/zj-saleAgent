@@ -1,12 +1,17 @@
 import type { AppType } from "@cangting/server/src/app";
 import type {
   AgentTraceEvent,
+  ArchiveJobEventItem,
+  ArchiveJobItem,
+  ChatMessage,
   ChatStreamEvent,
+  ConfirmArchiveJobInput,
   IsolatedDraftItem,
   PeopleGraphEdge,
   PeopleGraphProjectNode,
   PersonProfile,
   PersonRoleType,
+  ProjectCreateInput,
   VaultNoteDetail,
   VaultNoteMeta,
   VaultRevisionItem,
@@ -22,6 +27,25 @@ export interface LlmOverrideConfig {
   model?: string;
 }
 
+export interface ProjectSummaryResponse {
+ stats?: {pendingActionCount:number;blockerCount:number;materialCount:number;summary:string};
+  id: string;
+  code: string;
+  name: string;
+  sceneTag: string;
+  ownerOrg: string;
+  channelOrg: string | null;
+  salesRep: string;
+  companyBackground: string;
+  currentStage: string;
+  estimatedAmount: string;
+  updatedAt: number;
+  materialCount?: number;
+  noteCount?: number;
+  peopleCount?: number;
+  currentRevisionId?: string | null;
+}
+
 export interface PeopleGraphResponse {
   people: PersonProfile[];
   projectNodes: PeopleGraphProjectNode[];
@@ -33,11 +57,27 @@ export interface PeopleGraphResponse {
   };
 }
 
+export interface PersonMentionItem {
+  projectId: string;
+  materialId: string;
+  materialTitle: string;
+  quote: string;
+  speaker?: string;
+  timestamp?: string;
+  lineStart: number | null;
+  startOffset: number | null;
+  endOffset: number | null;
+  paragraphIndex?: number | null;
+  sheetName?: string | null;
+  cellRef?: string | null;
+}
+
 export interface PersonDetailResponse {
   person: PersonProfile;
   note: VaultNoteDetail | null;
   relatedDrafts: IsolatedDraftItem[];
   recentRevisions: VaultRevisionItem[];
+  recentMentions?: PersonMentionItem[];
 }
 
 export interface PatchVaultNoteResponse {
@@ -60,6 +100,14 @@ export interface CheckRedlinesResponse {
   passed: boolean;
   checkedRules: string[];
   violations: string[];
+}
+
+export interface SubmitArchiveJobResponse {
+  taskId: string;
+  materialId: string;
+  deduplicated: boolean;
+  job: ArchiveJobItem;
+  userMessage: ChatMessage | null;
 }
 
 function parseSseBlock<T>(rawBlock: string): T | null {
@@ -111,6 +159,261 @@ async function consumeSseStream<T>(response: Response, onEvent: (event: T) => vo
   }
 }
 
+export async function fetchProjects(signal?: AbortSignal): Promise<ProjectSummaryResponse[]> {
+  const res = await fetch("/api/projects", { signal });
+  if (!res.ok) {
+    throw new Error(`加载项目列表失败 (${res.status})`);
+  }
+  const data = (await res.json()) as { projects: ProjectSummaryResponse[] };
+  return data.projects;
+}
+
+export async function createProjectApi(
+  input: Partial<ProjectCreateInput> & { name: string },
+): Promise<ProjectSummaryResponse> {
+  const res = await fetch("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as { project?: ProjectSummaryResponse; error?: string };
+  if (!res.ok || !data.project) {
+    throw new Error(data.error ?? `新建项目失败 (${res.status})`);
+  }
+  return data.project;
+}
+
+export async function fetchProjectDetail(projectId: string, signal?: AbortSignal) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}`, { signal });
+  if (!res.ok) {
+    throw new Error(`加载项目失败 (${res.status})`);
+  }
+  return (await res.json()) as {
+    project: ProjectSummaryResponse;
+    materials: unknown[];
+    cards: unknown[];
+    latestRun: unknown;
+    runHistory: unknown[];
+  };
+}
+
+export async function submitArchiveJobApi(params: {
+  projectId: string;
+  message?: string;
+  supplementNote?: string;
+  files?: File[];
+  idempotencyKey?: string;
+  fileName?: string;
+  llmOverride?: LlmOverrideConfig;
+}): Promise<SubmitArchiveJobResponse> {
+  const hasFiles = Boolean(params.files && params.files.length > 0);
+  let res: Response;
+  if (hasFiles && params.files) {
+    const formData = new FormData();
+    if (params.message?.trim()) formData.append("message", params.message);
+    if (params.supplementNote?.trim()) formData.append("supplementNote", params.supplementNote);
+    if (params.idempotencyKey) formData.append("idempotencyKey", params.idempotencyKey);
+    if (params.llmOverride?.apiKey) {
+      formData.append("llmOverride", JSON.stringify(params.llmOverride));
+    }
+    for (const file of params.files) {
+      formData.append("files", file, file.name);
+    }
+    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
+      method: "POST",
+      headers: params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : undefined,
+      body: formData,
+    });
+  } else {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    if (params.idempotencyKey) {
+      headers["Idempotency-Key"] = params.idempotencyKey;
+    }
+    res = await fetch(`/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: params.message ?? "",
+        ...(params.supplementNote?.trim() ? { supplementNote: params.supplementNote } : {}),
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
+        ...(params.fileName ? { fileName: params.fileName } : {}),
+        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+      }),
+    });
+  }
+  const data = (await res.json()) as SubmitArchiveJobResponse & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error ?? `提交归档任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function retryArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  skipFailedAttachments?: boolean;
+  replaceAttachments?: Array<{ attachmentId: string; file: File }>;
+  llmOverride?: LlmOverrideConfig;
+}): Promise<{ ok: boolean; error?: string; job?: ArchiveJobItem }> {
+  const hasReplace = Boolean(params.replaceAttachments && params.replaceAttachments.length > 0);
+  let res: Response;
+  if (hasReplace && params.replaceAttachments) {
+    const formData = new FormData();
+    if (params.skipFailedAttachments) formData.append("skipFailedAttachments", "true");
+    formData.append(
+      "replaceAttachmentIds",
+      params.replaceAttachments.map((r) => r.attachmentId).join(","),
+    );
+    if (params.llmOverride?.apiKey) {
+      formData.append("llmOverride", JSON.stringify(params.llmOverride));
+    }
+    for (const r of params.replaceAttachments) {
+      formData.append("files", r.file, r.file.name);
+    }
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/retry`,
+      { method: "POST", body: formData },
+    );
+  } else {
+    res = await fetch(
+      `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/retry`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(params.skipFailedAttachments ? { skipFailedAttachments: true } : {}),
+          ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+        }),
+      },
+    );
+  }
+  const data = (await res.json()) as { ok: boolean; error?: string; job?: ArchiveJobItem };
+  if (!res.ok) {
+    throw new Error(data.error ?? `重试任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function resumeArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  llmOverride?: LlmOverrideConfig;
+}): Promise<{ ok: boolean; error?: string; job?: ArchiveJobItem }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/resume`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
+      }),
+    },
+  );
+  const data = (await res.json()) as { ok: boolean; error?: string; job?: ArchiveJobItem };
+  if (!res.ok) {
+    throw new Error(data.error ?? `恢复任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function cancelArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+}): Promise<{ ok: boolean; alreadyCompleted?: boolean; error?: string; job?: ArchiveJobItem }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/cancel`,
+    { method: "POST" },
+  );
+  const data = (await res.json()) as {
+    ok: boolean;
+    alreadyCompleted?: boolean;
+    error?: string;
+    job?: ArchiveJobItem;
+  };
+  if (!res.ok) {
+    throw new Error(data.error ?? `取消任务失败 (${res.status})`);
+  }
+  return data;
+}
+
+export async function confirmArchiveJobApi(params: {
+  projectId: string;
+  taskId: string;
+  input: ConfirmArchiveJobInput;
+}): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  status: number;
+  error?: string;
+  job?: ArchiveJobItem;
+}> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/confirm`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params.input),
+    },
+  );
+  const data = (await res.json()) as {
+    ok: boolean;
+    conflict?: boolean;
+    error?: string;
+    job?: ArchiveJobItem;
+  };
+  return { ...data, status: res.status };
+}
+
+export async function fetchArchiveJobs(
+  projectId: string,
+  signal?: AbortSignal,
+): Promise<ArchiveJobItem[]> {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/archive-jobs`, {
+    signal,
+  });
+  if (!res.ok) {
+    throw new Error(`加载归档任务失败 (${res.status})`);
+  }
+  const data = (await res.json()) as { jobs: ArchiveJobItem[] };
+  return data.jobs;
+}
+
+export async function fetchArchiveJobDetail(
+  projectId: string,
+  taskId: string,
+  afterSeq = 0,
+  signal?: AbortSignal,
+): Promise<{ job: ArchiveJobItem; events: ArchiveJobEventItem[] }> {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/archive-jobs/${encodeURIComponent(taskId)}?afterSeq=${afterSeq}`,
+    { signal },
+  );
+  if (!res.ok) {
+    throw new Error(`加载归档任务详情失败 (${res.status})`);
+  }
+  return (await res.json()) as { job: ArchiveJobItem; events: ArchiveJobEventItem[] };
+}
+
+export async function streamArchiveJobEvents(params: {
+  projectId: string;
+  taskId: string;
+  afterSeq: number;
+  signal: AbortSignal;
+  onEvent: (event: ArchiveJobEventItem) => void;
+}): Promise<void> {
+  const url = `/api/projects/${encodeURIComponent(params.projectId)}/archive-jobs/${encodeURIComponent(params.taskId)}/events?afterSeq=${params.afterSeq}&stream=1`;
+  const res = await fetch(url, {
+    headers: { Accept: "text/event-stream" },
+    signal: params.signal,
+  });
+  if (!res.ok) {
+    throw new Error(`订阅任务事件失败 (${res.status})`);
+  }
+  await consumeSseStream<ArchiveJobEventItem>(res, params.onEvent);
+}
+
 export async function streamAgentRun(params: {
   projectId: string;
   triggerReason: string;
@@ -142,6 +445,7 @@ export async function streamVaultChat(params: {
   projectId: string;
   message: string;
   mode?: "auto" | "chat" | "ingest";
+  idempotencyKey?: string;
   files?: File[];
   llmOverride?: LlmOverrideConfig;
   signal: AbortSignal;
@@ -156,6 +460,9 @@ export async function streamVaultChat(params: {
     const formData = new FormData();
     formData.append("message", params.message);
     formData.append("mode", mode);
+    if (params.idempotencyKey) {
+      formData.append("idempotencyKey", params.idempotencyKey);
+    }
     if (params.llmOverride?.apiKey) {
       formData.append("llmOverride", JSON.stringify(params.llmOverride));
     }
@@ -174,10 +481,12 @@ export async function streamVaultChat(params: {
       headers: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
+        ...(params.idempotencyKey ? { "Idempotency-Key": params.idempotencyKey } : {}),
       },
       body: JSON.stringify({
         message: params.message,
         mode,
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
         ...(params.llmOverride?.apiKey ? { llmOverride: params.llmOverride } : {}),
       }),
       signal: params.signal,
@@ -191,13 +500,16 @@ export async function streamVaultChat(params: {
   await consumeSseStream<ChatStreamEvent>(response, params.onEvent);
 }
 
-export async function fetchPeopleGraph(filters?: {
-  projectId?: string;
-  roleType?: PersonRoleType | "";
-  onlyUnread?: boolean;
-  onlyAlert?: boolean;
-  q?: string;
-}): Promise<PeopleGraphResponse> {
+export async function fetchPeopleGraph(
+  filters?: {
+    projectId?: string;
+    roleType?: PersonRoleType | "";
+    onlyUnread?: boolean;
+    onlyAlert?: boolean;
+    q?: string;
+  },
+  signal?: AbortSignal,
+): Promise<PeopleGraphResponse> {
   const params = new URLSearchParams();
   if (filters?.projectId) params.set("projectId", filters.projectId);
   if (filters?.roleType) params.set("roleType", filters.roleType);
@@ -206,15 +518,18 @@ export async function fetchPeopleGraph(filters?: {
   if (filters?.q?.trim()) params.set("q", filters.q.trim());
 
   const query = params.toString();
-  const res = await fetch(`/api/people/graph${query ? `?${query}` : ""}`);
+  const res = await fetch(`/api/people/graph${query ? `?${query}` : ""}`, { signal });
   if (!res.ok) {
     throw new Error(`加载人物组织网失败 (${res.status})`);
   }
   return (await res.json()) as PeopleGraphResponse;
 }
 
-export async function fetchPersonDetail(personId: string): Promise<PersonDetailResponse> {
-  const res = await fetch(`/api/people/${encodeURIComponent(personId)}`);
+export async function fetchPersonDetail(
+  personId: string,
+  signal?: AbortSignal,
+): Promise<PersonDetailResponse> {
+  const res = await fetch(`/api/people/${encodeURIComponent(personId)}`, { signal });
   if (!res.ok) {
     throw new Error(`加载人物档案失败 (${res.status})`);
   }
@@ -247,13 +562,16 @@ export async function postMarkAllPeopleRead(
   return (await res.json()) as { ok: boolean; clearedCount: number };
 }
 
-export async function fetchProjectVaultOverview(projectId: string) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/vault-overview`);
+export async function fetchProjectVaultOverview(projectId: string, signal?: AbortSignal) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/vault-overview`, {
+    signal,
+  });
   if (!res.ok) {
     throw new Error(`加载项目 Vault 概览失败 (${res.status})`);
   }
   return (await res.json()) as {
-    project: Record<string, unknown>;
+    project: ProjectSummaryResponse;
+    currentRevisionId?: string | null;
     notes: VaultNoteMeta[];
     people: PersonProfile[];
     snapshots: Array<{
@@ -271,10 +589,18 @@ export async function fetchProjectVaultOverview(projectId: string) {
   };
 }
 
-export async function fetchVaultNote(notePath: string): Promise<VaultNoteDetail> {
-  const res = await fetch(`/api/vault/note?path=${encodeURIComponent(notePath)}`);
+export async function fetchVaultNote(
+  notePathOrId: string,
+  signal?: AbortSignal,
+): Promise<VaultNoteDetail> {
+  const paramName =
+    notePathOrId.startsWith("note-") && !notePathOrId.includes("/") ? "noteId" : "path";
+  const res = await fetch(`/api/vault/note?${paramName}=${encodeURIComponent(notePathOrId)}`, {
+    signal,
+  });
   if (!res.ok) {
-    throw new Error(`读取 Vault 笔记失败 (${res.status})`);
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error ?? `读取 Vault 笔记失败 (${res.status})`);
   }
   const data = (await res.json()) as { note: VaultNoteDetail };
   return data.note;
@@ -328,61 +654,32 @@ export async function checkDraftRedlines(body: {
   return (await res.json()) as CheckRedlinesResponse;
 }
 
-export async function searchVaultApi(params: {
-  q: string;
-  projectId?: string;
-  category?: "all" | "notes" | "materials" | "people";
-}): Promise<{ query: string; hits: VaultSearchHit[] }> {
+export async function searchVaultApi(
+  params: {
+    q: string;
+    projectId?: string;
+    category?: "all" | "notes" | "materials" | "people";
+  },
+  signal?: AbortSignal,
+): Promise<{ query: string; hits: VaultSearchHit[] }> {
   const sp = new URLSearchParams();
   sp.set("q", params.q);
   if (params.projectId) sp.set("projectId", params.projectId);
   if (params.category) sp.set("category", params.category);
 
-  const res = await fetch(`/api/vault/search?${sp.toString()}`);
+  const res = await fetch(`/api/vault/search?${sp.toString()}`, { signal });
   if (!res.ok) {
     throw new Error(`检索知识库失败 (${res.status})`);
   }
   return (await res.json()) as { query: string; hits: VaultSearchHit[] };
 }
 
-export async function fetchChatMessages(projectId: string) {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/chat/messages`);
+export async function fetchChatMessages(projectId: string, signal?: AbortSignal) {
+  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/chat/messages`, {
+    signal,
+  });
   if (!res.ok) {
     throw new Error(`加载对话记录失败 (${res.status})`);
   }
-  return (await res.json()) as { messages: unknown[] };
-}
-
-export interface CreateProjectInput {
-  name: string;
-  code?: string;
-  ownerOrg: string;
-  channelOrg?: string;
-  currentStage?: string;
-  estimatedAmount?: string;
-  sceneTag?: string;
-}
-
-export async function fetchProjectsList(): Promise<Array<Record<string, unknown>>> {
-  const res = await apiClient.api.projects.$get();
-  if (!res.ok) {
-    throw new Error(`加载项目列表失败 (${res.status})`);
-  }
-  const data = (await res.json()) as { projects: Array<Record<string, unknown>> };
-  return data.projects;
-}
-
-export async function createProjectApi(
-  input: CreateProjectInput,
-): Promise<Record<string, unknown>> {
-  const res = await fetch("/api/projects", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const data = (await res.json()) as { project?: Record<string, unknown>; error?: string };
-  if (!res.ok || !data.project) {
-    throw new Error(data.error ?? `新建项目失败 (${res.status})`);
-  }
-  return data.project;
+  return (await res.json()) as { messages: ChatMessage[] };
 }

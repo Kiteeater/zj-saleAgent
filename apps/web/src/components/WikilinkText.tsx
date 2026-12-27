@@ -2,14 +2,14 @@ import { FileText, User } from "lucide-react";
 import { Fragment } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 
-const KNOWN_PERSON_HINTS = ["邱主任", "吕师傅", "贺旭", "贺工", "林可", "小方", "许工"];
-
 function isPersonTarget(target: string): boolean {
-  if (target.endsWith(".md")) return false;
-  if (target.startsWith("CT-") || target.includes("砚湖") || target.includes("望桐")) {
-    return false;
-  }
-  return KNOWN_PERSON_HINTS.some((name) => target.includes(name));
+  if (target.endsWith(".md")) return target.startsWith("people/");
+  if (target.startsWith("people/")) return true;
+  const state = useWorkspaceStore.getState();
+  const candidates = [...(state.peopleGraph?.people ?? []), ...(state.vaultOverview?.people ?? [])];
+  return candidates.some(
+    (p) => p.id === target || p.slug === target || p.name === target || p.aliases.includes(target),
+  );
 }
 
 function renderInlineRich(text: string, keyPrefix: string) {

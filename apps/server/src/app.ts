@@ -1,13 +1,14 @@
+import type {TruthReconciliationPayload, TechBoundaryPayload} from "@cangting/shared";
 import crypto from "node:crypto";
 import {
   type ActionRoadmapPayload,
   type AgentTraceEvent,
   type ChatStreamEvent,
+  ConfirmArchiveJobInputSchema,
   type ParsedFileResult,
   PersonRoleTypeSchema,
+  ProjectCreateInputSchema,
   SourceMaterialTypeSchema,
-  type TechBoundaryPayload,
-  type TruthReconciliationPayload,
 } from "@cangting/shared";
 import { zValidator } from "@hono/zod-validator";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -22,19 +23,41 @@ import {
   resolveLlmSettings,
   runKnowledgeVaultAgent,
 } from "./agent/harness-runner.js";
-import { runVaultChatTurn } from "./agent/vault-chat-runner.js";
-import { db } from "./db/index.js";
+import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
+import { db, ensureTables } from "./db/index.js";
 import {
   type MaterialRow,
   agentRuns,
   chatMessages,
   knowledgeCards,
   projects,
+  rawMaterials,
   sourceMaterials,
 } from "./db/schema.js";
-import { CANGTING_BACKGROUND, createEmptyKnowledgeVault } from "./db/seed-data.js";
-import { initializeProjectRecord, persistVaultCards, seedSceneC } from "./db/seed.js";
+import { persistVaultCards, seedSceneC } from "./db/seed.js";
+import {
+  cancelArchiveJob,
+  confirmArchiveJob,
+  getArchiveJob,
+  listArchiveJobEvents,
+  listArchiveJobs,
+  resumeArchiveJob,
+  retryArchiveJob,
+  submitArchiveJob,
+  subscribeArchiveJobEvents,
+} from "./vault/archive-jobs.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
+import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
+import {
+  VaultIntegrityError,
+  getProjectCurrentRevisionId,
+  isMaterialReadonly,
+  listStructuredFactsForProject,
+  persistRawBinaryToDisk,
+  persistRawTextToDisk,
+  recordRawMaterialSource,
+  sha256Hex,
+} from "./vault/publish-service.js";
 import {
   type StructuredVaultPatch,
   applyVaultPatch,
@@ -51,18 +74,7 @@ import {
   syncObsidianVaultFromRun,
 } from "./vault/vault-manager.js";
 
-// Idempotent initialization so direct app.request() calls always see tables & Scene C seed
-seedSceneC(false);
-
-const createProjectBodySchema = z.object({
-  name: z.string().trim().min(1, "项目名称不能为空").max(80),
-  code: z.string().trim().max(30).optional(),
-  ownerOrg: z.string().trim().min(1, "业主单位不能为空").max(80),
-  channelOrg: z.string().trim().max(80).optional(),
-  currentStage: z.string().trim().max(40).optional(),
-  estimatedAmount: z.string().trim().max(60).optional(),
-  sceneTag: z.string().trim().max(60).optional(),
-});
+ensureTables();
 
 const createMaterialBodySchema = z.object({
   type: SourceMaterialTypeSchema,
@@ -102,7 +114,7 @@ const toggleActionBodySchema = z.object({
 });
 
 const patchVaultNoteBodySchema = z.object({
-  projectId: z.string().min(1).default("scene-c-yanhu"),
+  projectId: z.string().min(1),
   path: z.string().min(1),
   operation: z.enum(["replace_text", "append_section", "overwrite_full"]).optional(),
   oldText: z.string().optional(),
@@ -113,18 +125,48 @@ const patchVaultNoteBodySchema = z.object({
 });
 
 const checkRedlinesBodySchema = z.object({
-  projectId: z.string().min(1).default("scene-c-yanhu"),
+  projectId: z.string().min(1),
   audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
   recipient: z.string().min(1),
   title: z.string().default("沟通草稿"),
   content: z.string(),
 });
 
+const createArchiveJobBodySchema = z
+  .object({
+    message: z.string().trim().max(30000).optional(),
+    supplementNote: z.string().trim().max(4000).optional(),
+    idempotencyKey: z.string().trim().min(1).max(120).optional(),
+    fileName: z.string().trim().max(120).optional(),
+    maxAttempts: z.number().int().min(1).max(10).optional(),
+    llmOverride: llmOverrideSchema,
+  })
+  .refine((v) => Boolean(v.message?.trim()), {
+    message: "原话内容不能为空",
+  });
+
+const resumeArchiveJobBodySchema = z
+  .object({
+    llmOverride: llmOverrideSchema,
+  })
+  .optional();
+
+const retryArchiveJobBodySchema = z
+  .object({
+    skipFailedAttachments: z.boolean().optional(),
+    llmOverride: llmOverrideSchema,
+  })
+  .optional();
+
 const markAllReadBodySchema = z
   .object({
     projectId: z.string().optional(),
   })
   .optional();
+
+function isDemoSeedEnabled(): boolean {
+  return process.env.ENABLE_DEMO_SEED === "1" || process.env.ENABLE_DEMO_SEED === "true";
+}
 
 function collectUploadedFiles(body: Record<string, unknown>): File[] {
   const files: File[] = [];
@@ -144,6 +186,35 @@ function collectUploadedFiles(body: Record<string, unknown>): File[] {
 
 const apiRoutes = new Hono()
   .use("*", cors())
+  .use("*", async (c, next) => {
+    const method = c.req.method.toUpperCase();
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+      const frozenState = isVaultWriteFrozen();
+      if (frozenState.frozen) {
+        const projMatch = /^\/api\/projects\/([^/]+)/.exec(c.req.path);
+        let rawBodyText = "";
+        try {
+          rawBodyText = await c.req.raw.clone().text();
+        } catch {}
+        recordBlockedWriteAttempt({
+          method,
+          path: c.req.path,
+          projectId: projMatch?.[1] ?? null,
+          payloadText: rawBodyText.slice(0, 2000),
+          reason: frozenState.reason ?? "write_frozen",
+        });
+        return c.json(
+          {
+            error: "系统正在执行迁移或回滚写冻结，当前写入已被拦截并记录审计摘要",
+            frozen: true,
+            reason: frozenState.reason ?? "write_frozen",
+          },
+          503,
+        );
+      }
+    }
+    await next();
+  })
   .get("/health", (c) => {
     const cfg = resolveLlmSettings();
     return c.json({
@@ -151,11 +222,12 @@ const apiRoutes = new Hono()
       llmConfigured: Boolean(cfg.apiKey),
       model: cfg.model,
       baseURL: cfg.baseURL,
+      demoSeedEnabled: isDemoSeedEnabled(),
       harness: "@deepseek-ai/dsh-agent-loop@0.3.0-rc.5 (sandbox-free)",
     });
   })
   .get("/projects", (c) => {
-    const list = db.select().from(projects).orderBy(asc(projects.code)).all();
+    const list = db.select().from(projects).orderBy(desc(projects.updatedAt),asc(projects.code)).all();
     const allCards = db.select().from(knowledgeCards).all();
     const allMaterials = db
       .select({ projectId: sourceMaterials.projectId })
@@ -196,6 +268,10 @@ const apiRoutes = new Hono()
 
       return {
         ...p,
+        materialCount: materialCountByProject.get(p.id) ?? 0,
+        noteCount: getVaultTree(p.id).filter((n) => n.category === "projects").length,
+        peopleCount: getPeopleGraph({projectId:p.id}).people.length,
+        currentRevisionId: getProjectCurrentRevisionId(p.id),
         stats: {
           pendingActionCount,
           blockerCount: missingCount + highConflictCount,
@@ -207,53 +283,37 @@ const apiRoutes = new Hono()
 
     return c.json({ projects: enriched });
   })
-  .post("/projects", zValidator("json", createProjectBodySchema), (c) => {
+  .post("/projects", zValidator("json", ProjectCreateInputSchema), (c) => {
     const body = c.req.valid("json");
-    const existing = db.select().from(projects).all();
-    let maxNum = 26114;
-    for (const p of existing) {
-      const m = p.code.match(/^CT-(\d+)$/i);
-      if (m?.[1]) {
-        const parsed = Number.parseInt(m[1], 10);
-        if (Number.isFinite(parsed) && parsed > maxNum) maxNum = parsed;
-      }
-    }
-    const code = (body.code && body.code.length > 0 ? body.code : `CT-${maxNum + 1}`).toUpperCase();
+    const now = Date.now();
     const id = `proj-${crypto.randomUUID().slice(0, 8)}`;
-    const channelOrg = body.channelOrg && body.channelOrg.length > 0 ? body.channelOrg : null;
-    const currentStage =
-      body.currentStage && body.currentStage.length > 0 ? body.currentStage : "需求摸底";
-    const estimatedAmount =
-      body.estimatedAmount && body.estimatedAmount.length > 0 ? body.estimatedAmount : "待评估";
-    const sceneTag = body.sceneTag && body.sceneTag.length > 0 ? body.sceneTag : "自定义销售项目";
-
-    const newProject = {
+    const maxCode = db.select({code:projects.code}).from(projects).all().reduce((n,p)=>Math.max(n,Number(/^CT-(\d{1,10})$/i.exec(p.code)?.[1]??0)),26114);
+    const created = {
       id,
-      code,
+      code: body.code || `CT-${maxCode+1}`,
       name: body.name,
-      sceneTag,
+      sceneTag: body.sceneTag,
       ownerOrg: body.ownerOrg,
-      channelOrg,
-      salesRep: "林可",
-      companyBackground: CANGTING_BACKGROUND,
-      currentStage,
-      estimatedAmount,
+      channelOrg: body.channelOrg ?? null,
+      salesRep: body.salesRep,
+      companyBackground: body.companyBackground,
+      currentStage: body.currentStage,
+      estimatedAmount: body.estimatedAmount,
+      updatedAt: now,
     };
-
-    const emptyVault = createEmptyKnowledgeVault(newProject);
-    initializeProjectRecord({
-      project: newProject,
-      materials: [],
-      vault: emptyVault,
-      runId: `run-init-${id}`,
-      triggerReason: "新建项目初始化",
-      welcomeMessage: `已创建项目 **${body.name}（${code}）**。当前尚无拜访材料，你可以直接拖入 \`.docx\` / \`.xlsx\` / \`.csv\` / \`.txt\` / \`.md\` 文件，或粘贴微信沟通与录音转写，让 Agent 自动提炼背景、能力边界、干系人与行动清单。`,
-      skipGlobalPeopleUpsert: true,
-      resetExisting: false,
-    });
-
-    const created = db.select().from(projects).where(eq(projects.id, id)).get();
-    return c.json({ project: created }, 201);
+    db.insert(projects).values(created).run();
+    return c.json(
+      {
+        project: {
+          ...created,
+          materialCount: 0,
+          noteCount: 0,
+          peopleCount: 0,
+          currentRevisionId: null,
+        },
+      },
+      201,
+    );
   })
   .get("/projects/:projectId", (c) => {
     const projectId = c.req.param("projectId");
@@ -355,6 +415,9 @@ const apiRoutes = new Hono()
       if (!existing) {
         return c.json({ error: "材料不存在" }, 404);
       }
+      if (isMaterialReadonly(materialId)) {
+        return c.json({ error: "原始材料为只读凭证，禁止修改，请通过新增材料纠正" }, 403);
+      }
 
       const body = c.req.valid("json");
       const now = Date.now();
@@ -387,20 +450,23 @@ const apiRoutes = new Hono()
     if (!existing) {
       return c.json({ error: "材料不存在" }, 404);
     }
+    if (isMaterialReadonly(materialId)) {
+      return c.json({ error: "原始材料为只读凭证，禁止删除" }, 403);
+    }
     db.delete(sourceMaterials).where(eq(sourceMaterials.id, materialId)).run();
     return c.json({ ok: true, deletedId: materialId });
   })
   .post("/projects/:projectId/reset", (c) => {
     const projectId = c.req.param("projectId");
-    if (
-      projectId === "scene-c-yanhu" ||
-      projectId === "cross-ct-26110" ||
-      projectId === "scene-a-wanyu"
-    ) {
-      seedSceneC(true);
-      return c.json({ ok: true, message: "已重置预置演示项目至初始状态" });
+    if (!["scene-c-yanhu","cross-ct-26110","scene-a-wanyu"].includes(projectId)) {
+      return c.json({ error: "仅支持重置预置演示项目" }, 400);
     }
-    return c.json({ error: "仅支持重置预置演示项目" }, 400);
+    const existingDemo = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!isDemoSeedEnabled() && !existingDemo) {
+      return c.json({ error: "未启用演示模式，禁止通过 reset 注入预置数据" }, 403);
+    }
+    seedSceneC(true);
+    return c.json({ ok: true, message: "已重置场景 C 至初始状态" });
   })
   .patch(
     "/projects/:projectId/actions/:actionId",
@@ -664,9 +730,9 @@ const apiRoutes = new Hono()
     return c.json({ notes });
   })
   .get("/vault/note", (c) => {
-    const notePath = c.req.query("path");
+    const notePath = c.req.query("path") || c.req.query("noteId");
     if (!notePath) {
-      return c.json({ error: "缺少 path 查询参数" }, 400);
+      return c.json({ error: "缺少 path 或 noteId 查询参数" }, 400);
     }
     try {
       const note = getVaultNote(notePath);
@@ -675,6 +741,16 @@ const apiRoutes = new Hono()
       }
       return c.json({ note });
     } catch (err) {
+      if (err instanceof VaultIntegrityError) {
+        return c.json(
+          {
+            error: err.message,
+            frozen: true,
+            revisionId: err.revisionId,
+          },
+          503,
+        );
+      }
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   })
@@ -756,12 +832,21 @@ const apiRoutes = new Hono()
       .limit(20)
       .all();
     const latestVault = getLatestCompletedVault(projectId);
-    const deterministicFacts = latestVault
+    const structuredProjectFacts = listStructuredFactsForProject(projectId);
+    const legacyFacts = latestVault
       ? buildDeterministicFactsWithAnchors(latestVault, materials)
       : [];
+    const mergedFactMap = new Map(structuredProjectFacts.map((f) => [f.id, f]));
+    for (const lf of legacyFacts) {
+      if (!mergedFactMap.has(lf.id)) {
+        mergedFactMap.set(lf.id, lf);
+      }
+    }
+    const deterministicFacts = [...mergedFactMap.values()];
 
     return c.json({
       project,
+      currentRevisionId: getProjectCurrentRevisionId(projectId),
       notes,
       people,
       snapshots: runs.map((r) => ({
@@ -829,7 +914,12 @@ const apiRoutes = new Hono()
 
     try {
       const contentType = c.req.header("content-type") ?? "";
-      const parsed: ParsedFileResult[] = [];
+      const entries: Array<{
+        parsed: ParsedFileResult;
+        rawBuffer?: Buffer;
+        mimeType: string;
+        sourceType: "paste" | "upload";
+      }> = [];
 
       if (contentType.includes("multipart/form-data")) {
         const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
@@ -837,10 +927,19 @@ const apiRoutes = new Hono()
         const rawText = typeof formBody.rawText === "string" ? formBody.rawText : "";
         for (const f of files) {
           const buf = Buffer.from(await f.arrayBuffer());
-          parsed.push(await parseUploadedFileBuffer({ fileName: f.name, buffer: buf }));
+          entries.push({
+            parsed: await parseUploadedFileBuffer({ fileName: f.name, buffer: buf }),
+            rawBuffer: buf,
+            mimeType: f.type || "application/octet-stream",
+            sourceType: "upload",
+          });
         }
         if (rawText.trim()) {
-          parsed.push(parseRawTextImport({ rawText }));
+          entries.push({
+            parsed: parseRawTextImport({ rawText }),
+            mimeType: "text/plain; charset=utf-8",
+            sourceType: "paste",
+          });
         }
       } else {
         const json = (await c.req.json()) as {
@@ -852,20 +951,27 @@ const apiRoutes = new Hono()
         };
         if (json.base64 && json.fileName) {
           const buf = Buffer.from(json.base64, "base64");
-          parsed.push(await parseUploadedFileBuffer({ fileName: json.fileName, buffer: buf }));
+          entries.push({
+            parsed: await parseUploadedFileBuffer({ fileName: json.fileName, buffer: buf }),
+            rawBuffer: buf,
+            mimeType: "application/octet-stream",
+            sourceType: "upload",
+          });
         } else if (json.rawText) {
-          parsed.push(
-            parseRawTextImport({
+          entries.push({
+            parsed: parseRawTextImport({
               rawText: json.rawText,
               fileName: json.fileName,
               title: json.title,
               sourceAuthor: json.sourceAuthor,
             }),
-          );
+            mimeType: "text/plain; charset=utf-8",
+            sourceType: "paste",
+          });
         }
       }
 
-      if (parsed.length === 0) {
+      if (entries.length === 0) {
         return c.json({ error: "未提供可导入的文件或文本" }, 400);
       }
 
@@ -875,22 +981,109 @@ const apiRoutes = new Hono()
         .where(eq(sourceMaterials.projectId, projectId))
         .all().length;
       const now = Date.now();
-      const created: MaterialRow[] = parsed.map((p, idx) => ({
-        id: `mat-imp-${crypto.randomUUID().slice(0, 8)}`,
-        projectId,
-        type: p.inferredType,
-        title: p.inferredTitle,
-        sourceAuthor: p.inferredAuthor,
-        recordedAt: p.inferredRecordedAt,
-        content: p.content,
-        isUserAdded: true,
-        sortOrder: existingCount + idx + 1,
-        updatedAt: now,
-      }));
+      const created: MaterialRow[] = [];
+      const parsed: ParsedFileResult[] = [];
 
-      for (const row of created) {
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx];
+        if (!entry) continue;
+        const p = entry.parsed;
+        parsed.push(p);
+        const contentHash = sha256Hex(p.content);
+        const existingRaw = db
+          .select()
+          .from(rawMaterials)
+          .where(
+            and(eq(rawMaterials.projectId, projectId), eq(rawMaterials.contentHash, contentHash)),
+          )
+          .get();
+
+        if (existingRaw) {
+          recordRawMaterialSource({
+            materialId: existingRaw.materialId,
+            projectId,
+            contentHash,
+            sourceType: entry.sourceType,
+            sourceKind: "evidence",
+            fileName: p.fileName,
+            sourceAuthor: p.inferredAuthor,
+            mimeType: entry.mimeType,
+            byteSize: entry.rawBuffer?.byteLength ?? Buffer.byteLength(p.content, "utf8"),
+          });
+          const existingMat = db
+            .select()
+            .from(sourceMaterials)
+            .where(eq(sourceMaterials.id, existingRaw.materialId))
+            .get();
+          if (existingMat) created.push(existingMat);
+          continue;
+        }
+
+        const matId = `mat-imp-${crypto.randomUUID().slice(0, 8)}`;
+        const row: MaterialRow = {
+          id: matId,
+          projectId,
+          type: p.inferredType,
+          title: p.inferredTitle,
+          sourceAuthor: p.inferredAuthor,
+          recordedAt: p.inferredRecordedAt,
+          content: p.content,
+          isUserAdded: true,
+          sortOrder: existingCount + idx + 1,
+          updatedAt: now,
+        };
+        const persisted = entry.rawBuffer
+          ? persistRawBinaryToDisk({
+              project,
+              materialId: matId,
+              buffer: entry.rawBuffer,
+              ext: p.extension || ".bin",
+            })
+          : persistRawTextToDisk({
+              project,
+              materialId: matId,
+              rawText: p.content,
+              fileName: p.fileName,
+            });
         db.insert(sourceMaterials).values(row).run();
+        db.insert(rawMaterials)
+          .values({
+            materialId: matId,
+            projectId,
+            contentHash,
+            rawPath: persisted.rawPath,
+            sourceType: entry.sourceType,
+            fileName: p.fileName,
+            mimeType: entry.mimeType,
+            byteSize: persisted.byteSize,
+            parseVersion: p.coordinateMap?.parseVersion ?? 1,
+            coordinateMap: (p.coordinateMap ?? {
+              format: "text",
+              parseVersion: 1,
+              lineCount: 1,
+              charLength: p.content.length,
+              lineOffsets: [0],
+            }) as unknown as Record<string, unknown>,
+            linkedTaskId: null,
+            readonly: true,
+            isHistoricalExtract: false,
+            createdAt: now,
+          })
+          .run();
+        recordRawMaterialSource({
+          materialId: matId,
+          projectId,
+          contentHash,
+          sourceType: entry.sourceType,
+          sourceKind: "evidence",
+          fileName: p.fileName,
+          sourceAuthor: p.inferredAuthor,
+          mimeType: entry.mimeType,
+          byteSize: persisted.byteSize,
+        });
+        created.push(row);
       }
+
       const affectedPeople = flagPeopleUnreadFromMaterials(projectId, created);
 
       return c.json({ materials: created, parsed, affectedPeople }, 201);
@@ -898,14 +1091,281 @@ const apiRoutes = new Hono()
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   })
+  .get("/projects/:projectId/archive-jobs", (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+    const jobs = listArchiveJobs(projectId);
+    return c.json({ jobs });
+  })
+  .post("/projects/:projectId/archive-jobs", async (c) => {
+    const projectId = c.req.param("projectId");
+    const project = db.select().from(projects).where(eq(projects.id, projectId)).get();
+    if (!project) {
+      return c.json({ error: "项目不存在" }, 404);
+    }
+    const headerKey = c.req.header("idempotency-key") || c.req.header("x-idempotency-key");
+    const contentType = c.req.header("content-type") ?? "";
+    try {
+      if (contentType.includes("multipart/form-data")) {
+        const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+        const files = collectUploadedFiles(formBody);
+        const uploads: Array<{ fileName: string; mimeType?: string; buffer: Buffer }> = [];
+        for (const f of files) {
+          uploads.push({
+            fileName: f.name,
+            mimeType: f.type || "application/octet-stream",
+            buffer: Buffer.from(await f.arrayBuffer()),
+          });
+        }
+        const message = typeof formBody.message === "string" ? formBody.message : "";
+        const supplementNote =
+          typeof formBody.supplementNote === "string" ? formBody.supplementNote : undefined;
+        const formIdem =
+          typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()
+            ? formBody.idempotencyKey.trim()
+            : undefined;
+        const maxAttempts =
+          typeof formBody.maxAttempts === "string"
+            ? Number(formBody.maxAttempts) || undefined
+            : undefined;
+        let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
+        if (typeof formBody.llmOverride === "string" && formBody.llmOverride.trim()) {
+          try {
+            llmOverride = JSON.parse(formBody.llmOverride) as typeof llmOverride;
+          } catch {}
+        }
+        const result = submitArchiveJob({
+          projectId,
+          message,
+          supplementNote,
+          uploads,
+          idempotencyKey: formIdem ?? headerKey ?? undefined,
+          maxAttempts,
+          llmOverride,
+        });
+        return c.json(result, 202);
+      }
+
+      const raw = await c.req.json();
+      const parsed = createArchiveJobBodySchema.safeParse(raw);
+      if (!parsed.success) {
+        return c.json({ error: parsed.error.issues[0]?.message ?? "请求参数不合法" }, 400);
+      }
+      const body = parsed.data;
+      const result = submitArchiveJob({
+        projectId,
+        message: body.message,
+        supplementNote: body.supplementNote,
+        idempotencyKey: body.idempotencyKey ?? headerKey ?? undefined,
+        fileName: body.fileName,
+        maxAttempts: body.maxAttempts,
+        llmOverride: body.llmOverride,
+      });
+      return c.json(result, 202);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  })
+  .post("/projects/:projectId/archive-jobs/:taskId/retry", async (c) => {
+    const { projectId, taskId } = c.req.param();
+    const contentType = c.req.header("content-type") ?? "";
+    let skipFailedAttachments = false;
+    let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
+    const replaceAttachments: Array<{
+      attachmentId: string;
+      fileName: string;
+      mimeType?: string;
+      buffer: Buffer;
+    }> = [];
+
+    if (contentType.includes("multipart/form-data")) {
+      const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
+      skipFailedAttachments =
+        formBody.skipFailedAttachments === "true" || formBody.skipFailedAttachments === "1";
+      const replaceIdsRaw =
+        typeof formBody.replaceAttachmentIds === "string" ? formBody.replaceAttachmentIds : "";
+      const replaceIds = replaceIdsRaw
+        ? replaceIdsRaw
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+      const files = collectUploadedFiles(formBody);
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const attId = replaceIds[i];
+        if (!f || !attId) continue;
+        replaceAttachments.push({
+          attachmentId: attId,
+          fileName: f.name,
+          mimeType: f.type || "application/octet-stream",
+          buffer: Buffer.from(await f.arrayBuffer()),
+        });
+      }
+      if (typeof formBody.llmOverride === "string" && formBody.llmOverride.trim()) {
+        try {
+          llmOverride = JSON.parse(formBody.llmOverride) as typeof llmOverride;
+        } catch {}
+      }
+    } else {
+      try {
+        const raw = await c.req.json();
+        const parsed = retryArchiveJobBodySchema.safeParse(raw);
+        if (parsed.success && parsed.data) {
+          skipFailedAttachments = Boolean(parsed.data.skipFailedAttachments);
+          llmOverride = parsed.data.llmOverride;
+        }
+      } catch {}
+    }
+
+    const res = retryArchiveJob(projectId, taskId, {
+      replaceAttachments,
+      skipFailedAttachments,
+      llmOverride,
+    });
+    return c.json(res, res.status as 200 | 202 | 404 | 409);
+  })
+  .post("/projects/:projectId/archive-jobs/:taskId/resume", async (c) => {
+    const { projectId, taskId } = c.req.param();
+    let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
+    try {
+      const raw = await c.req.json();
+      const parsed = resumeArchiveJobBodySchema.safeParse(raw);
+      if (parsed.success && parsed.data) {
+        llmOverride = parsed.data.llmOverride;
+      }
+    } catch {}
+    const res = resumeArchiveJob(projectId, taskId, { llmOverride });
+    return c.json(res, res.status as 200 | 202 | 404 | 409);
+  })
+  .post("/projects/:projectId/archive-jobs/:taskId/cancel", (c) => {
+    const { projectId, taskId } = c.req.param();
+    const res = cancelArchiveJob(projectId, taskId);
+    return c.json(res, res.status as 200 | 404 | 409);
+  })
+  .post(
+    "/projects/:projectId/archive-jobs/:taskId/confirm",
+    zValidator("json", ConfirmArchiveJobInputSchema),
+    (c) => {
+      const { projectId, taskId } = c.req.param();
+      const body = c.req.valid("json");
+      const res = confirmArchiveJob(projectId, taskId, body);
+      return c.json(res, res.status as 200 | 202 | 400 | 404 | 409 | 422);
+    },
+  )
+  .get("/projects/:projectId/archive-jobs/:taskId", (c) => {
+    const { projectId, taskId } = c.req.param();
+    const job = getArchiveJob(projectId, taskId);
+    if (!job) {
+      return c.json({ error: "任务不存在" }, 404);
+    }
+    const afterSeq = Number(c.req.query("afterSeq") ?? "0") || 0;
+    const events = listArchiveJobEvents(taskId, afterSeq);
+    return c.json({ job, events });
+  })
+  .get("/projects/:projectId/archive-jobs/:taskId/events", (c) => {
+    const { projectId, taskId } = c.req.param();
+    const job = getArchiveJob(projectId, taskId);
+    if (!job) {
+      return c.json({ error: "任务不存在" }, 404);
+    }
+    const afterSeq = Number(c.req.query("afterSeq") ?? "0") || 0;
+    const accept = c.req.header("accept") ?? "";
+    const wantsStream = c.req.query("stream") === "1" || accept.includes("text/event-stream");
+    if (!wantsStream) {
+      const events = listArchiveJobEvents(taskId, afterSeq);
+      return c.json({ taskId, status: job.status, events });
+    }
+
+    const terminalStatuses = new Set(["succeeded", "waiting", "failed", "cancelled"]);
+    return streamSSE(c, async (stream) => {
+      let lastSentSeq = afterSeq;
+      let closed = false;
+      stream.onAbort(() => {
+        closed = true;
+      });
+
+      const writeEvent = async (ev: ReturnType<typeof listArchiveJobEvents>[number]) => {
+        if (closed || ev.seq <= lastSentSeq) return;
+        lastSentSeq = ev.seq;
+        await stream.writeSSE({
+          id: String(ev.seq),
+          event: ev.eventType,
+          data: JSON.stringify(ev),
+        });
+      };
+
+      const initialEvents = listArchiveJobEvents(taskId, afterSeq);
+      for (const ev of initialEvents) {
+        await writeEvent(ev);
+      }
+
+      const currentJob = getArchiveJob(projectId, taskId);
+      if (!currentJob || terminalStatuses.has(currentJob.status) || closed) {
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        const unsubscribe = subscribeArchiveJobEvents(taskId, (ev) => {
+          void writeEvent(ev).then(() => {
+            if (
+              ev.eventType === "succeeded" ||
+              ev.eventType === "waiting" ||
+              ev.eventType === "failed" ||
+              ev.eventType === "cancelled"
+            ) {
+              unsubscribe();
+              resolve();
+            }
+          });
+        });
+
+        const pollTimer = setInterval(() => {
+          if (closed) {
+            clearInterval(pollTimer);
+            unsubscribe();
+            resolve();
+            return;
+          }
+          const latestEvents = listArchiveJobEvents(taskId, lastSentSeq);
+          for (const ev of latestEvents) {
+            void writeEvent(ev);
+          }
+          const refreshed = getArchiveJob(projectId, taskId);
+          if (!refreshed || terminalStatuses.has(refreshed.status)) {
+            clearInterval(pollTimer);
+            unsubscribe();
+            resolve();
+          }
+        }, 400);
+
+        stream.onAbort(() => {
+          closed = true;
+          clearInterval(pollTimer);
+          unsubscribe();
+          resolve();
+        });
+      });
+    });
+  })
   .get("/projects/:projectId/chat/messages", (c) => {
     const projectId = c.req.param("projectId");
-    const messages = db
+    const rows = db
       .select()
       .from(chatMessages)
       .where(eq(chatMessages.projectId, projectId))
       .orderBy(asc(chatMessages.createdAt))
       .all();
+    const messages = rows.map((row) => {
+      const { citationsJson, ...rest } = row;
+      return {
+        ...rest,
+        citations: citationsJson ?? [],
+      };
+    });
     return c.json({ messages });
   })
   .post("/projects/:projectId/chat/stream", async (c) => {
@@ -917,41 +1377,131 @@ const apiRoutes = new Hono()
 
     const contentType = c.req.header("content-type") ?? "";
     let message = "";
+    let supplementNote: string | undefined;
     let mode: "auto" | "chat" | "ingest" = "auto";
+    let idempotencyKey: string | undefined =
+      c.req.header("idempotency-key") || c.req.header("x-idempotency-key") || undefined;
     let llmOverride: { apiKey?: string; baseURL?: string; model?: string } | undefined;
-    const uploads: Array<{ fileName: string; buffer: Buffer }> = [];
+    const uploads: Array<{ fileName: string; mimeType?: string; buffer: Buffer }> = [];
 
     if (contentType.includes("multipart/form-data")) {
       const formBody = (await c.req.parseBody({ all: true })) as Record<string, unknown>;
       message = typeof formBody.message === "string" ? formBody.message : "";
+      supplementNote =
+        typeof formBody.supplementNote === "string" ? formBody.supplementNote : undefined;
       const rawMode = typeof formBody.mode === "string" ? formBody.mode : "auto";
       mode = rawMode === "chat" || rawMode === "ingest" ? rawMode : "auto";
+      if (typeof formBody.idempotencyKey === "string" && formBody.idempotencyKey.trim()) {
+        idempotencyKey = formBody.idempotencyKey.trim();
+      }
       if (typeof formBody.llmOverride === "string" && formBody.llmOverride.trim()) {
         try {
           llmOverride = JSON.parse(formBody.llmOverride) as typeof llmOverride;
-        } catch {
-          // ignore malformed override json
-        }
+        } catch {}
       }
       for (const f of collectUploadedFiles(formBody)) {
         uploads.push({
           fileName: f.name,
+          mimeType: f.type || "application/octet-stream",
           buffer: Buffer.from(await f.arrayBuffer()),
         });
       }
     } else {
       const json = (await c.req.json()) as {
         message?: string;
+        supplementNote?: string;
         mode?: "auto" | "chat" | "ingest";
+        idempotencyKey?: string;
         llmOverride?: { apiKey?: string; baseURL?: string; model?: string };
       };
       message = json.message ?? "";
+      supplementNote = json.supplementNote;
       mode = json.mode ?? "auto";
+      idempotencyKey = json.idempotencyKey ?? idempotencyKey;
       llmOverride = json.llmOverride;
     }
 
     if (!message.trim() && uploads.length === 0) {
       return c.json({ error: "消息内容和上传文件不能同时为空" }, 400);
+    }
+
+    const shouldRouteToArchiveJob =
+      mode === "ingest" ||
+      uploads.length > 0 ||
+      (mode === "auto" && looksLikeRawMaterialPaste(message));
+
+    if (shouldRouteToArchiveJob) {
+      const submitted = submitArchiveJob({
+        projectId,
+        message,
+        supplementNote,
+        uploads,
+        idempotencyKey,
+        llmOverride,
+      });
+      return streamSSE(c, async (stream) => {
+        let closed = false;
+        let lastSeq = 0;
+        stream.onAbort(() => {
+          closed = true;
+        });
+
+        const forwardEvent = async (ev: ReturnType<typeof listArchiveJobEvents>[number]) => {
+          if (closed || ev.seq <= lastSeq) return;
+          lastSeq = ev.seq;
+          const streamEv: ChatStreamEvent = {
+            type: "archive_job",
+            taskId: ev.taskId,
+            seq: ev.seq,
+            status: String(ev.payload.status ?? ev.eventType),
+            eventType: ev.eventType,
+            materialId:
+              typeof ev.payload.materialId === "string"
+                ? ev.payload.materialId
+                : submitted.materialId,
+            revisionId: typeof ev.payload.revisionId === "string" ? ev.payload.revisionId : null,
+            message: typeof ev.payload.message === "string" ? ev.payload.message : undefined,
+            deduplicated: ev.seq === 1 ? submitted.deduplicated : undefined,
+            timestamp: ev.createdAt,
+          };
+          await stream.writeSSE({
+            id: String(ev.seq),
+            event: "archive_job",
+            data: JSON.stringify(streamEv),
+          });
+        };
+
+        for (const ev of listArchiveJobEvents(submitted.taskId, 0)) {
+          await forwardEvent(ev);
+        }
+
+        const terminalStatuses = new Set(["succeeded", "waiting", "failed", "cancelled"]);
+        const latest = getArchiveJob(projectId, submitted.taskId);
+        if (!latest || terminalStatuses.has(latest.status) || closed) {
+          return;
+        }
+
+        await new Promise<void>((resolve) => {
+          const unsubscribe = subscribeArchiveJobEvents(submitted.taskId, (ev) => {
+            void forwardEvent(ev).then(() => {
+              if (
+                ev.eventType === "succeeded" ||
+                ev.eventType === "waiting" ||
+                ev.eventType === "failed" ||
+                ev.eventType === "cancelled"
+              ) {
+                unsubscribe();
+                resolve();
+              }
+            });
+          });
+          stream.onAbort(() => {
+            closed = true;
+            unsubscribe();
+            resolve();
+          });
+        });
+      });
     }
 
     return streamSSE(c, async (stream) => {

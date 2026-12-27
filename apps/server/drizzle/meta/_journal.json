@@ -8,6 +8,20 @@
       "when": 1798129119104,
       "tag": "0000_mature_king_bedlam",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1798362533219,
+      "tag": "0001_handy_slapstick",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798364263869,
+      "tag": "0002_blue_jamie_braddock",
+      "breakpoints": true
     }
   ]
 }

@@ -1,11 +1,14 @@
 import crypto from "node:crypto";
 import type {
   AgentTraceEvent,
+  AnchoredEvidenceLocation,
   ChatAttachmentItem,
+  ChatCitationItem,
   ChatMessage,
   ChatNoteChange,
   ChatPersonAlertChange,
   ChatStreamEvent,
+  EvidenceQuote,
   ParsedFileResult,
   SourceMaterialType,
 } from "@cangting/shared";
@@ -13,7 +16,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { SessionId } from "@deepseek-ai/dsh-session";
 import { type ToolDefinition, defineTool } from "@deepseek-ai/dsh-tools";
 import type { JsonValue } from "@deepseek-ai/dsh-util-values";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   type MaterialRow,
@@ -22,10 +25,12 @@ import {
   chatMessages,
   peopleProfiles,
   sourceMaterials,
+  structuredFacts,
   vaultNotes,
 } from "../db/schema.js";
 import { persistVaultCards } from "../db/seed.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "../vault/file-parser.js";
+import { resolveStrictEvidenceQuote } from "../vault/impact-planner.js";
 import {
   type StructuredVaultPatch,
   applyVaultPatch,
@@ -64,7 +69,7 @@ const CHAT_SYSTEM_PERSONA = `你是「沧汀水下科技」知识库里的嵌入
 3. 若红线 Verifier 拦截了用户的要求（例如往给邱主任的草稿里加 16 万或保证清干净），必须坦诚向用户说明触发了哪条红线、为什么不能直接写入，并给出合规替代写法；
 4. 回复简洁、清晰、直接，像搭档一样给出可执行结论。`;
 
-function looksLikeRawMaterialPaste(text: string): boolean {
+export function looksLikeRawMaterialPaste(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length < 180) return false;
   const hmsCount = (trimmed.match(/\b\d{2}:\d{2}:\d{2}\b/g) ?? []).length;
@@ -76,17 +81,72 @@ function looksLikeRawMaterialPaste(text: string): boolean {
   return speakerLines >= 2;
 }
 
+export interface ChatTestResponderResult {
+  content: string;
+  citations?: Array<EvidenceQuote & { factId?: string }>;
+  traceEvents?: AgentTraceEvent[];
+}
+
+export type VaultChatResponderFn = (input: {
+  project: ProjectRow;
+  message: string;
+  materials: MaterialRow[];
+  facts: Array<typeof structuredFacts.$inferSelect>;
+  verifyCitation: (
+    quote: EvidenceQuote,
+  ) => { ok: true; anchor: AnchoredEvidenceLocation } | { ok: false; error: string };
+}) => Promise<ChatTestResponderResult>;
+
+let testChatResponderOverride: VaultChatResponderFn | null = null;
+
+export function setVaultChatResponderForTest(fn: VaultChatResponderFn | null): void {
+  testChatResponderOverride = fn;
+}
+
+function getLinkedPersonIdsForProject(projectId: string, projectCode: string): Set<string> {
+  return new Set(
+    db
+      .select()
+      .from(peopleProfiles)
+      .all()
+      .filter((p) =>
+        p.linkedProjects.some((lp) => lp.projectId === projectId || lp.projectCode === projectCode),
+      )
+      .map((p) => p.id),
+  );
+}
+
+function anchorToCitation(anchor: AnchoredEvidenceLocation, factId?: string): ChatCitationItem {
+  return {
+    ...(factId ? { factId } : {}),
+    materialId: anchor.materialId,
+    materialTitle: anchor.materialTitle,
+    quote: anchor.quote,
+    speaker: anchor.speaker,
+    timestamp: anchor.timestamp,
+    startOffset: anchor.startOffset,
+    endOffset: anchor.endOffset,
+    lineStart: anchor.lineStart,
+    paragraphIndex: anchor.paragraphIndex ?? null,
+    sheetName: anchor.sheetName ?? null,
+    cellRef: anchor.cellRef ?? null,
+  };
+}
+
 export function createVaultChatTools(params: {
   project: ProjectRow;
+  readonlyOnly?: boolean;
   onTrace: (event: AgentTraceEvent) => void;
   onNoteChange: (change: ChatNoteChange) => void;
   onPeopleChange: (people: ChatPersonAlertChange[]) => void;
+  onCitation?: (citation: ChatCitationItem) => void;
 }): ToolDefinition[] {
-  const { project, onTrace, onNoteChange, onPeopleChange } = params;
+  const { project, readonlyOnly, onTrace, onNoteChange, onPeopleChange, onCitation } = params;
+  const linkedPersonIds = getLinkedPersonIdsForProject(project.id, project.code);
 
   const vaultListTool = defineTool({
     name: "vault_list",
-    description: "列出当前知识库的 Vault Markdown 文件树、原始材料清单与人物未读/红线状态。",
+    description: "列出当前项目的 Vault Markdown 文件树、原始材料清单与人物未读/红线状态。",
     parameters: {},
     output: {
       schema: { type: "json" },
@@ -122,6 +182,7 @@ export function createVaultChatTools(params: {
         .select()
         .from(peopleProfiles)
         .all()
+        .filter((p) => linkedPersonIds.has(p.id))
         .map((p) => ({
           id: p.id,
           name: p.name,
@@ -186,9 +247,149 @@ export function createVaultChatTools(params: {
     },
   });
 
+  const vaultQueryFactsTool = defineTool({
+    name: "vault_query_facts",
+    description: "只读查询当前项目已入库的结构化事实（支持按状态、关键词筛选与查看替代链）。",
+    parameters: {
+      keyword: { type: "string", description: "可选过滤关键词" },
+      status: {
+        type: "string",
+        enum: ["verified", "inferred", "pending", "disputed"],
+        description: "可选事实状态筛选",
+      },
+      includeSuperseded: { type: "boolean", description: "是否包含已被新事实替代的历史条目" },
+    },
+    output: {
+      schema: { type: "json" },
+      render: (_args, val) => [{ type: "text", text: JSON.stringify(val, null, 2) }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec): Promise<JsonValue> {
+      exec.signal.throwIfAborted();
+      onTrace({
+        type: "tool_call",
+        toolName: "vault_query_facts",
+        summary: `只读查询项目事实${args.keyword ? `：「${args.keyword}」` : ""}`,
+        timestamp: Date.now(),
+      });
+      const kw = args.keyword?.trim().toLowerCase() ?? "";
+      const rows = db
+        .select()
+        .from(structuredFacts)
+        .where(eq(structuredFacts.projectId, project.id))
+        .orderBy(desc(structuredFacts.createdAt))
+        .all()
+        .filter((f) => {
+          if (!args.includeSuperseded && f.supersededByFactId) return false;
+          if (args.status && f.status !== args.status) return false;
+          if (kw) {
+            const hay =
+              `${f.subject} ${f.predicate} ${f.value} ${f.title} ${f.statement}`.toLowerCase();
+            if (!hay.includes(kw)) return false;
+          }
+          return true;
+        });
+
+      onTrace({
+        type: "tool_result",
+        toolName: "vault_query_facts",
+        summary: `返回 ${rows.length} 条结构化事实`,
+        timestamp: Date.now(),
+      });
+      return toLosslessJson({
+        facts: rows.map((f) => ({
+          id: f.id,
+          subject: f.subject,
+          predicate: f.predicate,
+          value: f.value,
+          status: f.status,
+          title: f.title,
+          statement: f.statement,
+          validFrom: f.validFrom,
+          validUntil: f.validUntil,
+          supersedesFactId: f.supersedesFactId,
+          supersededByFactId: f.supersededByFactId,
+          sources: f.sourcesJson,
+          anchors: f.evidenceJson,
+        })),
+      });
+    },
+  });
+
+  const vaultCiteEvidenceTool = defineTool({
+    name: "vault_cite_evidence",
+    description:
+      "校验并登记一条只读证据引用（逐字校验原件归属、偏移、段落或表格单元格坐标），仅通过校验的引用会被展示。",
+    parameters: {
+      materialId: { type: "string", required: true, description: "当前项目内的材料 ID" },
+      materialTitle: { type: "string", description: "材料标题" },
+      quote: { type: "string", required: true, description: "逐字连续原句" },
+      factId: { type: "string", description: "可选关联事实 ID" },
+      speaker: { type: "string", description: "可选发言人" },
+      timestamp: { type: "string", description: "可选原文时间戳" },
+      paragraphIndex: { type: "number", description: "可选段落编号" },
+      sheetName: { type: "string", description: "可选工作表名称" },
+      cellRef: { type: "string", description: "可选单元格坐标，如 B2" },
+    },
+    output: {
+      schema: { type: "json" },
+      render: (_args, val) => [{ type: "text", text: JSON.stringify(val, null, 2) }],
+    },
+    isConcurrencySafe: () => true,
+    async execute(args, exec): Promise<JsonValue> {
+      exec.signal.throwIfAborted();
+      onTrace({
+        type: "tool_call",
+        toolName: "vault_cite_evidence",
+        summary: `核验引用：${args.materialId}`,
+        timestamp: Date.now(),
+      });
+      const materials = db
+        .select()
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.projectId, project.id))
+        .all();
+      const materialMap = new Map(materials.map((m) => [m.id, m]));
+      const mat = materialMap.get(args.materialId);
+      const checked = resolveStrictEvidenceQuote(
+        {
+          materialId: args.materialId,
+          materialTitle: args.materialTitle || mat?.title || args.materialId,
+          quote: args.quote,
+          speaker: args.speaker,
+          timestamp: args.timestamp,
+          paragraphIndex: args.paragraphIndex,
+          sheetName: args.sheetName,
+          cellRef: args.cellRef,
+        },
+        materialMap,
+        project.id,
+      );
+      if (!checked.ok) {
+        onTrace({
+          type: "tool_result",
+          toolName: "vault_cite_evidence",
+          summary: `引用校验未通过：${checked.error}`,
+          timestamp: Date.now(),
+        });
+        return toLosslessJson({ ok: false, error: checked.error });
+      }
+      const citation = anchorToCitation(checked.anchor, args.factId);
+      onCitation?.(citation);
+      onTrace({
+        type: "tool_result",
+        toolName: "vault_cite_evidence",
+        summary: `已登记校验引用 ${citation.materialId}#L${citation.lineStart ?? 1}`,
+        timestamp: Date.now(),
+      });
+      return toLosslessJson({ ok: true, citation });
+    },
+  });
+
   const vaultReadTool = defineTool({
     name: "vault_read",
-    description: "读取指定 Vault Markdown 笔记（传 path）或原始材料（传 materialId）的完整正文。",
+    description:
+      "读取当前项目 Vault Markdown 笔记（传 path）或原始材料（传 materialId）的完整正文。",
     parameters: {
       pathOrMaterialId: {
         type: "string",
@@ -214,7 +415,12 @@ export function createVaultChatTools(params: {
       const mat = db
         .select()
         .from(sourceMaterials)
-        .where(eq(sourceMaterials.id, args.pathOrMaterialId))
+        .where(
+          and(
+            eq(sourceMaterials.id, args.pathOrMaterialId),
+            eq(sourceMaterials.projectId, project.id),
+          ),
+        )
         .get();
       if (mat) {
         onTrace({
@@ -233,9 +439,32 @@ export function createVaultChatTools(params: {
         });
       }
 
+      const otherMat = db
+        .select({ id: sourceMaterials.id })
+        .from(sourceMaterials)
+        .where(eq(sourceMaterials.id, args.pathOrMaterialId))
+        .get();
+      if (otherMat) {
+        return toLosslessJson({
+          ok: false,
+          error: `禁止跨项目读取材料：${args.pathOrMaterialId}`,
+        });
+      }
+
       try {
         const note = getVaultNote(args.pathOrMaterialId);
         if (note) {
+          const allowed =
+            (note.category === "rules" && note.projectId === null) ||
+            (note.category === "projects" && note.projectId === project.id) ||
+            (note.category === "people" &&
+              Boolean(note.personId && linkedPersonIds.has(note.personId)));
+          if (!allowed) {
+            return toLosslessJson({
+              ok: false,
+              error: `禁止跨项目读取笔记：${args.pathOrMaterialId}`,
+            });
+          }
           onTrace({
             type: "tool_result",
             toolName: "vault_read",
@@ -244,9 +473,7 @@ export function createVaultChatTools(params: {
           });
           return toLosslessJson({ kind: "note", ...note });
         }
-      } catch {
-        // fall through to not found response
-      }
+      } catch {}
 
       return toLosslessJson({
         ok: false,
@@ -442,19 +669,24 @@ export function createVaultChatTools(params: {
     },
   });
 
-  return [
+  const baseTools = [
     vaultListTool,
     vaultSearchTool,
+    vaultQueryFactsTool,
+    vaultCiteEvidenceTool,
     vaultReadTool,
-    vaultPatchNoteTool,
-    vaultRecordMaterialNoteTool,
   ];
+  if (readonlyOnly) {
+    return baseTools;
+  }
+  return [...baseTools, vaultPatchNoteTool, vaultRecordMaterialNoteTool];
 }
 
 export async function runVaultChatTurn(params: {
   project: ProjectRow;
   message: string;
   mode?: "auto" | "chat" | "ingest";
+  readonlyOnly?: boolean;
   uploads?: Array<{ fileName: string; buffer: Buffer }>;
   llmOverride?: Partial<RuntimeLlmSettings>;
   signal?: AbortSignal;
@@ -736,6 +968,125 @@ export async function runVaultChatTurn(params: {
   }
 
   // --- Mode 2: Interactive Vault Chat & Note-Patch Mode ---
+  const verifiedCitations: ChatCitationItem[] = [];
+  const pushVerifiedCitation = (citation: ChatCitationItem) => {
+    const dup = verifiedCitations.some(
+      (c) =>
+        c.materialId === citation.materialId &&
+        c.quote === citation.quote &&
+        (c.startOffset ?? -1) === (citation.startOffset ?? -1),
+    );
+    if (!dup) verifiedCitations.push(citation);
+  };
+
+  if (testChatResponderOverride) {
+    const userMsg: ChatMessage = {
+      id: `msg-u-${crypto.randomUUID().slice(0, 8)}`,
+      projectId: project.id,
+      role: "user",
+      mode: "chat",
+      content: trimmedMsg,
+      attachments: [],
+      traceEvents: [],
+      updatedNotes: [],
+      affectedPeople: [],
+      citations: [],
+      runId: null,
+      createdAt: Date.now(),
+    };
+    db.insert(chatMessages)
+      .values({
+        id: userMsg.id,
+        projectId: userMsg.projectId,
+        role: userMsg.role,
+        mode: userMsg.mode,
+        content: userMsg.content,
+        attachments: userMsg.attachments,
+        traceEvents: userMsg.traceEvents,
+        updatedNotes: userMsg.updatedNotes,
+        affectedPeople: userMsg.affectedPeople,
+        citationsJson: [],
+        runId: null,
+        createdAt: userMsg.createdAt,
+      })
+      .run();
+
+    const projectMaterials = db
+      .select()
+      .from(sourceMaterials)
+      .where(eq(sourceMaterials.projectId, project.id))
+      .all();
+    const materialMap = new Map(projectMaterials.map((m) => [m.id, m]));
+    const projectFacts = db
+      .select()
+      .from(structuredFacts)
+      .where(eq(structuredFacts.projectId, project.id))
+      .all();
+
+    const reply = await testChatResponderOverride({
+      project,
+      message: trimmedMsg,
+      materials: projectMaterials,
+      facts: projectFacts,
+      verifyCitation: (q) => resolveStrictEvidenceQuote(q, materialMap, project.id),
+    });
+
+    for (const ev of reply.traceEvents ?? []) {
+      await emitTrace(ev);
+    }
+    for (const c of reply.citations ?? []) {
+      const checked = resolveStrictEvidenceQuote(c, materialMap, project.id);
+      if (checked.ok) {
+        pushVerifiedCitation(anchorToCitation(checked.anchor, c.factId));
+      }
+    }
+
+    await onEvent({
+      type: "text_delta",
+      delta: reply.content,
+      timestamp: Date.now(),
+    });
+
+    const assistantMsg: ChatMessage = {
+      id: `msg-a-${crypto.randomUUID().slice(0, 8)}`,
+      projectId: project.id,
+      role: "assistant",
+      mode: "chat",
+      content: reply.content,
+      attachments: [],
+      traceEvents,
+      updatedNotes: [],
+      affectedPeople: [],
+      citations: verifiedCitations,
+      runId: null,
+      createdAt: Date.now(),
+    };
+    db.insert(chatMessages)
+      .values({
+        id: assistantMsg.id,
+        projectId: assistantMsg.projectId,
+        role: assistantMsg.role,
+        mode: assistantMsg.mode,
+        content: assistantMsg.content,
+        attachments: assistantMsg.attachments,
+        traceEvents: assistantMsg.traceEvents,
+        updatedNotes: assistantMsg.updatedNotes,
+        affectedPeople: assistantMsg.affectedPeople,
+        citationsJson: verifiedCitations,
+        runId: null,
+        createdAt: assistantMsg.createdAt,
+      })
+      .run();
+
+    await onEvent({
+      type: "done",
+      userMessage: userMsg,
+      assistantMessage: assistantMsg,
+      timestamp: Date.now(),
+    });
+    return { userMessage: userMsg, assistantMessage: assistantMsg };
+  }
+
   const llmSettings = resolveLlmSettings(params.llmOverride);
   if (!llmSettings.apiKey) {
     throw new Error(
@@ -753,10 +1104,26 @@ export async function runVaultChatTurn(params: {
     traceEvents: [],
     updatedNotes: [],
     affectedPeople: [],
+    citations: [],
     runId: null,
     createdAt: Date.now(),
   };
-  db.insert(chatMessages).values(userMsg).run();
+  db.insert(chatMessages)
+    .values({
+      id: userMsg.id,
+      projectId: userMsg.projectId,
+      role: userMsg.role,
+      mode: userMsg.mode,
+      content: userMsg.content,
+      attachments: userMsg.attachments,
+      traceEvents: userMsg.traceEvents,
+      updatedNotes: userMsg.updatedNotes,
+      affectedPeople: userMsg.affectedPeople,
+      citationsJson: [],
+      runId: null,
+      createdAt: userMsg.createdAt,
+    })
+    .run();
 
   const recentHistory = db
     .select()
@@ -795,6 +1162,7 @@ ${noteList}`;
   const ctx = await bootHarnessContext(llmSettings, personaWithIndex);
   const tools = createVaultChatTools({
     project,
+    readonlyOnly: params.readonlyOnly,
     onTrace: (ev) => {
       void emitTrace(ev);
     },
@@ -806,6 +1174,7 @@ ${noteList}`;
         affectedPeopleMap.set(p.personId, p);
       }
     },
+    onCitation: pushVerifiedCitation,
   });
   for (const tool of tools) {
     ctx.tools.register(tool);
@@ -899,10 +1268,26 @@ ${noteList}`;
     traceEvents,
     updatedNotes,
     affectedPeople,
+    citations: verifiedCitations,
     runId: null,
     createdAt: Date.now(),
   };
-  db.insert(chatMessages).values(assistantMsg).run();
+  db.insert(chatMessages)
+    .values({
+      id: assistantMsg.id,
+      projectId: assistantMsg.projectId,
+      role: assistantMsg.role,
+      mode: assistantMsg.mode,
+      content: assistantMsg.content,
+      attachments: assistantMsg.attachments,
+      traceEvents: assistantMsg.traceEvents,
+      updatedNotes: assistantMsg.updatedNotes,
+      affectedPeople: assistantMsg.affectedPeople,
+      citationsJson: verifiedCitations,
+      runId: null,
+      createdAt: assistantMsg.createdAt,
+    })
+    .run();
 
   await onEvent({
     type: "done",
