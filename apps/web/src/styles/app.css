@@ -5442,9 +5442,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px 14px;
-    padding: 8px 24px;
+    flex-wrap: nowrap;
+    gap: 10px;
+    padding: 7px 24px;
     background: color-mix(in srgb, var(--status-constant-soft) 72%, var(--bg-surface));
     border-block-end: 1px solid var(--status-constant-border);
     flex-shrink: 0;
@@ -5453,10 +5453,11 @@
   .people-unread-bar-left {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
+    flex-wrap: nowrap;
+    gap: 10px;
     min-width: 0;
     flex: 1 1 auto;
+    overflow: hidden;
   }
 
   .people-unread-bar-label {
@@ -5466,21 +5467,28 @@
     font-size: 0.8125rem;
     color: var(--status-constant);
     white-space: nowrap;
+    flex-shrink: 0;
   }
 
   .people-unread-bar-chips {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 6px;
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .people-unread-bar-chips::-webkit-scrollbar {
+    display: none;
   }
 
   .unread-jump-chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    max-width: 260px;
+    max-width: 196px;
     min-height: 26px;
     padding: 2px 10px;
     border-radius: var(--radius-pill);
@@ -5488,7 +5496,23 @@
     border: 1px solid var(--status-constant-border);
     color: var(--text-primary);
     font-size: 0.78rem;
+    flex-shrink: 0;
     transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+  }
+
+  @media (max-width: 780px) {
+    .people-unread-bar {
+      flex-wrap: wrap;
+      padding: 8px 14px;
+    }
+
+    .people-unread-bar-left {
+      flex-wrap: wrap;
+    }
+
+    .people-unread-bar-chips {
+      flex-wrap: wrap;
+    }
   }
 
   .unread-jump-chip:hover {
@@ -6819,6 +6843,168 @@
     transform: rotate(90deg);
   }
 
+  /* =========================================================================
+   * Tactile Hover Micro-Interactions (pointer-gated & reduced-motion safe)
+   * ========================================================================= */
+  .brand-emblem svg,
+  .nav-tool svg,
+  .model-status-icon,
+  .rail-icon-wrap,
+  .directory-avatar,
+  .dir-stage-seg,
+  .receipt-chip .dot-indicator,
+  .svg-card-lift,
+  .svg-hub-lift,
+  .svg-hub-cta,
+  .svg-avatar-wrap,
+  .svg-unread-beacon,
+  .unread-jump-chip,
+  .citation-chip,
+  .effect-chip,
+  .stakeholder-roster-row,
+  .linked-project-row,
+  .drawer-action-row,
+  .compact-row-bar,
+  .snapshot-head {
+    transition:
+      transform 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out),
+      border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease,
+      filter 0.2s var(--ease-out);
+  }
+
+  .svg-avatar-wrap,
+  .svg-unread-beacon {
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  .directory-avatar {
+    transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    /* TopBar compass emblem & icon tools */
+    .brand-mark:hover .brand-emblem svg {
+      transform: rotate(20deg) scale(1.08);
+    }
+
+    .nav-tool:hover svg {
+      transform: rotate(-14deg) scale(1.08);
+    }
+
+    .model-status-btn:hover .model-status-icon {
+      transform: rotate(12deg);
+    }
+
+    /* Left rail icon float on non-active items */
+    .rail-item:not(.active):hover .rail-icon-wrap {
+      transform: translateY(-1.5px) scale(1.07);
+    }
+
+    /* Project directory cards: lift, arrow nudge, stage segments highlight */
+    .project-dir-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-input);
+      box-shadow: var(--shadow-card);
+    }
+
+    .project-dir-card:hover .project-dir-arrow {
+      transform: translateX(4px);
+      color: var(--text-primary);
+    }
+
+    .project-dir-card:hover .dir-stage-seg.is-done,
+    .project-dir-card:hover .dir-stage-seg.is-active {
+      transform: scaleY(1.28);
+    }
+
+    /* People directory cards + springy avatar hover */
+    .directory-person-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-card);
+    }
+
+    .directory-person-card:hover .directory-avatar {
+      transform: scale(1.09) rotate(-3deg);
+      box-shadow: 0 4px 12px rgba(15, 18, 24, 0.1);
+    }
+
+    .directory-person-card:hover .directory-avatar.has-unread {
+      box-shadow: 0 0 0 2.5px var(--status-constant), 0 4px 12px rgba(37, 100, 179, 0.2);
+    }
+
+    .directory-person-card:hover .directory-avatar.has-alert {
+      box-shadow: 0 0 0 2.5px var(--status-danger-fill), 0 4px 12px rgba(180, 40, 40, 0.2);
+    }
+
+    /* People SVG constellation graph: inner lift keeps hit-box rock steady */
+    .svg-person-card:hover .svg-card-lift {
+      transform: translateY(-2.5px);
+    }
+
+    .svg-person-card:hover .svg-card-bg {
+      filter: drop-shadow(0 8px 18px rgba(15, 18, 24, 0.11));
+    }
+
+    .svg-person-card:hover .svg-avatar-wrap {
+      transform: scale(1.1) rotate(-3deg);
+      transition-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .svg-person-card:hover .svg-unread-beacon {
+      transform: scale(1.14);
+    }
+
+    .svg-hub-node:hover .svg-hub-lift {
+      transform: translateY(-2px);
+    }
+
+    .svg-hub-node:hover .svg-hub-bg {
+      filter: drop-shadow(0 8px 18px rgba(15, 18, 24, 0.11));
+    }
+
+    .svg-hub-node:hover .svg-hub-cta {
+      transform: translateX(3px);
+    }
+
+    /* Chips & people pills hover lift */
+    .receipt-chip:hover,
+    .unread-jump-chip:hover,
+    .prompt-chip:hover,
+    .citation-chip:hover,
+    .effect-chip:hover {
+      transform: translateY(-1.5px);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .receipt-chip.is-person:hover .dot-indicator {
+      transform: scale(1.25);
+    }
+
+    /* List rows & project links hover polish */
+    .stakeholder-roster-row:hover {
+      background: var(--bg-hover);
+    }
+
+    .linked-project-row:hover {
+      transform: translateY(-1px);
+      border-color: var(--border-input);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .drawer-action-row:hover {
+      transform: translateY(-1px);
+    }
+
+    .compact-expand-row:not(.is-open) .compact-row-bar:hover {
+      background: var(--bg-hover);
+    }
+
+    .snapshot-head:hover {
+      background: var(--bg-hover);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
@@ -6831,8 +7017,27 @@
     .rail-item:active,
     .seg-tab:active,
     .project-dir-card:active,
+    .project-dir-card:hover,
+    .directory-person-card:hover,
+    .directory-person-card:hover .directory-avatar,
+    .svg-person-card:hover .svg-card-lift,
+    .svg-person-card:hover .svg-avatar-wrap,
+    .svg-person-card:hover .svg-unread-beacon,
+    .svg-hub-node:hover .svg-hub-lift,
+    .svg-hub-node:hover .svg-hub-cta,
+    .brand-mark:hover .brand-emblem svg,
+    .nav-tool:hover svg,
+    .model-status-btn:hover .model-status-icon,
+    .rail-item:not(.active):hover .rail-icon-wrap,
+    .receipt-chip:hover,
     .receipt-chip:active,
-    .prompt-chip:active {
+    .unread-jump-chip:hover,
+    .prompt-chip:hover,
+    .prompt-chip:active,
+    .citation-chip:hover,
+    .effect-chip:hover,
+    .linked-project-row:hover,
+    .drawer-action-row:hover {
       transform: none;
     }
   }

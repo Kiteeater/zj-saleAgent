@@ -6,8 +6,8 @@ export interface PipelineStageDef {
 
 export const PIPELINE_STAGES: PipelineStageDef[] = [
   { index: 1, label: "初次摸底", shortDesc: "收集首份记录" },
-  { index: 2, label: "核实纠偏", shortDesc: "核实冲突口径" },
-  { index: 3, label: "分项报价", shortDesc: "按口径出概算" },
+  { index: 2, label: "核实需求", shortDesc: "核对冲突与边界" },
+  { index: 3, label: "分项报价", shortDesc: "按项目出估价" },
   { index: 4, label: "工程排期", shortDesc: "样机进场排期" },
   { index: 5, label: "签约交付", shortDesc: "确认方案验收" },
 ];
@@ -31,9 +31,9 @@ export function computeProjectProgress(params: {
     return {
       stageIndex: 1,
       stageLabel: "初次摸底",
-      nextStageLabel: "核实纠偏",
+      nextStageLabel: "核实需求",
       readinessPct: 10,
-      unlockHint: "导入首份录音、微信记录或表格后，自动进入「核实纠偏」",
+      unlockHint: "导入首份录音、微信记录或表格后，自动进入「核实需求」",
     };
   }
 
@@ -42,7 +42,7 @@ export function computeProjectProgress(params: {
     stageIndex = 5;
   } else if (/(排期|借测|进场|演示)/.test(stageText)) {
     stageIndex = 4;
-  } else if (/(报价|估价|商务)/.test(stageText) && !/暂缓/.test(stageText)) {
+  } else if (/(报价|估价|商务)/.test(stageText) && !/(暂缓|暂不)/.test(stageText)) {
     stageIndex = 3;
   } else if (totalActions > 0 && completedActions === totalActions) {
     stageIndex = 3;
@@ -52,8 +52,8 @@ export function computeProjectProgress(params: {
 
   const stage = PIPELINE_STAGES[stageIndex - 1] ?? {
     index: 2,
-    label: "核实纠偏",
-    shortDesc: "核实冲突口径",
+    label: "核实需求",
+    shortDesc: "核对冲突与边界",
   };
   const nextStage = PIPELINE_STAGES[stageIndex] ?? null;
   const actionRatio = totalActions > 0 ? completedActions / totalActions : 0;
@@ -93,7 +93,7 @@ export interface TimelineMilestone {
 
 export function parseTimelineMilestones(timelineOverview: string): TimelineMilestone[] {
   const raw = timelineOverview.trim();
-  if (!raw || raw.includes("暂未录入")) return [];
+  if (!raw || raw.includes("暂未录入") || raw.includes("还没录入")) return [];
 
   const parts = raw
     .split(/\s*(?:→|->|；|;)\s*/)
@@ -118,7 +118,7 @@ export function parseTimelineMilestones(timelineOverview: string): TimelineMiles
 }
 
 export function cleanActionTitle(title: string): string {
-  return title.replace(/^【跨项目分流】\s*/, "").trim();
+  return title.replace(/^【(?:跨项目分流|别的项目)】\s*/, "").trim();
 }
 
 export function sanitizeDraftContent(

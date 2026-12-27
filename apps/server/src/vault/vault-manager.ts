@@ -497,8 +497,8 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-conflict-${c.id}`,
       category: "conflict_ruling",
-      title: `冲突裁决｜${c.field}`,
-      statement: `旧账「${c.oldValue}」→ 核实真相「${c.newValue}」`,
+      title: `新旧冲突｜${c.field}`,
+      statement: `原先说「${c.oldValue}」，最新核实为「${c.newValue}」`,
       severity: c.severity === "low" ? "normal" : c.severity,
       relatedPeople: extractRelatedPeopleFromText(combined),
       anchors: anchorEvidenceList(c.evidence, materialMap),
@@ -510,8 +510,8 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-noise-${n.id}`,
       category: "conflict_ruling",
-      title: `跨项目剥离｜${n.title}`,
-      statement: `归属：${n.relatedProject}。${n.actionNote}`,
+      title: `其他项目｜${n.title}`,
+      statement: `属于 ${n.relatedProject}。${n.actionNote}`,
       severity: "high",
       relatedPeople: extractRelatedPeopleFromText(combined),
       anchors: anchorEvidenceList(n.evidence, materialMap),
@@ -523,7 +523,7 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-redline-${r.id}`,
       category: "redline_rule",
-      title: `口径红线｜${r.targetAudience === "owner" ? "业主" : r.targetAudience === "channel_partner" ? "代理" : "全局"}`,
+      title: `沟通红线｜${r.targetAudience === "owner" ? "业主" : r.targetAudience === "channel_partner" ? "代理" : "全局"}`,
       statement: r.rule,
       severity: r.severity,
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -556,7 +556,7 @@ export function buildDeterministicFactsWithAnchors(
     facts.push({
       id: `fact-asr-${i + 1}`,
       category: "asr_correction",
-      title: `转写纠偏｜${asr.wrongTerm} → ${asr.correctTerm}`,
+      title: `错字纠正｜${asr.wrongTerm} → ${asr.correctTerm}`,
       statement: asr.context,
       severity: "medium",
       relatedPeople: extractRelatedPeopleFromText(combined),
@@ -588,25 +588,24 @@ function toYamlStringArray(values: string[]): string {
 function renderHandbookMarkdown(): string {
   const { product, internalWorkflowRules, glossary } = CANGTING_HANDBOOK;
   return `---
-title: 沧汀水下科技「汐眼 S2」产品与协同规范
+title: 沧汀水下科技「汐眼 S2」产品与内部规则
 category: rules
 tags: ["规则手册", "汐眼S2", "红线边界"]
 ---
 
-# 沧汀水下科技「汐眼 S2」产品与协同规范
+# 沧汀水下科技「汐眼 S2」产品与内部规则
 
-## 产品定位与标准包
+**产品与标准配置**
 - **型号**：${product.name}（${product.category}）
-- **标准包组成**：${product.standardPackage.join("、")}
+- **标准包**：${product.standardPackage.join("、")}
 - **标准能力**：${product.standardCapabilities.join("、")}
-- **选配项**：
-${product.optionalAddons.map((a) => `  - ${a}`).join("\n")}
+- **选配项**：${product.optionalAddons.join("；")}
 
-## 内部协同与红线规则
+**内部规则与红线**
 ${internalWorkflowRules.map((r, i) => `${i + 1}. **${r.title}**（\`${r.ruleId}\`）：${r.rule}`).join("\n")}
 
-## 行业术语与 ASR 纠偏对照表
-| 标准术语 | 常见误识别/别名 | 含义 |
+**常见错词对照**
+| 标准说法 | 常见误听/别名 | 意思 |
 | --- | --- | --- |
 ${glossary.map((g) => `| ${g.term} | ${g.asrVariants.join("、") || "—"} | ${g.meaning} |`).join("\n")}
 `;
@@ -614,7 +613,7 @@ ${glossary.map((g) => `| ${g.term} | ${g.asrVariants.join("、") || "—"} | ${g
 
 function renderProjectBackgroundNote(project: ProjectRow, vault: KnowledgeVault): string {
   const boundaryLabel = {
-    standard_s2: "S2 标准包支持",
+    standard_s2: "S2 标准包可做",
     engineering_schedule: "需工程排期",
     rd_evaluation: "超标配 · 需研发评估",
     out_of_scope: "超出范围",
@@ -634,17 +633,17 @@ tags: ["项目背景", "能力边界", "${project.code}"]
 
 # ${project.name}（${project.code}）— 项目背景与边界
 
-> 业主单位：${project.ownerOrg} · 渠道代理：${project.channelOrg ?? "直签"} · 经办销售：[[${project.salesRep}]] · 涉及人员：${peopleLinks}
+> 业主：${project.ownerOrg} · 代理：${project.channelOrg ?? "直签"} · 销售：[[${project.salesRep}]] · 相关人员：${peopleLinks}
 
-## 最新真相摘要
+**现状摘要**
 ${vault.truthReconciliation.summary}
 
 - **当前阶段**：${vault.truthReconciliation.projectStage}
-- **预算口径**：${vault.truthReconciliation.budgetStatus}
-- **时间总览**：${vault.truthReconciliation.timelineOverview}
+- **预算情况**：${vault.truthReconciliation.budgetStatus}
+- **时间安排**：${vault.truthReconciliation.timelineOverview}
 
-## 沧汀「汐眼 S2」能力边界评估
-| 客户诉求 | 大白话转译 | 边界判定 | 归口部门 | 说明 |
+**能力边界**
+| 客户说法 | 大白话意思 | 能不能做 | 找谁处理 | 说明 |
 | --- | --- | --- | --- | --- |
 ${vault.techBoundary.capabilityItems
   .map(
@@ -653,19 +652,19 @@ ${vault.techBoundary.capabilityItems
   )
   .join("\n")}
 
-## ASR 错词与传话纠偏
-| 原误词 | 纠偏术语 | 上下文说明 |
+**错词纠正**
+| 原误词 | 正确说法 | 说明 |
 | --- | --- | --- |
 ${vault.techBoundary.asrCorrections
   .map((a) => `| ${a.wrongTerm} | ${a.correctTerm} | ${a.context.replace(/\|/g, "\\|")} |`)
   .join("\n")}
 
-## 跨项目串台剥离区
+**混进来的其他项目**
 ${
   vault.truthReconciliation.crossProjectNoise.length === 0
-    ? "- 暂无跨项目串台项"
+    ? "- 暂无"
     : vault.truthReconciliation.crossProjectNoise
-        .map((n) => `- **${n.title}**（归属：${n.relatedProject}）— ${n.actionNote}`)
+        .map((n) => `- **${n.title}**（属于 ${n.relatedProject}）— ${n.actionNote}`)
         .join("\n")
 }
 `;
@@ -678,7 +677,7 @@ function renderProjectProgressNote(
 ): string {
   const snapshotLines =
     runs.length === 0
-      ? ["- 暂无历史快照"]
+      ? ["- 暂无历史记录"]
       : runs.slice(0, 12).map((r) => {
           const dt = new Date(r.createdAt).toLocaleString("zh-CN", {
             month: "2-digit",
@@ -691,9 +690,9 @@ function renderProjectProgressNote(
             r.diffSummary.filter((d) => d.changeType !== "unchanged").length > 0
               ? r.diffSummary
                   .filter((d) => d.changeType !== "unchanged")
-                  .map((d) => `${d.cardTitle}:${d.summary}`)
+                  .map((d) => `${d.cardTitle}：${d.summary}`)
                   .join("；")
-              : "初始基准/无结构变更";
+              : "初始版本/无变化";
           return `- \`${dt}\` [${r.modelName}] ${r.triggerReason} — ${diffBrief}`;
         });
 
@@ -707,12 +706,12 @@ tags: ["项目进展", "快照", "草稿", "${project.code}"]
 
 # ${project.name}（${project.code}）— 项目进展与快照
 
-## 当前状态
+**当前状态**
 - **阶段**：${vault.truthReconciliation.projectStage}
-- **预算口径**：${vault.truthReconciliation.budgetStatus}
-- **关键节点**：${vault.truthReconciliation.timelineOverview}
+- **预算情况**：${vault.truthReconciliation.budgetStatus}
+- **时间安排**：${vault.truthReconciliation.timelineOverview}
 
-## 推进路线与 DDL 行动清单
+**下一步待办**
 ${vault.actionRoadmap.actions
   .map(
     (a) =>
@@ -720,13 +719,12 @@ ${vault.actionRoadmap.actions
   )
   .join("\n")}
 
-## 分口径隔离沟通草稿
+**沟通草稿（按对象分开）**
 ${vault.isolatedDrafts.drafts
   .map(
     (d) =>
-      `### ${d.title}（受众：${d.recipient}｜口径：\`${d.audienceType}\`）
-- **自检状态**：${d.policyCheck.passed ? "✅ 已通过合规红线自检" : `⚠️ 存在违规：${d.policyCheck.violationsFound.join("；")}`}
-- **目的**：${d.purpose}
+      `**${d.title}**（发给：${d.recipient}｜${d.policyCheck.passed ? "✅ 红线检查通过" : `⚠️ 违规：${d.policyCheck.violationsFound.join("；")}`}）
+目的：${d.purpose}
 
 \`\`\`text
 ${d.content}
@@ -735,32 +733,32 @@ ${d.content}
   )
   .join("\n")}
 
-## 历史进度快照记录
+**历史记录**
 ${snapshotLines.join("\n")}
 `;
 }
 
 function renderProjectPeopleNote(project: ProjectRow, vault: KnowledgeVault): string {
   return `---
-title: ${project.code} 涉及人员与口径隔离
+title: ${project.code} 涉及人员与沟通红线
 project_id: ${project.id}
 project_code: ${project.code}
 tags: ["人物关系", "口径红线", "${project.code}"]
 ---
 
-# ${project.name}（${project.code}）— 涉及人员与口径隔离
+# ${project.name}（${project.code}）— 涉及人员与沟通红线
 
-## 核心干系人
-- [[林可]]（沧汀水下科技 · 经办销售）：统筹现场对接、内部研发拉通与分口径对外沟通
+**相关人员**
+- [[林可]]（沧汀水下科技 · 经办销售）：负责现场对接、拉通内部研发和分开沟通
 ${vault.stakeholderProtocol.stakeholders
   .map((s) => {
     const id = resolveCanonicalPersonIdentity(s.name);
-    return `- [[${id.name}]]（${s.org} · ${s.roleType}${s.speakerAlias ? ` · 录音代号：${s.speakerAlias}` : ""}）\n  - 立场：${s.stance}\n  - 关注点：${s.coreConcerns.join("；")}`;
+    return `- [[${id.name}]]（${s.org} · ${s.roleType}${s.speakerAlias ? ` · 录音代号：${s.speakerAlias}` : ""}）\n  - 态度：${s.stance}\n  - 最在意：${s.coreConcerns.join("；")}`;
   })
   .join("\n")}
 
-## 口径红线矩阵
-| 受众 | 严重度 | 红线规则 | 禁用词 | 正确动作 |
+**不能说的话（沟通红线）**
+| 对象 | 级别 | 规则 | 禁用词 | 正确做法 |
 | --- | --- | --- | --- | --- |
 ${vault.stakeholderProtocol.communicationRedlines
   .map(
@@ -778,12 +776,12 @@ function renderProjectFactsNote(
 ): string {
   const categoryName = {
     confirmed_fact: "核实事实",
-    conflict_ruling: "冲突裁决",
-    redline_rule: "口径红线",
+    conflict_ruling: "新旧冲突",
+    redline_rule: "沟通红线",
     capability_boundary: "能力边界",
-    missing_param: "缺失参数",
-    confirmed_action: "确认动作",
-    asr_correction: "转写纠偏",
+    missing_param: "待补信息",
+    confirmed_action: "确认待办",
+    asr_correction: "错字纠正",
   } as const;
 
   return `---
@@ -795,7 +793,7 @@ tags: ["对话历史", "事实索引", "溯源", "${project.code}"]
 
 # ${project.name}（${project.code}）— 对话历史与事实索引
 
-## 确定性关键事实（↔ 精确锚定原始对话）
+**核实记录（对应原话）**
 ${facts
   .map((f) => {
     const anchorLines = f.anchors
@@ -808,15 +806,15 @@ ${facts
       })
       .join("\n");
     const people = f.relatedPeople.map((p) => `[[${p}]]`).join(" ");
-    return `### ${f.title}（${categoryName[f.category]}）\n- ${f.statement}${people ? `\n- 关联人物：${people}` : ""}\n${anchorLines}`;
+    return `- **${f.title}**（${categoryName[f.category]}）：${f.statement}${people ? `（涉及：${people}）` : ""}\n${anchorLines}`;
   })
-  .join("\n\n")}
+  .join("\n")}
 
-## 已同步原始材料目录
+**原始材料**
 ${materials
   .map(
     (m) =>
-      `- \`${m.id}\` **${m.title}**（${m.type}｜${m.sourceAuthor}｜${m.recordedAt}｜${m.content.length}字${m.isUserAdded ? "｜用户新增" : ""}）`,
+      `- \`${m.id}\` **${m.title}**（${m.type}｜${m.sourceAuthor}｜${m.recordedAt}｜${m.content.length}字${m.isUserAdded ? "｜新增" : ""}）`,
   )
   .join("\n")}
 `;
@@ -840,36 +838,36 @@ tags: ${toYamlStringArray(["人物档案", person.roleType, ...person.linkedProj
 
 # ${person.name}
 
-- **所属单位**：${person.org}
-- **角色类型**：\`${person.roleType}\`
-- **常用称呼/录音代号**：${person.aliases.join("、")}
-- **状态标记**：${person.hasUnreadUpdate ? "🔵 有新信息待查阅" : "⚪ 已阅"}${person.hasRedlineAlert ? " · 🔴 存在红线/冲突告警" : ""}
-${person.unreadSummary ? `- **最新动态摘要**：${person.unreadSummary}` : ""}
+- **单位**：${person.org}
+- **角色**：\`${person.roleType}\`
+- **常用称呼**：${person.aliases.join("、")}
+- **状态**：${person.hasUnreadUpdate ? "🔵 有新消息" : "⚪ 已看"}${person.hasRedlineAlert ? " · 🔴 有红线提醒" : ""}
+${person.unreadSummary ? `- **最新动态**：${person.unreadSummary}` : ""}
 
-## 立场判断
+**态度与立场**
 ${person.stance}
 
-## 核心关切
+**最在意的事**
 ${person.coreConcerns.map((c) => `- ${c}`).join("\n") || "- 暂无"}
 
-## 关联项目
+**关联项目**
 ${person.linkedProjects
   .map(
     (p) =>
-      `- [[${p.projectCode}]] ${p.projectName} — ${p.relationLabel}${p.isCrossProject ? "（跨项目关联）" : ""}`,
+      `- [[${p.projectCode}]] ${p.projectName} — ${p.relationLabel}${p.isCrossProject ? "（其他项目）" : ""}`,
   )
   .join("\n")}
 
-## 口径红线与禁用词
-${person.redlines.length > 0 ? person.redlines.map((r) => `- 🔴 ${r}`).join("\n") : "- 暂无专项红线"}
-${person.mustNotMention.length > 0 ? `\n**严禁提及**：${person.mustNotMention.join("、")}` : ""}
+**不能说的话**
+${person.redlines.length > 0 ? person.redlines.map((r) => `- 🔴 ${r}`).join("\n") : "- 暂无"}
+${person.mustNotMention.length > 0 ? `\n禁用词：${person.mustNotMention.join("、")}` : ""}
 
 ${
   relatedDrafts.length > 0
-    ? `## 针对该对象的隔离沟通草稿\n${relatedDrafts
+    ? `**发给他的草稿**\n${relatedDrafts
         .map(
           (d) =>
-            `### ${d.title}\n- 状态：${d.policyCheck.passed ? "✅ 合规通过" : `⚠️ ${d.policyCheck.violationsFound.join("；")}`}\n\n\`\`\`text\n${d.content}\n\`\`\``,
+            `**${d.title}**（${d.policyCheck.passed ? "✅ 合规通过" : `⚠️ ${d.policyCheck.violationsFound.join("；")}`}）\n\n\`\`\`text\n${d.content}\n\`\`\``,
         )
         .join("\n\n")}`
     : ""
@@ -1143,10 +1141,10 @@ function buildPersonProfilesForProject(params: {
           st.roleType === "owner_decision"
             ? "业主决策人"
             : st.roleType === "owner_ops"
-              ? "业主一线实操"
+              ? "业主现场负责人"
               : st.roleType === "channel_partner"
-                ? "渠道代理对接"
-                : "干系人",
+                ? "渠道代理"
+                : "相关人员",
         isCrossProject: false,
       },
     ];
@@ -1169,8 +1167,8 @@ function buildPersonProfilesForProject(params: {
         hasUnreadUpdate = true;
         unreadSummary =
           ident.id === "person-qiu-zhuren"
-            ? "拜访后有最新微信消息（周四短会免到场 / 资料室旧图禁外发）与 16 万口径冲突"
-            : "有最新微信催办（周五中午前分项估价 + 望桐7号墩跨项目表格）";
+            ? "拜访后发来微信：周四短会不用到场、资料室旧图不能外发；且与 16 万旧预算有冲突"
+            : "发来微信催办：周五中午前要分项估价，还附带催了望桐桥 7 号墩表格";
       } else if (!existing) {
         hasUnreadUpdate = false;
         unreadSummary = null;
@@ -1289,11 +1287,11 @@ function buildPersonProfilesForProject(params: {
       aliases: [...new Set([...(existingSales?.aliases ?? []), ...salesIdent.aliases])],
       org: "沧汀水下科技",
       roleType: "sales",
-      stance: "严守产品边界与业主/代理双层口径隔离，推进先核查后报价",
+      stance: "守住产品边界，对业主和代理分开说话，先查清现场再报价",
       coreConcerns: [
-        "周三下午前发送邱主任极简资料清单（不提16万、不带公司介绍）",
-        "周四前拉通研发评估机械爪边界",
-        "周五中午前回复贺旭分项概算并单独剥离望桐桥7号墩表格",
+        "周三下午前把精简资料清单发给邱主任（不提 16 万、不带公司介绍）",
+        "周四前找研发确认机械爪能不能清缠绕物",
+        "周五中午前给贺旭回分项估价，并把望桐桥 7 号墩表格单独处理",
       ],
       redlines: [],
       mustNotMention: [],

@@ -93,10 +93,31 @@
 .todo-row {
   padding: 12px 16px;
   border-top: 1px solid var(--border-subtle);
+  transition: background-color 0.14s ease;
 }
 
 .todo-row:first-child {
   border-top: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .todo-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .todo-inline-btn:hover svg {
+    transform: translate(1.5px, -1.5px);
+  }
+}
+
+.todo-inline-btn svg {
+  transition: transform 0.16s var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .todo-inline-btn:hover svg {
+    transform: none;
+  }
 }
 
 .todo-row.is-done .todo-row-title {

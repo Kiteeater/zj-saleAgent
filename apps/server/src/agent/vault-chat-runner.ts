@@ -49,27 +49,29 @@ import {
   resolveLlmSettings,
   runKnowledgeVaultAgent,
 } from "./harness-runner.js";
+import { PLAIN_LANGUAGE_PROMPT_BLOCK } from "./plain-language-skill.js";
 
 function toLosslessJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
-const CHAT_SYSTEM_PERSONA = `你是「沧汀水下科技」知识库里的嵌入式 AI 销售助手，服务一线销售林可。
-当前项目的所有信息已整理为类 Obsidian 的 Markdown Vault（含 \`_rules/\` 产品手册、\`people/\` 人物档案、\`projects/<编号>/\` 四份项目核心笔记）以及原始对话材料（\`source_materials\`）。
+const CHAT_SYSTEM_PERSONA = `你是「沧汀水下科技」的 AI 销售助手，服务一线销售林可。
+项目资料都存在 Markdown 档案里（包含 \`_rules/\` 产品手册、\`people/\` 人物档案、\`projects/<编号>/\` 四份项目笔记）以及原始材料库（\`source_materials\`）。
 
-你可以调用以下受控业务工具（无 shell 沙箱）：
-- \`vault_list\`：查看 Vault 目录结构、所有原始材料摘要以及各人物当前的未读蓝点/红线警告状态；
-- \`vault_search\`：按关键词或术语别名（支持 ASR 词扩展，如栏屋山↔拦污栅）检索笔记、原始材料与人物；
-- \`vault_read\`：读取某篇 Markdown 笔记全文或某份原始材料全文；
-- \`vault_patch_note\`：当用户指出某处录入错误或要求更新草稿/人物信息时，精准修订 Vault 文件（内置确定性口径红线 Verifier：若试图违背红线写入，将被拦截并要求你改正或如实向用户说明原因）；
-- \`vault_record_material_note\`：当用户在对话里随口补充了新的现场情报（但没上传文件）时，先把它作为证据记录写入原始材料池，再按需更新对应笔记。
+你可以调用这些工具：
+- \`vault_list\`：查看档案目录、原始材料列表和人物未读/红线提醒；
+- \`vault_search\`：按关键词或错词别名（如栏屋山↔拦污栅）查笔记、原件和人物；
+- \`vault_read\`：读取某篇笔记或某份原件的完整内容；
+- \`vault_patch_note\`：需要改错、改草稿或更新人物信息时，直接改对应档案（改之前会自动过红线检查，违规会被拦下）；
+- \`vault_record_material_note\`：用户口头补充新消息（没传文件）时，先存进原件库，再按需要更新笔记。
 
 工作守则：
-1. 回答进度或事实时先查 \`vault_search\` / \`vault_read\`，引用明确文件名与原话，严禁编造；
-2. 修改文件前必须先 \`vault_read\` 确认最新原文，再调用 \`vault_patch_note\`（优先使用 \`structuredPatch\` 保持知识卡片与 Markdown 双向一致）；
-3. 若红线 Verifier 拦截了用户的要求（例如往给邱主任的草稿里加 16 万或保证清干净），必须坦诚向用户说明触发了哪条红线、为什么不能直接写入，并给出合规替代写法；
-4. 如果现有材料里还有未确认的现场条件或信息缺口，直接在对话里说清缺什么、该找谁问即可，不要当成锁死项目进度的硬卡点；用户补充后，直接用 \`vault_record_material_note\` 记录并按需更新草稿；
-5. 回复说人话，简洁直接，少堆标题，像同事一样直接给可执行结论。`;
+1. 回答进度和事实时先查 \`vault_search\` / \`vault_read\`，写清出处和原话，不编造；
+2. 改档案前先 \`vault_read\` 看最新内容，再调 \`vault_patch_note\`（优先用 \`structuredPatch\` 保持同步）；
+3. 如果用户要求触碰红线被拦截（比如往发给邱主任的草稿里加 16 万或保证清干净），直接说清踩了哪条红线、为什么不能发，并给一版安全写法；
+4. 材料里还有没确认的现场情况时，直接说清缺什么、该问谁就行，不用卡死进度；用户补完后用 \`vault_record_material_note\` 记下来，需要改草稿就顺手改。
+
+${PLAIN_LANGUAGE_PROMPT_BLOCK}`;
 
 export function looksLikeRawMaterialPaste(text: string): boolean {
   const trimmed = text.trim();
@@ -160,7 +162,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "vault_list",
-        summary: "浏览 Vault 文件目录、原始材料与人物状态",
+        summary: "查看档案目录、原始材料和人物提醒",
         timestamp: Date.now(),
       });
 
@@ -198,7 +200,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_result",
         toolName: "vault_list",
-        summary: `发现 ${notes.length} 篇 Vault 笔记、${materials.length} 份原始材料、${people.length} 位人物`,
+        summary: `共有 ${notes.length} 篇笔记、${materials.length} 份原件、${people.length} 位相关人员`,
         timestamp: Date.now(),
       });
 
@@ -228,7 +230,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "vault_search",
-        summary: `检索知识库：「${args.query}」`,
+        summary: `搜索「${args.query}」`,
         timestamp: Date.now(),
       });
 
@@ -271,7 +273,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "vault_query_facts",
-        summary: `只读查询项目事实${args.keyword ? `：「${args.keyword}」` : ""}`,
+        summary: `查已记录的事实${args.keyword ? `：「${args.keyword}」` : ""}`,
         timestamp: Date.now(),
       });
       const kw = args.keyword?.trim().toLowerCase() ?? "";
@@ -295,7 +297,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_result",
         toolName: "vault_query_facts",
-        summary: `返回 ${rows.length} 条结构化事实`,
+        summary: `找到 ${rows.length} 条记录`,
         timestamp: Date.now(),
       });
       return toLosslessJson({
@@ -517,7 +519,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "vault_patch_note",
-        summary: `修订 Vault：${args.notePath}（${args.reason}）`,
+        summary: `更新档案：${args.notePath}（${args.reason}）`,
         timestamp: Date.now(),
       });
 
@@ -552,7 +554,7 @@ export function createVaultChatTools(params: {
         onTrace({
           type: "tool_result",
           toolName: "vault_patch_note",
-          summary: `红线自检拦截 ${res.violations.length} 处违规，已拒绝写入`,
+          summary: `红线检查拦下 ${res.violations.length} 处问题，未写入`,
           timestamp: Date.now(),
         });
         return toLosslessJson({
@@ -585,7 +587,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_result",
         toolName: "vault_patch_note",
-        summary: `已更新「${res.note?.path ?? args.notePath}」（v${res.note?.version ?? 1}）并记录版本历史`,
+        summary: `已更新「${res.note?.path ?? args.notePath}」（v${res.note?.version ?? 1}）`,
         timestamp: Date.now(),
       });
 
@@ -622,7 +624,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_call",
         toolName: "vault_record_material_note",
-        summary: `记入新线索到证据池：「${args.title}」`,
+        summary: `记录新消息：「${args.title}」`,
         timestamp: Date.now(),
       });
 
@@ -659,7 +661,7 @@ export function createVaultChatTools(params: {
       onTrace({
         type: "tool_result",
         toolName: "vault_record_material_note",
-        summary: `已保存证据 ${row.id}，点亮 ${alerted.length} 位关联人物蓝点`,
+        summary: `已保存原件 ${row.id}，提醒了 ${alerted.length} 位相关人员`,
         timestamp: Date.now(),
       });
 
@@ -728,7 +730,7 @@ export async function runVaultChatTurn(params: {
     await emitTrace({
       type: "stage",
       stage: "parse_upload",
-      title: "解析导入材料并自动识别元数据",
+      title: "正在读取导入的材料",
       status: "running",
       detail: `待处理 ${uploads.length > 0 ? `${uploads.length} 个文件` : "粘贴文本"}`,
       timestamp: Date.now(),
@@ -792,7 +794,7 @@ export async function runVaultChatTurn(params: {
     await emitTrace({
       type: "stage",
       stage: "parse_upload",
-      title: "材料解析与入库完成",
+      title: "材料已读完并入库",
       status: "done",
       detail: createdMaterials
         .map((m) => `「${m.title}」(${m.type} · ${m.content.length}字)`)
@@ -895,20 +897,20 @@ export async function runVaultChatTurn(params: {
 
       const diffLines = diffSummary
         .filter((d) => d.changeType !== "unchanged")
-        .map((d) => `- **${d.cardTitle}**（\`${d.changeType}\`）：${d.summary}`);
+        .map((d) => `- **${d.cardTitle}**：${d.summary}`);
       const peopleLines = [...affectedPeopleMap.values()].map(
         (p) => `- 🔵 [[${p.name}]]：${p.summary}`,
       );
       assistantText = [
-        `已完成新材料入库并自动重跑 DeepSeek Harness 整理（耗时 ${(result.durationMs / 1000).toFixed(1)}s）：`,
+        `新材料已入库，项目资料已更新（用时 ${(result.durationMs / 1000).toFixed(1)} 秒）：`,
         "",
-        `**新增证据源**：${createdMaterials.map((m) => `\`${m.title}\``).join("、")}`,
+        `**新增材料**：${createdMaterials.map((m) => `\`${m.title}\``).join("、")}`,
         "",
         diffLines.length > 0
-          ? `**知识库变更摘要**\n${diffLines.join("\n")}`
-          : "**知识库变更摘要**：结构与原快照一致",
+          ? `**主要变化**\n${diffLines.join("\n")}`
+          : "**主要变化**：核心信息没有变化",
         "",
-        peopleLines.length > 0 ? `**已点亮新信息提醒的人物**\n${peopleLines.join("\n")}` : "",
+        peopleLines.length > 0 ? `**需要留意的人**\n${peopleLines.join("\n")}` : "",
         "",
         result.assistantSummary,
       ]
@@ -917,18 +919,18 @@ export async function runVaultChatTurn(params: {
     } else {
       const hintLines = parsedItems.map(
         (p) =>
-          `- **${p.inferredTitle}**（类型：\`${p.inferredType}\`，字数：${p.charCount}，识别人物：${p.detectedPeople.join("、") || "暂无"}${p.crossProjectHints.length > 0 ? `，⚠️ 疑似跨项目：${p.crossProjectHints.join("、")}` : ""}）`,
+          `- **${p.inferredTitle}**（${p.charCount} 字，提到：${p.detectedPeople.join("、") || "无"}${p.crossProjectHints.length > 0 ? `，⚠️ 疑似别的项目：${p.crossProjectHints.join("、")}` : ""}）`,
       );
       const peopleLines = [...affectedPeopleMap.values()].map(
         (p) => `- 🔵 [[${p.name}]]：${p.summary}`,
       );
       assistantText = [
-        "已完成文件解析并写入原始证据池，已为相关人物点亮新信息小蓝点：",
+        "材料已存进原件库，相关人员已标出新消息提醒：",
         "",
         hintLines.join("\n"),
-        peopleLines.length > 0 ? `\n**已标记未读提醒的人物**\n${peopleLines.join("\n")}` : "",
+        peopleLines.length > 0 ? `\n**需要留意的人**\n${peopleLines.join("\n")}` : "",
         "",
-        "> 提示：当前未检测到 `LLM_API_KEY`，暂未触发后台 DeepSeek Harness 全量重整理。配置模型 Key 后可在对话中让我继续全量重算或定向修订 Vault 笔记。",
+        "> 还没配 `LLM_API_KEY`，暂时没有自动整理全库。配好后直接发消息就能重新整理或改笔记。",
       ]
         .filter(Boolean)
         .join("\n");
@@ -1160,7 +1162,7 @@ ${noteList}`;
   await emitTrace({
     type: "stage",
     stage: "chat_boot",
-    title: "启动 Vault 对话与改稿 Harness（无 Shell 隔离态）",
+    title: "开始处理你的消息",
     status: "running",
     detail: `模型：${llmSettings.model}`,
     timestamp: Date.now(),

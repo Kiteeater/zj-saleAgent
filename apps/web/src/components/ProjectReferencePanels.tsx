@@ -161,7 +161,7 @@ export function SalesTechKnowledgePanel({
       {asrCorrections.length > 0 && (
         <section className="paper-section">
           <div className="paper-section-head">
-            <h2 className="paper-h2">术语纠偏</h2>
+            <h2 className="paper-h2">错词纠正</h2>
             <span className="section-count num-tabular">{asrCorrections.length} 条</span>
           </div>
 

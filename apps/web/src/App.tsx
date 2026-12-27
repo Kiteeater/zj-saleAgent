@@ -66,7 +66,7 @@ function ThemeButton({
 }
 
 const SEARCH_KIND_LABEL = {
-  person: "干系人",
+  person: "相关人员",
   material: "原始材料",
   note: "项目笔记",
 } as const;
@@ -174,7 +174,7 @@ export function App() {
               ref={searchInputRef}
               type="search"
               className="global-search-input"
-              aria-label="搜索项目、干系人或原话"
+              aria-label="搜索项目、人员或原话"
               placeholder="搜索…"
               value={globalSearchQuery}
               onFocus={() => setSearchOpen(true)}

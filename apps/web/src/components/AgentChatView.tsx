@@ -32,13 +32,13 @@ const JOB_STATUS_META: Record<
   { label: string; cls: string; active: boolean }
 > = {
   queued: { label: "排队中", cls: "badge-neutral", active: true },
-  parsing: { label: "解析原话", cls: "badge--constant", active: true },
-  planning: { label: "生成提案", cls: "badge--constant", active: true },
-  validating: { label: "门禁校验", cls: "badge--constant", active: true },
-  publishing: { label: "原子发布", cls: "badge--constant", active: true },
+  parsing: { label: "读取原件", cls: "badge--constant", active: true },
+  planning: { label: "整理内容", cls: "badge--constant", active: true },
+  validating: { label: "红线检查", cls: "badge--constant", active: true },
+  publishing: { label: "保存更新", cls: "badge--constant", active: true },
   succeeded: { label: "已完成", cls: "badge-ok", active: false },
-  waiting: { label: "待补充/确认", cls: "badge-warn", active: false },
-  failed: { label: "执行失败", cls: "badge-danger", active: false },
+  waiting: { label: "等你确认", cls: "badge-warn", active: false },
+  failed: { label: "处理失败", cls: "badge-danger", active: false },
   cancelled: { label: "已取消", cls: "badge-neutral", active: false },
 };
 
@@ -321,7 +321,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
       )}
 
       {pending && job.status === "waiting" && (
-        <section className="archive-confirm-box" aria-label="待确认裁决">
+        <section className="archive-confirm-box" aria-label="需要你确认">
           <div className="archive-confirm-head">
             <strong>{pending.prompt}</strong>
             <span className="badge badge-warn">{pending.kind}</span>
@@ -498,7 +498,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
               aria-hidden="true"
             />
             <Clock size={12} aria-hidden="true" />
-            <span>后台任务事件流</span>
+            <span>处理记录</span>
             <span className="num-tabular">({events.length} 条)</span>
           </button>
           <AnimatedCollapse open={eventsOpen}>
@@ -927,7 +927,7 @@ export function AgentChatView() {
                     type="button"
                     className="prompt-chip"
                     onClick={() =>
-                      setInputText("周五中午前我该先推进哪些事？分别要守住什么口径红线？")
+                      setInputText("周五中午前我该先推进哪些事？分别有哪些不能说的话？")
                     }
                   >
                     周五前先做什么？
@@ -956,9 +956,9 @@ export function AgentChatView() {
                   <button
                     type="button"
                     className="prompt-chip"
-                    onClick={() => setInputText("梳理本项目对外沟通需要注意的口径红线")}
+                    onClick={() => setInputText("帮我列一下这个项目对外沟通不能说的话")}
                   >
-                    对外口径红线
+                    沟通红线提醒
                   </button>
                 </>
               )}

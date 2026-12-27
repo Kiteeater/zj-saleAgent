@@ -1197,11 +1197,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }));
     }
     if (res.conflict) {
-      get().pushToast("warn", "基线版本已变化，已刷新影响范围，请重新确认");
+      get().pushToast("warn", "档案刚有新变化，已刷新影响范围，请再确认一次");
       return { ok: false, conflict: true, error: res.error };
     }
     if (!res.ok) {
-      get().pushToast("error", res.error ?? "确认裁决失败");
+      get().pushToast("error", res.error ?? "确认失败");
       return { ok: false, error: res.error };
     }
     if (input.action === "supplement") {

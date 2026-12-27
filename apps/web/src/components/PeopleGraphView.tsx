@@ -18,7 +18,7 @@ import {
   Sparkles,
   UserCheck,
 } from "lucide-react";
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
@@ -656,10 +656,10 @@ export function PeopleGraphView() {
   );
 
   const hoveredUnreadPerson = useMemo(() => {
-    if (!hoveredNodeId || isPanning) return null;
+    if (!hoveredNodeId || isPanning || hoveredNodeId === selectedPersonId) return null;
     const found = people.find((p) => p.id === hoveredNodeId);
     return found?.hasUnreadUpdate ? found : null;
-  }, [hoveredNodeId, isPanning, people]);
+  }, [hoveredNodeId, isPanning, people, selectedPersonId]);
 
   const handleCanvasPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
@@ -1097,7 +1097,7 @@ export function PeopleGraphView() {
                   viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
                   preserveAspectRatio="xMidYMid meet"
                   role="img"
-                  aria-label={isSingleProject ? "单项目分阵营人物关系图" : "多项目干系人星系关系图"}
+                  aria-label={isSingleProject ? "单项目人员关系图" : "多项目人员关系图"}
                   onPointerDown={handleCanvasPointerDown}
                   onPointerMove={handleCanvasPointerMove}
                   onPointerUp={handleCanvasPointerUp}
@@ -1363,42 +1363,54 @@ export function PeopleGraphView() {
                             }
                           }}
                         >
-                          <rect
-                            x={0}
-                            y={0}
-                            width={box.w}
-                            height={box.h}
-                            rx={12}
-                            className="svg-hub-bg"
-                          />
-                          {isCompactGalaxyHub ? (
-                            <>
-                              <text x={14} y={22} className="svg-hub-code">
-                                {pn.code}
-                              </text>
-                              <text x={box.w - 14} y={22} textAnchor="end" className="svg-hub-cta">
-                                进入阵营 →
-                              </text>
-                              <text x={14} y={39} className="svg-hub-name-sm">
-                                {shortProjectName(pn.name)}
-                              </text>
-                            </>
-                          ) : (
-                            <>
-                              <text x={14} y={24} className="svg-hub-code">
-                                {pn.code}
-                              </text>
-                              <text x={box.w - 14} y={24} textAnchor="end" className="svg-hub-cta">
-                                {pn.isCrossProject ? "切到此项目 →" : "进项目 →"}
-                              </text>
-                              <text x={14} y={48} className="svg-hub-name">
-                                {shortProjectName(pn.name)}
-                              </text>
-                              <text x={14} y={70} className="svg-hub-sub">
-                                {truncateText(subCopy, 18)}
-                              </text>
-                            </>
-                          )}
+                          <g className="svg-hub-lift">
+                            <rect
+                              x={0}
+                              y={0}
+                              width={box.w}
+                              height={box.h}
+                              rx={12}
+                              className="svg-hub-bg"
+                            />
+                            {isCompactGalaxyHub ? (
+                              <>
+                                <text x={14} y={22} className="svg-hub-code">
+                                  {pn.code}
+                                </text>
+                                <text
+                                  x={box.w - 14}
+                                  y={22}
+                                  textAnchor="end"
+                                  className="svg-hub-cta"
+                                >
+                                  进入阵营 →
+                                </text>
+                                <text x={14} y={39} className="svg-hub-name-sm">
+                                  {shortProjectName(pn.name)}
+                                </text>
+                              </>
+                            ) : (
+                              <>
+                                <text x={14} y={24} className="svg-hub-code">
+                                  {pn.code}
+                                </text>
+                                <text
+                                  x={box.w - 14}
+                                  y={24}
+                                  textAnchor="end"
+                                  className="svg-hub-cta"
+                                >
+                                  {pn.isCrossProject ? "切到此项目 →" : "进项目 →"}
+                                </text>
+                                <text x={14} y={48} className="svg-hub-name">
+                                  {shortProjectName(pn.name)}
+                                </text>
+                                <text x={14} y={70} className="svg-hub-sub">
+                                  {truncateText(subCopy, 18)}
+                                </text>
+                              </>
+                            )}
+                          </g>
                         </g>
                       );
                     })}
@@ -1459,144 +1471,148 @@ export function PeopleGraphView() {
                             }
                           }}
                         >
-                          {/* Soft cobalt outer halo for unread updates */}
-                          {person.hasUnreadUpdate && (
+                          <g className="svg-card-lift">
+                            {/* Soft cobalt outer halo for unread updates */}
+                            {person.hasUnreadUpdate && (
+                              <rect
+                                x={-3.5}
+                                y={-3.5}
+                                width={box.w + 7}
+                                height={box.h + 7}
+                                rx={16}
+                                className="svg-card-unread-halo"
+                              />
+                            )}
+
+                            {/* Card Surface (full border, zero one-sided accent bar) */}
                             <rect
-                              x={-3.5}
-                              y={-3.5}
-                              width={box.w + 7}
-                              height={box.h + 7}
-                              rx={16}
-                              className="svg-card-unread-halo"
+                              x={0}
+                              y={0}
+                              width={box.w}
+                              height={box.h}
+                              rx={13}
+                              className="svg-card-bg"
                             />
-                          )}
 
-                          {/* Card Surface (full border, zero one-sided accent bar) */}
-                          <rect
-                            x={0}
-                            y={0}
-                            width={box.w}
-                            height={box.h}
-                            rx={13}
-                            className="svg-card-bg"
-                          />
-
-                          {/* Initials Avatar Circle */}
-                          <circle
-                            cx={30}
-                            cy={box.h / 2}
-                            r={19}
-                            className={`svg-avatar-circle tone-${tone}`}
-                          />
-                          <text
-                            x={30}
-                            y={box.h / 2 + 5}
-                            textAnchor="middle"
-                            className={`svg-avatar-text tone-${tone}`}
-                          >
-                            {getInitials(person.name)}
-                          </text>
-
-                          {/* Pulsing Unread Dot on Avatar */}
-                          {person.hasUnreadUpdate && (
-                            <g className="svg-unread-beacon">
+                            {/* Initials Avatar Circle */}
+                            <g className="svg-avatar-wrap">
                               <circle
-                                cx={44}
-                                cy={box.h / 2 - 14}
-                                r={8}
-                                className="svg-unread-ping"
+                                cx={30}
+                                cy={box.h / 2}
+                                r={19}
+                                className={`svg-avatar-circle tone-${tone}`}
                               />
-                              <circle
-                                cx={44}
-                                cy={box.h / 2 - 14}
-                                r={5}
-                                className="svg-unread-dot"
-                              />
-                            </g>
-                          )}
-
-                          {/* Name + Role Pill */}
-                          <text x={58} y={26} className="svg-card-name">
-                            {truncateText(person.name, 6)}
-                          </text>
-                          <rect
-                            x={box.w - rolePillW - 10}
-                            y={12}
-                            width={rolePillW}
-                            height={19}
-                            rx={9.5}
-                            className={`svg-role-pill tone-${tone}`}
-                          />
-                          <text
-                            x={box.w - rolePillW / 2 - 10}
-                            y={25}
-                            textAnchor="middle"
-                            className={`svg-role-text tone-${tone}`}
-                          >
-                            {roleLabel}
-                          </text>
-
-                          {/* Subtitle: Highlighted Update Strip vs Normal Org */}
-                          {person.hasUnreadUpdate ? (
-                            <g className="svg-unread-strip">
-                              <rect
-                                x={55}
-                                y={34}
-                                width={box.w - 65}
-                                height={20}
-                                rx={5}
-                                className="svg-unread-strip-bg"
-                              />
-                              <circle cx={63} cy={44} r={2.8} className="svg-unread-strip-dot" />
-                              <text x={70} y={47.5} className="svg-unread-strip-text">
-                                {unreadSnippet}
+                              <text
+                                x={30}
+                                y={box.h / 2 + 5}
+                                textAnchor="middle"
+                                className={`svg-avatar-text tone-${tone}`}
+                              >
+                                {getInitials(person.name)}
                               </text>
                             </g>
-                          ) : (
-                            <text x={58} y={48} className="svg-card-sub">
-                              {subLine}
+
+                            {/* Pulsing Unread Dot on Avatar */}
+                            {person.hasUnreadUpdate && (
+                              <g className="svg-unread-beacon">
+                                <circle
+                                  cx={44}
+                                  cy={box.h / 2 - 14}
+                                  r={8}
+                                  className="svg-unread-ping"
+                                />
+                                <circle
+                                  cx={44}
+                                  cy={box.h / 2 - 14}
+                                  r={5}
+                                  className="svg-unread-dot"
+                                />
+                              </g>
+                            )}
+
+                            {/* Name + Role Pill */}
+                            <text x={58} y={27} className="svg-card-name">
+                              {truncateText(person.name, 6)}
                             </text>
-                          )}
-
-                          {/* Status Footer Line */}
-                          <text
-                            x={58}
-                            y={69}
-                            className={`svg-card-foot ${
-                              person.hasRedlineAlert
-                                ? "is-alert"
-                                : isBridge
-                                  ? "is-bridge"
-                                  : "is-muted"
-                            }`}
-                          >
-                            {isBridge
-                              ? `跨 ${person.linkedProjects.length} 项目关键桥梁`
-                              : person.hasRedlineAlert
-                                ? `含口径红线${person.mustNotMention.length > 0 ? ` · ${person.mustNotMention.length} 禁词` : ""}`
-                                : truncateText(person.stance, 12.8)}
-                          </text>
-
-                          {/* Prominent Floating "新信息" Pill Badge on Card Top-Right Edge */}
-                          {person.hasUnreadUpdate && (
-                            <g
-                              className="svg-unread-badge"
-                              transform={`translate(${box.w - 64}, -10)`}
+                            <rect
+                              x={box.w - rolePillW - 10}
+                              y={13}
+                              width={rolePillW}
+                              height={19}
+                              rx={9.5}
+                              className={`svg-role-pill tone-${tone}`}
+                            />
+                            <text
+                              x={box.w - rolePillW / 2 - 10}
+                              y={26}
+                              textAnchor="middle"
+                              className={`svg-role-text tone-${tone}`}
                             >
-                              <rect
-                                x={0}
-                                y={0}
-                                width={56}
-                                height={20}
-                                rx={10}
-                                className="svg-unread-badge-bg"
-                              />
-                              <circle cx={11} cy={10} r={3} className="svg-unread-badge-dot" />
-                              <text x={18} y={13.5} className="svg-unread-badge-text">
-                                新信息
+                              {roleLabel}
+                            </text>
+
+                            {/* Subtitle: Highlighted Update Strip vs Normal Org */}
+                            {person.hasUnreadUpdate ? (
+                              <g className="svg-unread-strip">
+                                <rect
+                                  x={55}
+                                  y={34}
+                                  width={box.w - 65}
+                                  height={20}
+                                  rx={5}
+                                  className="svg-unread-strip-bg"
+                                />
+                                <circle cx={63} cy={44} r={2.8} className="svg-unread-strip-dot" />
+                                <text x={70} y={47.5} className="svg-unread-strip-text">
+                                  {unreadSnippet}
+                                </text>
+                              </g>
+                            ) : (
+                              <text x={58} y={48} className="svg-card-sub">
+                                {subLine}
                               </text>
-                            </g>
-                          )}
+                            )}
+
+                            {/* Status Footer Line */}
+                            <text
+                              x={58}
+                              y={69}
+                              className={`svg-card-foot ${
+                                person.hasRedlineAlert
+                                  ? "is-alert"
+                                  : isBridge
+                                    ? "is-bridge"
+                                    : "is-muted"
+                              }`}
+                            >
+                              {isBridge
+                                ? `跨 ${person.linkedProjects.length} 项目关键桥梁`
+                                : person.hasRedlineAlert
+                                  ? `含口径红线${person.mustNotMention.length > 0 ? ` · ${person.mustNotMention.length} 禁词` : ""}`
+                                  : truncateText(person.stance, 12.8)}
+                            </text>
+
+                            {/* Prominent Floating "新信息" Pill Badge on Card Top-Right Edge */}
+                            {person.hasUnreadUpdate && (
+                              <g
+                                className="svg-unread-badge"
+                                transform={`translate(${box.w - 64}, -12)`}
+                              >
+                                <rect
+                                  x={0}
+                                  y={0}
+                                  width={56}
+                                  height={19}
+                                  rx={9.5}
+                                  className="svg-unread-badge-bg"
+                                />
+                                <circle cx={11} cy={9.5} r={2.8} className="svg-unread-badge-dot" />
+                                <text x={18} y={13} className="svg-unread-badge-text">
+                                  新信息
+                                </text>
+                              </g>
+                            )}
+                          </g>
                         </g>
                       );
                     })}
@@ -1604,27 +1620,48 @@ export function PeopleGraphView() {
                 </svg>
               )}
 
-              {hoveredUnreadPerson && (
-                <output className="graph-unread-preview" aria-live="polite">
-                  <div className="graph-unread-preview-head">
-                    <span className="badge badge-unread-solid">
-                      <span className="unread-pulse-dot-white" aria-hidden="true" />
-                      新信息更新
+              <AnimatePresence>
+                {hoveredUnreadPerson && (
+                  <motion.output
+                    key={hoveredUnreadPerson.id}
+                    className="graph-unread-preview"
+                    aria-live="polite"
+                    initial={{ opacity: 0, y: 6, scale: 0.98 }}
+                    animate={{
+                      opacity: 1,
+                      y: 0,
+                      scale: 1,
+                      transition: { duration: 0.16, ease: EASE_OUT },
+                    }}
+                    exit={{
+                      opacity: 0,
+                      y: 4,
+                      scale: 0.98,
+                      transition: { duration: 0.12, ease: EASE_OUT },
+                    }}
+                  >
+                    <div className="graph-unread-preview-head">
+                      <span className="badge badge-unread-solid">
+                        <span className="unread-pulse-dot-white" aria-hidden="true" />
+                        新信息更新
+                      </span>
+                      <strong className="graph-unread-preview-name">
+                        {hoveredUnreadPerson.name}
+                      </strong>
+                      <span className="graph-unread-preview-time num-tabular">
+                        {formatUpdateTime(hoveredUnreadPerson.updatedAt)}
+                      </span>
+                    </div>
+                    <p className="graph-unread-preview-body">
+                      {hoveredUnreadPerson.unreadSummary ??
+                        "该人物档案刚同步了新材料，点击查看详情。"}
+                    </p>
+                    <span className="graph-unread-preview-hint">
+                      点击节点查看完整档案并标为已读
                     </span>
-                    <strong className="graph-unread-preview-name">
-                      {hoveredUnreadPerson.name}
-                    </strong>
-                    <span className="graph-unread-preview-time num-tabular">
-                      {formatUpdateTime(hoveredUnreadPerson.updatedAt)}
-                    </span>
-                  </div>
-                  <p className="graph-unread-preview-body">
-                    {hoveredUnreadPerson.unreadSummary ??
-                      "该人物档案刚同步了新材料，点击查看详情。"}
-                  </p>
-                  <span className="graph-unread-preview-hint">点击节点查看完整档案并标为已读</span>
-                </output>
-              )}
+                  </motion.output>
+                )}
+              </AnimatePresence>
             </div>
 
             <div className="graph-legend" aria-label="图谱图例">

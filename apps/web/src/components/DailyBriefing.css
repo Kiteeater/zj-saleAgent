@@ -98,17 +98,33 @@
   align-items: baseline;
   gap: 8px;
   cursor: pointer;
-  padding: 7px 2px;
+  padding: 7px 6px;
+  margin-inline: -4px;
+  border-radius: var(--radius-xs);
   color: var(--text-primary);
   list-style: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .daily-row summary::-webkit-details-marker {
   display: none;
 }
 
-.daily-row summary:hover {
-  color: var(--accent-solid);
+@media (hover: hover) and (pointer: fine) {
+  .daily-row summary:hover {
+    background: var(--bg-hover);
+    color: var(--accent-solid);
+  }
+
+  .daily-toggle:hover {
+    transform: translateY(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .daily-toggle:hover {
+    transform: none;
+  }
 }
 
 .daily-row-proj {

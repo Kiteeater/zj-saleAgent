@@ -72,7 +72,7 @@ const VERIFY_FILTER_LABELS: Record<VerifyFilter, string> = {
   conflict_noise: "冲突",
   redline: "红线",
   boundary: "边界",
-  asr: "纠偏",
+  asr: "错词",
 };
 
 const AUDIENCE_LABELS: Record<IsolatedDraftItem["audienceType"], string> = {
@@ -258,7 +258,7 @@ function ProjectsDirectoryView() {
             const hasMaterials = (stats?.materialCount ?? 0) > 0;
             const highConflictCount = stats?.highConflictCount ?? 0;
             const stageIndex = stats?.stageIndex ?? (hasMaterials ? 2 : 1);
-            const stageLabel = stats?.stageLabel ?? (hasMaterials ? "核实纠偏" : "初次摸底");
+            const stageLabel = stats?.stageLabel ?? (hasMaterials ? "核实需求" : "初次摸底");
             const readinessPct = stats?.readinessPct ?? (hasMaterials ? 24 : 10);
 
             return (
@@ -500,9 +500,9 @@ function DraftEditorPanel({
       if (res.policyBlocked) {
         setSaveFeedback({
           kind: "error",
-          text: `红线门禁已拦截：${res.violations.join("；")}`,
+          text: `触碰红线已拦下：${res.violations.join("；")}`,
         });
-        pushToast("error", "触发口径红线拦截，已阻止写入");
+        pushToast("error", "触碰沟通红线，未保存");
       } else {
         setSaveFeedback({ kind: "ok", text: "已保存修订" });
         pushToast("success", `已保存「${activeDraft.title}」修订`);
@@ -823,9 +823,9 @@ function VerificationSplitView() {
         title: c.field,
         preview: `${c.oldValue} → ${c.newValue}`,
         detailLines: [
-          { label: "旧口径", value: c.oldValue },
-          { label: "现口径", value: c.newValue },
-          { label: "裁决说明", value: c.explanation },
+          { label: "原先说法", value: c.oldValue },
+          { label: "最新核实", value: c.newValue },
+          { label: "原因说明", value: c.explanation },
         ],
         evidence: c.evidence,
       });
@@ -889,11 +889,11 @@ function VerificationSplitView() {
       items.push({
         id: `asr-${asr.wrongTerm}`,
         category: "asr",
-        badgeLabel: "转写纠偏",
+        badgeLabel: "错词纠正",
         badgeClass: "badge-neutral",
         title: `${asr.wrongTerm} → ${asr.correctTerm}`,
         preview: asr.context,
-        detailLines: [{ label: "纠偏背景", value: asr.context }],
+        detailLines: [{ label: "说明", value: asr.context }],
         evidence: asr.evidence,
       });
     }
@@ -955,7 +955,7 @@ function VerificationSplitView() {
           <p className="empty-state-title">尚未导入原始沟通记录</p>
           <p className="muted-copy">
             将录音转写、表格或微信记录交给 Agent
-            后，这里会统一汇总冲突、红线、边界与转写纠偏，并支持点击直达原文高亮。
+            后，这里会汇总冲突、红线、能力边界和错词纠正，点击就能高亮对应原话。
           </p>
           <button
             type="button"
@@ -1009,7 +1009,7 @@ function VerificationSplitView() {
               type="search"
               className="input"
               aria-label="筛选核查记录"
-              placeholder="筛选冲突、红线、能力或纠偏…"
+              placeholder="筛选冲突、红线、能力或错词…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -1813,7 +1813,7 @@ export function ProjectVaultView() {
         {truth && (
           <section className="paper-section">
             <div className="paper-section-head">
-              <h2 className="paper-h2">关键口径与纠偏</h2>
+              <h2 className="paper-h2">重点变化与红线</h2>
               {conflicts.length + crossNoise.length > 0 && (
                 <span className="section-count num-tabular">
                   {conflicts.length + crossNoise.length} 项
@@ -1871,7 +1871,7 @@ export function ProjectVaultView() {
                               c.severity === "high" ? "badge-danger" : "badge-warn"
                             }`}
                           >
-                            {c.severity === "high" ? "纠偏" : "更新"}
+                            {c.severity === "high" ? "冲突" : "更新"}
                           </span>
                           <span className="compact-row-title">{c.field}</span>
                           <span className="compact-row-hint">{c.newValue}</span>
@@ -1983,7 +1983,7 @@ export function ProjectVaultView() {
         {/* 6. Stakeholders Compact Roster + Collapsed Decision Chain */}
         <section className="paper-section">
           <div className="paper-section-head">
-            <h2 className="paper-h2">干系人</h2>
+            <h2 className="paper-h2">相关人员</h2>
             <div className="progress-head-badges">
               <span className="section-count num-tabular">{stakeholders.length} 人</span>
               {project?.id && (
@@ -2000,7 +2000,7 @@ export function ProjectVaultView() {
           </div>
 
           {stakeholders.length === 0 ? (
-            <p className="muted-copy">暂未识别到干系人。</p>
+            <p className="muted-copy">还没识别到相关人员。</p>
           ) : (
             <div className="stakeholder-roster-list">
               {stakeholders.map((st) => {
@@ -2122,7 +2122,7 @@ export function ProjectVaultView() {
           >
             <span className="knowledge-drawer-left">
               <BookOpen size={15} aria-hidden="true" />
-              <strong>术语纠偏与行业速查</strong>
+              <strong>错词纠正与行业速查</strong>
               <span className="badge badge-neutral num-tabular">{knowledgeCount} 条</span>
             </span>
             <span className="knowledge-drawer-cta">
@@ -2223,7 +2223,7 @@ export function ProjectVaultView() {
                     ) : (
                       <FileCode2 size={14} aria-hidden="true" />
                     )}
-                    <span>{isMarkdownMode ? "返回结构化视图" : "查看 Markdown 源码"}</span>
+                    <span>{isMarkdownMode ? "返回卡片视图" : "查看 Markdown 源码"}</span>
                   </button>
                 </AnimatedPopover>
               </div>
@@ -2461,7 +2461,7 @@ export function ProjectVaultView() {
                             </div>
                           ))
                         ) : (
-                          <p className="muted-copy">初始基线快照。</p>
+                          <p className="muted-copy">初始版本。</p>
                         )}
                       </div>
                     </AnimatedCollapse>

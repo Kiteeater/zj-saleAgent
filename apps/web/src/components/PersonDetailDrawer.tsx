@@ -140,7 +140,7 @@ export function PersonDetailDrawer() {
   };
 
   const titleName = isLocalOnly
-    ? (localPersonFallback?.name ?? "干系人")
+    ? (localPersonFallback?.name ?? "相关人员")
     : (selectedPerson?.name ?? "加载中…");
   const titleRole = isLocalOnly ? localPersonFallback?.roleType : selectedPerson?.roleType;
   const titleOrg = isLocalOnly ? localPersonFallback?.org : selectedPerson?.org;
@@ -330,7 +330,7 @@ export function PersonDetailDrawer() {
                           {localPersonFallback.projectName}
                         </span>
                       </div>
-                      <span className="linked-project-rel">本项目干系人</span>
+                      <span className="linked-project-rel">本项目人员</span>
                     </div>
                   </section>
                 )}
