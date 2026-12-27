@@ -131,7 +131,7 @@ async function runSuite(suite: SuiteName): Promise<void> {
   } = await import("../db/schema.js");
   const { and, eq } = await import("drizzle-orm");
   const { app } = await import("../app.js");
-  const { setArchiveExtractorForTest } = await import("../agent/archive-extractor.js");
+  const { setArchiveExtractorForTest } = await import("../agent/agents/archive-extractor.js");
   const { runScopedConversationTurn, setHarnessTurnResponderForTest } = await import(
     "../agent/conversation-service.js"
   );
@@ -147,9 +147,8 @@ async function runSuite(suite: SuiteName): Promise<void> {
     sanitizeHarnessInlineText,
     verifyAndFinalizeHarnessAnswer,
   } = await import("../agent/answer-verifier.js");
-  const { createVaultChatTools, setVaultChatResponderForTest } = await import(
-    "../agent/vault-chat-runner.js"
-  );
+  const { createVaultChatTools } = await import("../agent/tools/chat/registry.js");
+  const { setVaultChatResponderForTest } = await import("../agent/agents/vault-chat.js");
   const { processArchiveJob, subscribeArchiveJobEvents } = await import("../vault/archive-jobs.js");
   const {
     readMaterialSegmentContext,

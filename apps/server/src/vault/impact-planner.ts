@@ -5,7 +5,6 @@ import type {
   ArchiveExtractionOutput,
   ArchiveGroupCounts,
   ArchiveImpactPlan,
-  ArchivePlanItemStatus,
   ArchivePlanWaitReason,
   DeferCandidateOption,
   EvidenceQuote,

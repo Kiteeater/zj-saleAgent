@@ -6,9 +6,9 @@ import type {
   KnowledgeVault,
 } from "@cangting/shared";
 import { eq } from "drizzle-orm";
-import { verifyDraftsAgainstPolicy } from "../agent/cangting-skill.js";
 import { db } from "../db/index.js";
 import { peopleProfiles, personProjectMemberships, structuredFacts } from "../db/schema.js";
+import { verifyDraftsAgainstPolicy } from "./cangting-policy.js";
 import { attentionEnabled } from "./impact-planner.js";
 
 const secret = randomBytes(32);

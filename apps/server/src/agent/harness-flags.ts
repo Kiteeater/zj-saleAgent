@@ -8,7 +8,7 @@ import type {
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { projects, sourceMaterials, systemRuntimeFlags } from "../db/schema.js";
-import { getProjectCurrentRevisionId } from "../vault/publish-service.js";
+import { getProjectCurrentRevisionId } from "../vault/publish/queries.js";
 
 const ENV_MAP: Record<HarnessFeatureFlagKey, string> = {
   ah01_conversations: "AH01_CONVERSATIONS_ENABLED",

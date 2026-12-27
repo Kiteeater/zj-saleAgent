@@ -16,9 +16,9 @@ import {
   projects,
   vaultPublishRevisions,
 } from "../db/schema.js";
+import { verifyDraftsAgainstPolicy } from "../vault/cangting-policy.js";
 import { readMaterialSegmentContext, resolveScopedEvidence } from "../vault/derived-index.js";
-import { getProjectCurrentRevisionId } from "../vault/publish-service.js";
-import { CANGTING_HANDBOOK, verifyDraftsAgainstPolicy } from "./cangting-skill.js";
+import { getProjectCurrentRevisionId } from "../vault/publish/queries.js";
 import { type BoundTurnScope, getHarnessFeatureFlag } from "./harness-flags.js";
 
 const KNOWN_PART_TYPES = new Set([

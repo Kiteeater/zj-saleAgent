@@ -246,6 +246,24 @@ export async function runStepAVaultSuite(): Promise<boolean> {
       .all();
     const facts = buildDeterministicFactsWithAnchors(SCENE_C_INITIAL_VAULT, seedMaterials);
     const allAnchors = facts.flatMap((f) => f.anchors);
+    const { truthReconciliation, stakeholderProtocol, techBoundary, actionRoadmap } =
+      SCENE_C_INITIAL_VAULT;
+    const expectedEvidence = [
+      ...truthReconciliation.conflicts,
+      ...truthReconciliation.crossProjectNoise,
+      ...stakeholderProtocol.communicationRedlines,
+      ...techBoundary.capabilityItems,
+      ...techBoundary.asrCorrections,
+      ...actionRoadmap.actions,
+    ].flatMap((item) => item.evidence);
+    const evidenceKey = ({ materialId, quote }: { materialId: string; quote: string }) =>
+      JSON.stringify([materialId, quote]);
+    const expectedKeys = expectedEvidence.map(evidenceKey).sort();
+    const actualKeys = allAnchors.map(evidenceKey).sort();
+    const complete =
+      expectedKeys.length > 0 &&
+      expectedKeys.length === actualKeys.length &&
+      expectedKeys.every((key, i) => key === actualKeys[i]);
     const unmatched = allAnchors.filter(
       (a) =>
         !a.matched ||
@@ -258,10 +276,12 @@ export async function runStepAVaultSuite(): Promise<boolean> {
     check(
       "fact-anchor-100pct",
       "全部确定性事实引文（含省略号拼接引文）100% 精确锚定原文偏移与行号",
-      allAnchors.length >= 28 && unmatched.length === 0,
-      unmatched.length === 0
-        ? `${allAnchors.length}/${allAnchors.length} 条引文全部精确命中`
-        : `${unmatched.length}/${allAnchors.length} 未命中：${unmatched.map((u) => u.quote).join(" | ")}`,
+      complete && unmatched.length === 0,
+      !complete
+        ? `引文与样例不一致，预期 ${expectedKeys.length} 条，实际 ${actualKeys.length} 条`
+        : unmatched.length === 0
+          ? `${allAnchors.length}/${allAnchors.length} 条引文全部精确命中`
+          : `${unmatched.length}/${allAnchors.length} 未命中：${unmatched.map((u) => u.quote).join(" | ")}`,
     );
 
     // 7. HTTP GET /api/people/graph (global + scoped)

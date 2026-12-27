@@ -38,7 +38,7 @@ import {
   resolveScopedEvidence,
   searchMaterialMessages,
 } from "../vault/derived-index.js";
-import { getProjectCurrentRevisionId } from "../vault/publish-service.js";
+import { getProjectCurrentRevisionId } from "../vault/publish/queries.js";
 import {
   type DraftClaimCandidate,
   type DraftEvidenceCandidate,
@@ -61,11 +61,8 @@ import {
   releaseBoundTurnScope,
   resolveSingleProjectTurnScope,
 } from "./harness-flags.js";
-import {
-  type RuntimeLlmSettings,
-  bootHarnessContext,
-  resolveLlmSettings,
-} from "./harness-runner.js";
+import { bootHarnessContext } from "./runtime/context.js";
+import { type RuntimeLlmSettings, resolveLlmSettings } from "./runtime/settings.js";
 
 function toLosslessJson(value: unknown): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue;

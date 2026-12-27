@@ -9,7 +9,7 @@ import type {
 } from "@cangting/shared";
 import type Database from "better-sqlite3";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { CANGTING_HANDBOOK } from "../agent/cangting-skill.js";
+
 import { type BoundTurnScope, getHarnessFeatureFlag } from "../agent/harness-flags.js";
 import { db, getVaultDir, sqlite } from "../db/index.js";
 import {
@@ -21,13 +21,10 @@ import {
   structuredFacts,
   vaultNotes,
 } from "../db/schema.js";
+import { CANGTING_HANDBOOK } from "./cangting-policy.js";
 import { extractMaterialSegments, mapNormalizedSpanToRaw } from "./file-parser.js";
-import {
-  assertNoSymlinkEscape,
-  getProjectCurrentRevisionId,
-  isReservedInternalVaultPath,
-  sha256Hex,
-} from "./publish-service.js";
+import { getProjectCurrentRevisionId } from "./publish/queries.js";
+import { assertNoSymlinkEscape, isReservedInternalVaultPath, sha256Hex } from "./storage/files.js";
 
 export interface Fts5CapabilityReport {
   fts5Available: boolean;

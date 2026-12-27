@@ -28,7 +28,9 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { verifyDraftsAgainstPolicy } from "./agent/cangting-skill.js";
+import { askVaultAdvisor } from "./agent/agents/advisor.js";
+import { runKnowledgeVaultAgent } from "./agent/agents/vault-builder.js";
+import { runVaultChatTurn } from "./agent/agents/vault-chat.js";
 import {
   createConversation,
   getConversationMessages,
@@ -36,18 +38,13 @@ import {
   mapStoredChatMessageRow,
   runScopedConversationTurn,
 } from "./agent/conversation-service.js";
-import { computeVaultDiff } from "./agent/diff-engine.js";
+import { resolveLlmSettings } from "./agent/runtime/settings.js";
+
 import {
   getHarnessFeatureFlag,
   resolveOperatorContext,
   resolveSingleProjectTurnScope,
 } from "./agent/harness-flags.js";
-import {
-  askVaultAdvisor,
-  resolveLlmSettings,
-  runKnowledgeVaultAgent,
-} from "./agent/harness-runner.js";
-import { looksLikeRawMaterialPaste, runVaultChatTurn } from "./agent/vault-chat-runner.js";
 import { allowed, handleAttention } from "./attention.js";
 import { briefingWindow, dailyBriefing } from "./daily-briefing.js";
 import { db, ensureTables, sqlite } from "./db/index.js";
@@ -63,7 +60,7 @@ import {
   sourceMaterials,
   vaultRevisions,
 } from "./db/schema.js";
-import { persistVaultCards, seedSceneC } from "./db/seed.js";
+import { seedSceneC } from "./db/seed.js";
 import {
   cancelArchiveJob,
   confirmArchiveJob,
@@ -75,9 +72,11 @@ import {
   submitArchiveJob,
   subscribeArchiveJobEvents,
 } from "./vault/archive-jobs.js";
+import { persistVaultCards } from "./vault/cards.js";
 import { prepareContact } from "./vault/contact-prep.js";
 import { decisionRoutes } from "./vault/decision-chain.js";
 import { syncMaterialSegmentsForProject } from "./vault/derived-index.js";
+import { computeVaultDiff } from "./vault/diff-engine.js";
 import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { attentionEnabled } from "./vault/impact-planner.js";

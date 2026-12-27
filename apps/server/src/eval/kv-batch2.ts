@@ -164,10 +164,8 @@ async function main() {
   const {
     archiveJobAttachments,
     archiveJobDecisions,
-    archiveJobEvents,
     archiveJobs,
     migrationReplayLogs,
-    peopleProfiles,
     projects,
     rawMaterials,
     rawMaterialSources,
@@ -178,13 +176,17 @@ async function main() {
   } = await import("../db/schema.js");
   const { eq } = await import("drizzle-orm");
   const { app } = await import("../app.js");
-  const { setArchiveExtractorForTest } = await import("../agent/archive-extractor.js");
-  const { createVaultChatTools, setVaultChatResponderForTest } = await import(
-    "../agent/vault-chat-runner.js"
-  );
-  const { processArchiveJob, takeoverExpiredArchiveJobs } = await import(
-    "../vault/archive-jobs.js"
-  );
+  const { setArchiveExtractorForTest } = await import("../agent/agents/archive-extractor.js");
+  const { createVaultChatTools } = await import("../agent/tools/chat/registry.js");
+  const { setVaultChatResponderForTest } = await import("../agent/agents/vault-chat.js");
+  const {
+    processArchiveJob,
+    takeoverExpiredArchiveJobs,
+    getArchiveJob,
+    scheduleArchiveWorker,
+    subscribeArchiveJobEvents,
+    waitForArchiveWorkerIdle,
+  } = await import("../vault/archive-jobs.js");
   const { evaluateFts5TrigramCapabilities, rebuildDerivedIndexes } = await import(
     "../vault/derived-index.js"
   );
@@ -531,12 +533,29 @@ async function main() {
       assert.equal(firstTry?.status, "queued");
       assert.equal(firstTry?.attempts, 1);
       assert.ok((firstTry?.nextRunAt ?? 0) > Date.now());
-      db.update(archiveJobs)
-        .set({ nextRunAt: Date.now() - 1 })
-        .where(eq(archiveJobs.id, rateTaskId))
-        .run();
-      const secondTry = await processArchiveJob(rateTaskId);
+      let successes = 0;
+      let unsubscribe: (() => void) | undefined;
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          unsubscribe = subscribeArchiveJobEvents(rateTaskId, (event) => {
+            if (event.eventType === "succeeded") {
+              successes++;
+              resolve();
+            }
+          });
+          timeout = setTimeout(() => reject(new Error("归档队列未按时重试")), 5000);
+          scheduleArchiveWorker();
+        });
+        await waitForArchiveWorkerIdle();
+      } finally {
+        clearTimeout(timeout);
+        unsubscribe?.();
+      }
+      const secondTry = getArchiveJob(proj1Id, rateTaskId);
       assert.equal(secondTry?.status, "succeeded");
+      assert.equal(secondTry?.attempts, 2);
+      assert.equal(successes, 1);
       assert.equal(rateCalls, 2);
     });
 
@@ -1248,13 +1267,58 @@ async function main() {
       const p1Row = db.select().from(projects).where(eq(projects.id, proj1Id)).get();
       const p2Note = db.select().from(vaultNotes).where(eq(vaultNotes.projectId, proj2Id)).get();
       assert.ok(p1Row && p2Note);
-      const tools = createVaultChatTools({
+      const { createSalesDomainTools } = await import("../agent/tools/builder/registry.js");
+      const { createArchiveExtractionTools } = await import("../agent/tools/archive/registry.js");
+      const context = {
         project: p1Row,
-        readonlyOnly: true,
+        materials: [],
+        onTrace: () => {},
+      };
+      const builder = createSalesDomainTools({
+        ...context,
+        state: { policyViolationsIntercepted: 0, draftRevisionAttempts: 0, lastViolations: [] },
+      });
+      assert.deepEqual(
+        builder.map((tool) => tool.name),
+        [
+          "get_cangting_handbook",
+          "list_project_materials",
+          "commit_truth_and_stakeholders",
+          "commit_tech_and_roadmap",
+          "commit_and_verify_drafts",
+        ],
+      );
+      const archive = createArchiveExtractionTools({ ...context, onCommitted: () => {} });
+      assert.deepEqual(
+        archive.map((tool) => tool.name),
+        ["get_cangting_handbook", "read_archive_input", "commit_archive_extraction"],
+      );
+      const chat = {
+        project: p1Row,
         onTrace: () => {},
         onNoteChange: () => {},
         onPeopleChange: () => {},
-      });
+      };
+      const tools = createVaultChatTools({ ...chat, readonlyOnly: true });
+      const readNames = [
+        "vault_list",
+        "vault_search",
+        "vault_query_facts",
+        "vault_cite_evidence",
+        "vault_read",
+      ];
+      assert.deepEqual(
+        tools.map((tool) => tool.name),
+        [...readNames, "explainImpact"],
+      );
+      assert.deepEqual(
+        createVaultChatTools(chat).map((tool) => tool.name),
+        [...readNames, "explainImpact"],
+      );
+      assert.deepEqual(
+        createVaultChatTools({ ...chat, readonlyOnly: false }).map((tool) => tool.name),
+        [...readNames, "vault_patch_note", "vault_record_material_note"],
+      );
       const readTool = tools.find((t) => t.name === "vault_read");
       assert.ok(readTool);
       const readResult = (await readTool.execute({ pathOrMaterialId: p2Note.path }, {

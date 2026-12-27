@@ -3,8 +3,8 @@ import type {
   KnowledgeVault,
   StakeholderProtocolPayload,
 } from "@cangting/shared";
-import { verifyDraftsAgainstPolicy } from "../agent/cangting-skill.js";
 import type { MaterialRow } from "../db/schema.js";
+import { verifyDraftsAgainstPolicy } from "../vault/cangting-policy.js";
 
 export interface EvalAssertionResult {
   id: string;

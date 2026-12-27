@@ -2,10 +2,11 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import type { AgentTraceEvent, KnowledgeVault } from "@cangting/shared";
-import { computeVaultDiff } from "../agent/diff-engine.js";
-import { resolveLlmSettings, runKnowledgeVaultAgent } from "../agent/harness-runner.js";
+import { runKnowledgeVaultAgent } from "../agent/agents/vault-builder.js";
+import { resolveLlmSettings } from "../agent/runtime/settings.js";
 import type { MaterialRow, ProjectRow } from "../db/schema.js";
 import { SCENE_C_INITIAL_VAULT, SCENE_C_MATERIALS, SCENE_C_PROJECT } from "../db/seed-data.js";
+import { computeVaultDiff } from "../vault/diff-engine.js";
 import { runSinglePromptBaseline } from "./baseline.js";
 import {
   SCENE_C_MUTATIONS,
