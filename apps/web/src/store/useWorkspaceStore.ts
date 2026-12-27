@@ -25,6 +25,7 @@ import type {
   VaultNoteMeta,
   VaultSearchHit,
 } from "@cangting/shared";
+import { toast } from "sonner";
 import { create } from "zustand";
 import {
   type LlmOverrideConfig,
@@ -572,12 +573,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   pushToast: (kind, text) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === "success") {
+      toast.success(text, { id });
+    } else if (kind === "error") {
+      toast.error(text, { id });
+    } else if (kind === "warn") {
+      toast.warning(text, { id });
+    } else {
+      toast.info(text, { id });
+    }
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, text }] }));
     window.setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 3600);
   },
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  dismissToast: (id) => {
+    toast.dismiss(id);
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
   setActiveNav: (nav) => {
     const prevNav = get().activeNav;
     const prevSubView = get().projectsSubView;

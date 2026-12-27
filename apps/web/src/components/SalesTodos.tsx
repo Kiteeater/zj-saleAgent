@@ -1,9 +1,11 @@
 import { type ActionRoadmapPayload, ActionSideSchema, actionDate } from "@cangting/shared";
 import { ArrowUpRight, Check, Pencil, RefreshCw } from "lucide-react";
+import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { apiClient } from "../lib/api";
 import { cleanActionTitle } from "../lib/projectProgress";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AnimatedCollapse, SPRING_PILL } from "./MotionPrimitives";
 import "./sales-todos.css";
 
 type Action = ActionRoadmapPayload["actions"][number];
@@ -210,10 +212,18 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
                 type="button"
                 role="tab"
                 aria-selected={status === x}
-                className={`seg-tab ${status === x ? "seg-tab--active" : ""}`}
+                className={`seg-tab has-motion-pill ${status === x ? "seg-tab--active" : ""}`}
                 onClick={() => setStatus(x)}
               >
-                {x}
+                {status === x && (
+                  <motion.span
+                    layoutId="todos-status-pill"
+                    className="seg-tab-pill"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="seg-tab-content">{x}</span>
               </button>
             ))}
           </div>
@@ -337,14 +347,14 @@ export function SalesTodos({ modelReady: _modelReady }: { modelReady: boolean })
                       </div>
                     </div>
 
-                    {editing === id && (
+                    <AnimatedCollapse open={editing === id}>
                       <Editor
                         action={a}
                         save={(patch) => void update(row, patch)}
                         cancel={() => setEditing("")}
                         busy={busy}
                       />
-                    )}
+                    </AnimatedCollapse>
 
                     {(a.details || a.evidence.length > 0) && (
                       <details className="todo-evidence-details">

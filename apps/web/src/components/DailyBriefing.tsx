@@ -2,7 +2,6 @@ import type { dailyBriefing } from "@cangting/server/src/daily-briefing";
 import {
   AlarmClock,
   ArrowUpRight,
-  ChevronDown,
   ChevronRight,
   FileText,
   History,
@@ -12,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AnimatedCollapse, AnimatedNumber } from "./MotionPrimitives";
 import "./DailyBriefing.css";
 
 type Report = ReturnType<typeof dailyBriefing>;
@@ -116,17 +116,29 @@ export function DailyBriefing() {
           <span className="daily-toggle-title">今日简报</span>
           {!open && data && (
             <span className="daily-pills num-tabular">
-              {urgentCount > 0 && <span className="badge badge-danger">紧急 {urgentCount}</span>}
-              {followCount > 0 && <span className="badge badge-warn">跟进 {followCount}</span>}
-              {changeCount > 0 && <span className="badge badge-neutral">变化 {changeCount}</span>}
+              {urgentCount > 0 && (
+                <span className="badge badge-danger">
+                  紧急 <AnimatedNumber value={urgentCount} />
+                </span>
+              )}
+              {followCount > 0 && (
+                <span className="badge badge-warn">
+                  跟进 <AnimatedNumber value={followCount} />
+                </span>
+              )}
+              {changeCount > 0 && (
+                <span className="badge badge-neutral">
+                  变化 <AnimatedNumber value={changeCount} />
+                </span>
+              )}
               {scopedItems.length === 0 && <span className="daily-clean-tag">暂无异常</span>}
             </span>
           )}
-          {open ? (
-            <ChevronDown size={13} aria-hidden="true" />
-          ) : (
-            <ChevronRight size={13} aria-hidden="true" />
-          )}
+          <ChevronRight
+            size={13}
+            className={`chevron-rotatable ${open ? "is-open" : ""}`}
+            aria-hidden="true"
+          />
         </button>
 
         {open && (
@@ -136,13 +148,13 @@ export function DailyBriefing() {
             disabled={loading}
             onClick={() => refresh((v) => v + 1)}
           >
-            <RefreshCw size={12} aria-hidden="true" />
+            <RefreshCw size={12} className={loading ? "spin" : undefined} aria-hidden="true" />
             {loading ? "更新中" : "刷新"}
           </button>
         )}
       </div>
 
-      {open && (
+      <AnimatedCollapse open={open}>
         <div className="daily-body">
           {error && <output>{data ? "刷新失败，暂显示上次结果" : "读取失败，请重试"}</output>}
           {data && !scopedItems.length && <p className="muted-copy">暂无待跟进事项或昨日变化。</p>}
@@ -207,7 +219,7 @@ export function DailyBriefing() {
               );
             })}
         </div>
-      )}
+      </AnimatedCollapse>
     </section>
   );
 }

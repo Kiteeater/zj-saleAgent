@@ -18,9 +18,11 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
 import { DailyBriefing } from "./DailyBriefing";
+import { AnimatedCollapse, EASE_OUT } from "./MotionPrimitives";
 import { WikilinkText } from "./WikilinkText";
 
 const ACCEPTED_EXT = ".docx,.xlsx,.xls,.csv,.txt,.md";
@@ -60,15 +62,15 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        {open ? (
-          <ChevronDown size={13} aria-hidden="true" />
-        ) : (
-          <ChevronRight size={13} aria-hidden="true" />
-        )}
+        <ChevronRight
+          size={13}
+          className={`chevron-rotatable ${open ? "is-open" : ""}`}
+          aria-hidden="true"
+        />
         <span>执行步骤</span>
         <span className="num-tabular">({events.length})</span>
       </button>
-      {open && (
+      <AnimatedCollapse open={open}>
         <ul className="agent-trace-list">
           {events.map((ev, idx) => (
             <li key={`${ev.timestamp}-${idx}`} className="agent-trace-row">
@@ -99,7 +101,7 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
             </li>
           ))}
         </ul>
-      )}
+      </AnimatedCollapse>
     </div>
   );
 }
@@ -107,9 +109,14 @@ function TraceAccordion({ events }: { events: AgentTraceEvent[] }) {
 function AgentTurn({ message }: { message: ChatMessage }) {
   const { focusChatCitation, jumpToPerson, jumpToVaultNote } = useWorkspaceStore();
   const isUser = message.role === "user";
+  const reduced = useReducedMotion();
 
   return (
-    <article className={`agent-turn ${isUser ? "is-user" : "is-assistant"}`}>
+    <motion.article
+      className={`agent-turn ${isUser ? "is-user" : "is-assistant"}`}
+      initial={reduced ? { opacity: 0 } : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: EASE_OUT } }}
+    >
       <div className="agent-turn-meta">
         <span className="agent-turn-author">
           {!isUser && <Sparkles size={13} className="agent-turn-spark" aria-hidden="true" />}
@@ -191,7 +198,7 @@ function AgentTurn({ message }: { message: ChatMessage }) {
           ))}
         </div>
       )}
-    </article>
+    </motion.article>
   );
 }
 
@@ -238,7 +245,13 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
   };
 
   return (
-    <article className="archive-job-card" data-job-id={job.id} data-job-status={job.status}>
+    <motion.article
+      className="archive-job-card"
+      data-job-id={job.id}
+      data-job-status={job.status}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0, transition: { duration: 0.22, ease: EASE_OUT } }}
+    >
       <div className="archive-job-head">
         <div className="archive-job-title-row">
           {meta.active ? (
@@ -479,16 +492,16 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
             aria-expanded={eventsOpen}
             onClick={() => setEventsOpen((v) => !v)}
           >
-            {eventsOpen ? (
-              <ChevronDown size={13} aria-hidden="true" />
-            ) : (
-              <ChevronRight size={13} aria-hidden="true" />
-            )}
+            <ChevronRight
+              size={13}
+              className={`chevron-rotatable ${eventsOpen ? "is-open" : ""}`}
+              aria-hidden="true"
+            />
             <Clock size={12} aria-hidden="true" />
             <span>后台任务事件流</span>
             <span className="num-tabular">({events.length} 条)</span>
           </button>
-          {eventsOpen && (
+          <AnimatedCollapse open={eventsOpen}>
             <ul className="archive-job-events">
               {events.map((ev) => (
                 <li key={`${ev.taskId}-${ev.seq}`} className="archive-job-event-row">
@@ -502,10 +515,10 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
                 </li>
               ))}
             </ul>
-          )}
+          </AnimatedCollapse>
         </div>
       )}
-    </article>
+    </motion.article>
   );
 }
 
@@ -721,9 +734,6 @@ export function AgentChatView() {
                   <span>
                     <strong>{activeProjectMeta.stats.pendingActionCount ?? 0}</strong> 待办
                   </span>
-                  <span className={activeProjectMeta.stats.missingParamCount ? "is-warn" : ""}>
-                    <strong>{activeProjectMeta.stats.missingParamCount ?? 0}</strong> 缺参
-                  </span>
                   <span className={activeProjectMeta.stats.highConflictCount ? "is-danger" : ""}>
                     <strong>{activeProjectMeta.stats.highConflictCount ?? 0}</strong> 冲突
                   </span>
@@ -927,11 +937,11 @@ export function AgentChatView() {
                     className="prompt-chip"
                     onClick={() =>
                       setInputText(
-                        "水深已由吕师傅确认为 11–12 米，请标记缺失参数并更新给研发的草稿",
+                        "水深已由吕师傅确认为 11–12 米，请同步更新项目记录与给研发的草稿",
                       )
                     }
                   >
-                    补水深并改研发草稿
+                    同步水深并改研发草稿
                   </button>
                 </>
               ) : (
@@ -939,9 +949,9 @@ export function AgentChatView() {
                   <button
                     type="button"
                     className="prompt-chip"
-                    onClick={() => setInputText("帮我总结这个项目当前的推进卡点与缺失信息")}
+                    onClick={() => setInputText("帮我总结这个项目当前的推进重点与风险冲突")}
                   >
-                    当前卡点与缺参
+                    推进重点与风险
                   </button>
                   <button
                     type="button"
@@ -964,12 +974,19 @@ export function AgentChatView() {
             onDragLeave={() => setDragActive(false)}
             onDrop={handleDrop}
           >
-            {dragActive && (
-              <div className="drop-overlay">
-                <Upload size={22} aria-hidden="true" />
-                <span>松开导入文件</span>
-              </div>
-            )}
+            <AnimatePresence>
+              {dragActive && (
+                <motion.div
+                  className="drop-overlay"
+                  initial={{ opacity: 0, scale: 0.98 }}
+                  animate={{ opacity: 1, scale: 1, transition: { duration: 0.16, ease: EASE_OUT } }}
+                  exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.12, ease: EASE_OUT } }}
+                >
+                  <Upload size={22} aria-hidden="true" />
+                  <span>松开导入文件</span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {stagedFiles.length > 0 && (
               <div className="staged-files-row">

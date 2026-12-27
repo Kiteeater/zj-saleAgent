@@ -1,7 +1,6 @@
 import {
   type ActionRoadmapPayload,
   type ChatCitationItem,
-  type TechBoundaryPayload,
   type TruthReconciliationPayload,
   actionDate,
 } from "@cangting/shared";
@@ -145,11 +144,7 @@ export function dailyBriefing({
     .where(
       and(
         inArray(knowledgeCards.projectId, ids),
-        inArray(knowledgeCards.cardType, [
-          "action_roadmap",
-          "tech_boundary",
-          "truth_reconciliation",
-        ]),
+        inArray(knowledgeCards.cardType, ["action_roadmap", "truth_reconciliation"]),
       ),
     )
     .all();
@@ -186,16 +181,6 @@ export function dailyBriefing({
           todo ? a.id : undefined,
         );
       }
-    } else if (cardType === "tech_boundary") {
-      for (const p of (payload as TechBoundaryPayload).missingParameters)
-        add(
-          id,
-          3,
-          p.paramName,
-          `阻塞 · ${p.blockingStep}`,
-          [p.askWhom, p.whyCritical].join(" · "),
-          p.evidence,
-        );
     } else {
       for (const c of (payload as TruthReconciliationPayload).conflicts)
         if (c.severity === "high")
@@ -216,7 +201,7 @@ export function dailyBriefing({
       and(
         inArray(structuredFacts.projectId, ids),
         isNull(structuredFacts.supersededByFactId),
-        inArray(structuredFacts.category, ["confirmed_action", "missing_param", "conflict_ruling"]),
+        inArray(structuredFacts.category, ["confirmed_action", "conflict_ruling"]),
       ),
     )
     .all();
@@ -242,7 +227,7 @@ export function dailyBriefing({
       f.projectId,
       ["critical", "high"].includes(f.severity) ? 3 : 5,
       f.title,
-      action ? "已确认行动" : f.category === "missing_param" ? "待核参数" : "争议待核",
+      action ? "已确认行动" : "争议待核",
       f.statement,
       f.evidenceJson,
     );

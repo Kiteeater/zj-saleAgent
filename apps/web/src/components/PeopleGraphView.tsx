@@ -15,8 +15,10 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  Sparkles,
   UserCheck,
 } from "lucide-react";
+import { motion } from "motion/react";
 import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
@@ -26,6 +28,7 @@ import {
   useState,
 } from "react";
 import { useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AnimatedNumber, EASE_OUT, SPRING_PILL } from "./MotionPrimitives";
 
 const CANVAS_W = 1140;
 const CANVAS_H = 660;
@@ -105,6 +108,27 @@ function shortProjectName(name: string): string {
   return truncateText(name, 14);
 }
 
+function formatUpdateTime(ts: number): string {
+  if (!ts) return "刚刚更新";
+  const diffMs = Date.now() - ts;
+  if (diffMs >= 0 && diffMs < 60_000) return "刚刚更新";
+  if (diffMs >= 60_000 && diffMs < 3_600_000) {
+    return `${Math.floor(diffMs / 60_000)} 分钟前更新`;
+  }
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  ) {
+    return `今日 ${hh}:${mm} 更新`;
+  }
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm} 更新`;
+}
+
 interface BoxPosition {
   x: number; // center x
   y: number; // center y
@@ -120,6 +144,7 @@ interface TerritoryHalo {
   h: number;
   title: string;
   subtitle: string;
+  unreadCount?: number;
   tone: "owner" | "channel" | "alert" | "neutral" | "cluster-0" | "cluster-1" | "cluster-2";
   clickableProjectId?: string;
 }
@@ -175,6 +200,9 @@ function computeDualModeLayout(params: {
 
     // 1. Left Territory: Owner Faction (Stacked by authority: Decision top -> Ops bottom)
     if (ownerDecisions.length > 0 || ownerOps.length > 0) {
+      const ownerUnreadCount = [...ownerDecisions, ...ownerOps].filter(
+        (p) => p.hasUnreadUpdate,
+      ).length;
       halos.push({
         id: "halo-owner",
         x: ownerZoneX,
@@ -183,6 +211,7 @@ function computeDualModeLayout(params: {
         h: 530,
         title: "业主方",
         subtitle: "",
+        unreadCount: ownerUnreadCount,
         tone: "owner",
       });
 
@@ -229,6 +258,7 @@ function computeDualModeLayout(params: {
       const rightH = crossProjNodes.length > 0 ? 275 : 530;
       const rightCx = rightX + rightW / 2;
       const hasChannel = channelOrInternal.some((p) => p.roleType === "channel_partner");
+      const channelUnreadCount = channelOrInternal.filter((p) => p.hasUnreadUpdate).length;
       halos.push({
         id: "halo-channel",
         x: rightX,
@@ -237,6 +267,7 @@ function computeDualModeLayout(params: {
         h: rightH,
         title: hasChannel ? "渠道代理" : "内部协同",
         subtitle: "",
+        unreadCount: channelUnreadCount,
         tone: "channel",
       });
 
@@ -341,6 +372,7 @@ function computeDualModeLayout(params: {
       const members = (projectPeopleMap.get(pn.projectId) ?? []).sort(
         (a, b) => (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9),
       );
+      const clusterUnreadCount = members.filter((m) => m.hasUnreadUpdate).length;
 
       halos.push({
         id: `galaxy-halo-${pn.projectId}`,
@@ -350,6 +382,7 @@ function computeDualModeLayout(params: {
         h: spec.h,
         title: `${pn.code} · ${shortProjectName(pn.name)}`,
         subtitle: "",
+        unreadCount: clusterUnreadCount,
         tone: spec.tone,
         clickableProjectId: pn.projectId,
       });
@@ -399,6 +432,7 @@ function computeDualModeLayout(params: {
       const members = (projectPeopleMap.get(pn.projectId) ?? []).sort(
         (a, b) => (ROLE_PRIORITY[a.roleType] ?? 9) - (ROLE_PRIORITY[b.roleType] ?? 9),
       );
+      const clusterUnreadCount = members.filter((m) => m.hasUnreadUpdate).length;
       const tone = CLUSTER_PALETTES[idx % CLUSTER_PALETTES.length];
       halos.push({
         id: `galaxy-halo-${pn.projectId}`,
@@ -408,6 +442,7 @@ function computeDualModeLayout(params: {
         h: cellH,
         title: `${pn.code} · ${shortProjectName(pn.name)}`,
         subtitle: "",
+        unreadCount: clusterUnreadCount,
         tone: `cluster-${idx % 3}` as TerritoryHalo["tone"],
         clickableProjectId: pn.projectId,
       });
@@ -612,6 +647,20 @@ export function PeopleGraphView() {
     });
   }, [people]);
 
+  const unreadPeople = useMemo(
+    () =>
+      people
+        .filter((p) => p.hasUnreadUpdate)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)),
+    [people],
+  );
+
+  const hoveredUnreadPerson = useMemo(() => {
+    if (!hoveredNodeId || isPanning) return null;
+    const found = people.find((p) => p.id === hoveredNodeId);
+    return found?.hasUnreadUpdate ? found : null;
+  }, [hoveredNodeId, isPanning, people]);
+
   const handleCanvasPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (e.button !== 0) return;
     const target = e.target as Element;
@@ -702,17 +751,22 @@ export function PeopleGraphView() {
                 void setGraphFilters({ roleType: "", onlyUnread: false, onlyAlert: false })
               }
             >
-              全部 {stats.totalPeople}
+              全部 <AnimatedNumber value={stats.totalPeople} />
             </button>
 
             <button
               type="button"
-              className={`chip chip-unread ${graphFilters.onlyUnread ? "active" : ""}`}
+              className={`chip chip-unread ${stats.unreadCount > 0 ? "has-count" : ""} ${
+                graphFilters.onlyUnread ? "active" : ""
+              }`}
               aria-pressed={graphFilters.onlyUnread}
               onClick={() => void setGraphFilters({ onlyUnread: !graphFilters.onlyUnread })}
             >
-              <span className="dot-indicator dot-blue" aria-hidden="true" />
-              新动态 {stats.unreadCount}
+              <span
+                className={`dot-indicator dot-blue ${stats.unreadCount > 0 ? "is-pulsing" : ""}`}
+                aria-hidden="true"
+              />
+              新信息 <AnimatedNumber value={stats.unreadCount} />
             </button>
 
             <button
@@ -722,7 +776,7 @@ export function PeopleGraphView() {
               onClick={() => void setGraphFilters({ onlyAlert: !graphFilters.onlyAlert })}
             >
               <span className="dot-indicator dot-red" aria-hidden="true" />
-              红线 {stats.redlineAlertCount}
+              红线 <AnimatedNumber value={stats.redlineAlertCount} />
             </button>
           </div>
 
@@ -742,25 +796,45 @@ export function PeopleGraphView() {
             <fieldset className="seg-group fieldset-bare" aria-label="人物展示模式">
               <button
                 type="button"
-                className={`seg-tab ${viewMode === "graph" ? "seg-tab--active" : ""}`}
+                className={`seg-tab has-motion-pill ${viewMode === "graph" ? "seg-tab--active" : ""}`}
                 aria-pressed={viewMode === "graph"}
                 onClick={() => setViewMode("graph")}
               >
-                <Network size={13} aria-hidden="true" />
-                图谱
+                {viewMode === "graph" && (
+                  <motion.span
+                    layoutId="people-view-pill"
+                    className="seg-tab-pill"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="seg-tab-content">
+                  <Network size={13} aria-hidden="true" />
+                  图谱
+                </span>
               </button>
               <button
                 type="button"
-                className={`seg-tab ${viewMode === "cards" ? "seg-tab--active" : ""}`}
+                className={`seg-tab has-motion-pill ${viewMode === "cards" ? "seg-tab--active" : ""}`}
                 aria-pressed={viewMode === "cards"}
                 onClick={() => setViewMode("cards")}
               >
-                <LayoutGrid size={13} aria-hidden="true" />
-                列表
+                {viewMode === "cards" && (
+                  <motion.span
+                    layoutId="people-view-pill"
+                    className="seg-tab-pill"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
+                <span className="seg-tab-content">
+                  <LayoutGrid size={13} aria-hidden="true" />
+                  列表
+                </span>
               </button>
             </fieldset>
 
-            {stats.unreadCount > 0 && (
+            {stats.unreadCount > 0 && unreadPeople.length === 0 && (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm"
@@ -773,8 +847,64 @@ export function PeopleGraphView() {
           </div>
         </div>
 
+        {unreadPeople.length > 0 && (
+          <section className="people-unread-bar" aria-label="人物新信息更新提醒">
+            <div className="people-unread-bar-left">
+              <span className="people-unread-bar-label">
+                <span className="unread-pulse-dot" aria-hidden="true" />
+                <strong>{unreadPeople.length} 位人物有新信息更新</strong>
+              </span>
+              <div className="people-unread-bar-chips">
+                {unreadPeople.map((person) => {
+                  const isActive = selectedPersonId === person.id;
+                  return (
+                    <button
+                      key={person.id}
+                      type="button"
+                      className={`unread-jump-chip ${isActive ? "is-active" : ""}`}
+                      title={person.unreadSummary ?? `${person.name} 有新信息更新，点击查看`}
+                      onMouseEnter={() => setHoveredNodeId(person.id)}
+                      onMouseLeave={() => setHoveredNodeId(null)}
+                      onClick={() => void selectPerson(person.id)}
+                    >
+                      <span className="unread-jump-name">{person.name}</span>
+                      {person.unreadSummary && (
+                        <span className="unread-jump-snippet">
+                          {truncateText(person.unreadSummary, 14)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="people-unread-bar-actions">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm people-unread-bar-btn"
+                onClick={() => void setGraphFilters({ onlyUnread: !graphFilters.onlyUnread })}
+              >
+                {graphFilters.onlyUnread ? "显示全部" : "仅看更新"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm people-unread-bar-btn"
+                onClick={() => void markAllRead()}
+              >
+                <CheckCheck size={13} aria-hidden="true" />
+                全部标为已读
+              </button>
+            </div>
+          </section>
+        )}
+
         {viewMode === "cards" ? (
-          <div className="people-cards-scroll">
+          <motion.div
+            className="people-cards-scroll"
+            key="people-cards"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0, transition: { duration: 0.2, ease: EASE_OUT } }}
+          >
             <div className="people-directory-grid">
               {sortedCardsPeople.map((person) => {
                 const selected = selectedPersonId === person.id;
@@ -782,8 +912,8 @@ export function PeopleGraphView() {
                   <article
                     key={person.id}
                     className={`directory-person-card ${selected ? "is-selected" : ""} ${
-                      person.hasRedlineAlert ? "has-alert" : ""
-                    }`}
+                      person.hasUnreadUpdate ? "has-unread" : ""
+                    } ${person.hasRedlineAlert ? "has-alert" : ""}`}
                   >
                     <button
                       type="button"
@@ -798,7 +928,7 @@ export function PeopleGraphView() {
                         >
                           {getInitials(person.name)}
                           {person.hasUnreadUpdate && (
-                            <span className="node-unread-dot-sm" aria-hidden="true" />
+                            <span className="node-unread-dot-sm is-pulsing" aria-hidden="true" />
                           )}
                         </span>
                         <div className="directory-identity">
@@ -807,15 +937,31 @@ export function PeopleGraphView() {
                             <span className={`badge ${roleBadgeClass(person.roleType)}`}>
                               {ROLE_LABELS[person.roleType]}
                             </span>
+                            {person.hasUnreadUpdate && (
+                              <span className="badge badge-unread-solid">
+                                <span className="unread-pulse-dot-white" aria-hidden="true" />
+                                新信息
+                              </span>
+                            )}
                           </div>
                           <span className="muted-copy">{person.org}</span>
                         </div>
                       </div>
 
-                      {person.hasUnreadUpdate && person.unreadSummary && (
+                      {person.hasUnreadUpdate && (
                         <div className="directory-unread-note">
-                          <span className="dot-indicator dot-blue shrink-0" aria-hidden="true" />
-                          <span>{person.unreadSummary}</span>
+                          <div className="directory-unread-head">
+                            <span className="directory-unread-title">
+                              <Sparkles size={12} aria-hidden="true" />
+                              新信息更新
+                            </span>
+                            <span className="directory-unread-time num-tabular">
+                              {formatUpdateTime(person.updatedAt)}
+                            </span>
+                          </div>
+                          <p className="directory-unread-summary">
+                            {person.unreadSummary ?? "该人物档案刚同步了新材料，点击查阅详情。"}
+                          </p>
                         </div>
                       )}
 
@@ -877,7 +1023,7 @@ export function PeopleGraphView() {
                 </div>
               )}
             </div>
-          </div>
+          </motion.div>
         ) : (
           <div className="graph-canvas-wrap">
             {/* Floating zoom / fit controls */}
@@ -1039,14 +1185,34 @@ export function PeopleGraphView() {
                           <text x={halo.x + 16} y={halo.y + 24} className="svg-halo-title">
                             {halo.title}
                           </text>
-                          <text
-                            x={halo.x + halo.w - 16}
-                            y={halo.y + 24}
-                            textAnchor="end"
-                            className="svg-halo-sub"
-                          >
-                            {halo.subtitle}
-                          </text>
+                          {halo.unreadCount && halo.unreadCount > 0 ? (
+                            <g
+                              className="svg-halo-unread-pill"
+                              transform={`translate(${halo.x + halo.w - 14}, ${halo.y + 10})`}
+                            >
+                              <rect
+                                x={-82}
+                                y={0}
+                                width={82}
+                                height={20}
+                                rx={10}
+                                className="svg-halo-unread-bg"
+                              />
+                              <circle cx={-71} cy={10} r={3} className="svg-halo-unread-dot" />
+                              <text x={-64} y={13.5} className="svg-halo-unread-text">
+                                {halo.unreadCount} 位有更新
+                              </text>
+                            </g>
+                          ) : (
+                            <text
+                              x={halo.x + halo.w - 16}
+                              y={halo.y + 24}
+                              textAnchor="end"
+                              className="svg-halo-sub"
+                            >
+                              {halo.subtitle}
+                            </text>
+                          )}
                         </g>
                       );
                     })}
@@ -1153,7 +1319,7 @@ export function PeopleGraphView() {
                       const subCopy = pn.isCrossProject
                         ? "串台项目 · 点击切换"
                         : matchedProj?.stats?.stageLabel
-                          ? `${matchedProj.stats.stageLabel} · 待补 ${matchedProj.stats.missingParamCount ?? 0}`
+                          ? `${matchedProj.stats.stageLabel} · 待办 ${matchedProj.stats.pendingActionCount ?? 0}`
                           : "点击查看项目详情";
 
                       return (
@@ -1249,10 +1415,10 @@ export function PeopleGraphView() {
                       const top = box.y - box.h / 2;
                       const roleLabel = ROLE_LABELS[person.roleType];
                       const rolePillW = roleLabel.length * 10.5 + 14;
-                      const subLine =
-                        person.hasUnreadUpdate && person.unreadSummary
-                          ? truncateText(person.unreadSummary, 13.2)
-                          : truncateText(person.org || person.stance, 13.2);
+                      const unreadSnippet = person.unreadSummary
+                        ? truncateText(person.unreadSummary, 11.4)
+                        : "有新信息待查阅";
+                      const subLine = truncateText(person.org || person.stance, 13.2);
 
                       return (
                         <g
@@ -1264,7 +1430,9 @@ export function PeopleGraphView() {
                           data-person-id={person.id}
                           aria-pressed={isSelected}
                           aria-label={`${person.name}（${roleLabel}，${person.org}）${
-                            person.hasUnreadUpdate ? "，有新动态" : ""
+                            person.hasUnreadUpdate
+                              ? `，有新信息更新：${person.unreadSummary ?? "请查阅详情"}`
+                              : ""
                           }${person.hasRedlineAlert ? "，涉口径红线" : ""}`}
                           className={[
                             "svg-person-card",
@@ -1291,6 +1459,18 @@ export function PeopleGraphView() {
                             }
                           }}
                         >
+                          {/* Soft cobalt outer halo for unread updates */}
+                          {person.hasUnreadUpdate && (
+                            <rect
+                              x={-3.5}
+                              y={-3.5}
+                              width={box.w + 7}
+                              height={box.h + 7}
+                              rx={16}
+                              className="svg-card-unread-halo"
+                            />
+                          )}
+
                           {/* Card Surface (full border, zero one-sided accent bar) */}
                           <rect
                             x={0}
@@ -1317,18 +1497,31 @@ export function PeopleGraphView() {
                             {getInitials(person.name)}
                           </text>
 
-                          {/* Unread Blue Dot on Avatar */}
+                          {/* Pulsing Unread Dot on Avatar */}
                           {person.hasUnreadUpdate && (
-                            <circle cx={44} cy={box.h / 2 - 14} r={5} className="svg-unread-dot" />
+                            <g className="svg-unread-beacon">
+                              <circle
+                                cx={44}
+                                cy={box.h / 2 - 14}
+                                r={8}
+                                className="svg-unread-ping"
+                              />
+                              <circle
+                                cx={44}
+                                cy={box.h / 2 - 14}
+                                r={5}
+                                className="svg-unread-dot"
+                              />
+                            </g>
                           )}
 
                           {/* Name + Role Pill */}
-                          <text x={58} y={27} className="svg-card-name">
+                          <text x={58} y={26} className="svg-card-name">
                             {truncateText(person.name, 6)}
                           </text>
                           <rect
                             x={box.w - rolePillW - 10}
-                            y={13}
+                            y={12}
                             width={rolePillW}
                             height={19}
                             rx={9.5}
@@ -1336,22 +1529,39 @@ export function PeopleGraphView() {
                           />
                           <text
                             x={box.w - rolePillW / 2 - 10}
-                            y={26}
+                            y={25}
                             textAnchor="middle"
                             className={`svg-role-text tone-${tone}`}
                           >
                             {roleLabel}
                           </text>
 
-                          {/* Subtitle (Org or latest unread summary) */}
-                          <text x={58} y={48} className="svg-card-sub">
-                            {subLine}
-                          </text>
+                          {/* Subtitle: Highlighted Update Strip vs Normal Org */}
+                          {person.hasUnreadUpdate ? (
+                            <g className="svg-unread-strip">
+                              <rect
+                                x={55}
+                                y={34}
+                                width={box.w - 65}
+                                height={20}
+                                rx={5}
+                                className="svg-unread-strip-bg"
+                              />
+                              <circle cx={63} cy={44} r={2.8} className="svg-unread-strip-dot" />
+                              <text x={70} y={47.5} className="svg-unread-strip-text">
+                                {unreadSnippet}
+                              </text>
+                            </g>
+                          ) : (
+                            <text x={58} y={48} className="svg-card-sub">
+                              {subLine}
+                            </text>
+                          )}
 
                           {/* Status Footer Line */}
                           <text
                             x={58}
-                            y={68}
+                            y={69}
                             className={`svg-card-foot ${
                               person.hasRedlineAlert
                                 ? "is-alert"
@@ -1366,19 +1576,64 @@ export function PeopleGraphView() {
                                 ? `含口径红线${person.mustNotMention.length > 0 ? ` · ${person.mustNotMention.length} 禁词` : ""}`
                                 : truncateText(person.stance, 12.8)}
                           </text>
+
+                          {/* Prominent Floating "新信息" Pill Badge on Card Top-Right Edge */}
+                          {person.hasUnreadUpdate && (
+                            <g
+                              className="svg-unread-badge"
+                              transform={`translate(${box.w - 64}, -10)`}
+                            >
+                              <rect
+                                x={0}
+                                y={0}
+                                width={56}
+                                height={20}
+                                rx={10}
+                                className="svg-unread-badge-bg"
+                              />
+                              <circle cx={11} cy={10} r={3} className="svg-unread-badge-dot" />
+                              <text x={18} y={13.5} className="svg-unread-badge-text">
+                                新信息
+                              </text>
+                            </g>
+                          )}
                         </g>
                       );
                     })}
                   </g>
                 </svg>
               )}
+
+              {hoveredUnreadPerson && (
+                <output className="graph-unread-preview" aria-live="polite">
+                  <div className="graph-unread-preview-head">
+                    <span className="badge badge-unread-solid">
+                      <span className="unread-pulse-dot-white" aria-hidden="true" />
+                      新信息更新
+                    </span>
+                    <strong className="graph-unread-preview-name">
+                      {hoveredUnreadPerson.name}
+                    </strong>
+                    <span className="graph-unread-preview-time num-tabular">
+                      {formatUpdateTime(hoveredUnreadPerson.updatedAt)}
+                    </span>
+                  </div>
+                  <p className="graph-unread-preview-body">
+                    {hoveredUnreadPerson.unreadSummary ??
+                      "该人物档案刚同步了新材料，点击查看详情。"}
+                  </p>
+                  <span className="graph-unread-preview-hint">点击节点查看完整档案并标为已读</span>
+                </output>
+              )}
             </div>
 
             <div className="graph-legend" aria-label="图谱图例">
               <div className="legend-group">
                 <span className="legend-item">
-                  <span className="dot-indicator dot-blue" aria-hidden="true" />
-                  新动态
+                  <span className="legend-unread-pill" aria-hidden="true">
+                    新信息
+                  </span>
+                  有新信息更新
                 </span>
                 <span className="legend-item">
                   <span className="dot-indicator dot-red" aria-hidden="true" />
@@ -1389,6 +1644,7 @@ export function PeopleGraphView() {
                   冲突 / 隔离
                 </span>
               </div>
+              <span className="legend-hint">悬停预览完整更新 · 点击节点查看档案</span>
             </div>
           </div>
         )}

@@ -1,5 +1,7 @@
 import { FolderKanban, ListChecks, Sparkles, Users } from "lucide-react";
+import { AnimatePresence, motion } from "motion/react";
 import { type ActiveNav, useWorkspaceStore } from "../store/useWorkspaceStore";
+import { AnimatedNumber, EASE_OUT, SPRING_PILL } from "./MotionPrimitives";
 
 const NAV_ITEMS: Array<{
   id: ActiveNav;
@@ -37,13 +39,38 @@ export function ObsidianRail() {
               title={item.desc}
               onClick={() => setActiveNav(item.id)}
             >
+              {active && (
+                <motion.span
+                  layoutId="rail-active-pill"
+                  className="rail-active-pill"
+                  transition={SPRING_PILL}
+                  aria-hidden="true"
+                />
+              )}
               <span className="rail-icon-wrap">
                 <Icon size={19} strokeWidth={active ? 2.1 : 1.75} aria-hidden="true" />
-                {item.id === "people" && unreadCount > 0 && (
-                  <span className="rail-badge-blue" aria-label={`${unreadCount} 位人物有新动态`}>
-                    {unreadCount}
-                  </span>
-                )}
+                <AnimatePresence>
+                  {item.id === "people" && unreadCount > 0 && (
+                    <motion.span
+                      key="unread-badge"
+                      className="rail-badge-blue"
+                      aria-label={`${unreadCount} 位人物有新动态`}
+                      initial={{ opacity: 0, scale: 0.7 }}
+                      animate={{
+                        opacity: 1,
+                        scale: 1,
+                        transition: { duration: 0.18, ease: EASE_OUT },
+                      }}
+                      exit={{
+                        opacity: 0,
+                        scale: 0.7,
+                        transition: { duration: 0.14, ease: EASE_OUT },
+                      }}
+                    >
+                      <AnimatedNumber value={unreadCount} />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
                 {item.id === "people" && unreadCount === 0 && redlineCount > 0 && (
                   <span
                     className="rail-dot-alert"

@@ -24,7 +24,6 @@ import {
   MapPin,
   MoreHorizontal,
   Network,
-  PencilLine,
   Play,
   Plus,
   RotateCcw,
@@ -35,6 +34,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type CheckRedlinesResponse, checkDraftRedlines, patchVaultNote } from "../lib/api";
 import {
@@ -54,6 +54,14 @@ import {
   useWorkspaceStore,
 } from "../store/useWorkspaceStore";
 import { DecisionChainView } from "./DecisionChainView";
+import {
+  AnimatedCollapse,
+  AnimatedModal,
+  AnimatedNumber,
+  AnimatedPopover,
+  EASE_OUT,
+  SPRING_PILL,
+} from "./MotionPrimitives";
 import { CapabilityBoundaryPanel, SalesTechKnowledgePanel } from "./ProjectReferencePanels";
 import { WikilinkText } from "./WikilinkText";
 
@@ -223,14 +231,6 @@ interface VerifyItem {
   evidence: EvidenceQuote[];
 }
 
-interface ResolvedParamUndo {
-  paramName: string;
-  whyCritical: string;
-  askWhom: string;
-  blockingStep: string;
-  confirmedValue?: string;
-}
-
 function ProjectsDirectoryView() {
   const { projectsList, openProjectDetail, setShowCreateProjectModal } = useWorkspaceStore();
 
@@ -253,20 +253,25 @@ function ProjectsDirectoryView() {
         </header>
 
         <div className="projects-dir-list">
-          {projectsList.map((item) => {
+          {projectsList.map((item, idx) => {
             const stats = item.stats;
             const hasMaterials = (stats?.materialCount ?? 0) > 0;
-            const missingCount = stats?.missingParamCount ?? stats?.blockerCount ?? 0;
             const highConflictCount = stats?.highConflictCount ?? 0;
             const stageIndex = stats?.stageIndex ?? (hasMaterials ? 2 : 1);
-            const stageLabel = stats?.stageLabel ?? (hasMaterials ? "纠偏补参" : "初次摸底");
+            const stageLabel = stats?.stageLabel ?? (hasMaterials ? "核实纠偏" : "初次摸底");
             const readinessPct = stats?.readinessPct ?? (hasMaterials ? 24 : 10);
 
             return (
-              <button
+              <motion.button
                 key={item.id}
                 type="button"
                 className="project-dir-card"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  transition: { duration: 0.24, delay: Math.min(idx * 0.04, 0.16), ease: EASE_OUT },
+                }}
                 onClick={() => void openProjectDetail(item.id, "overview")}
               >
                 <div className="project-dir-card-top">
@@ -311,17 +316,15 @@ function ProjectsDirectoryView() {
                       />
                     ))}
                   </div>
-                  <span className="dir-stage-pct num-tabular">{readinessPct}%</span>
+                  <span className="dir-stage-pct num-tabular">
+                    <AnimatedNumber value={readinessPct} suffix="%" />
+                  </span>
                 </div>
 
                 <div className="project-dir-foot">
                   {hasMaterials ? (
                     <div className="project-dir-counters num-tabular">
                       <span>待办 {stats?.pendingActionCount ?? 0}</span>
-                      <span className="project-dir-sep" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className={missingCount > 0 ? "is-warn" : ""}>缺参 {missingCount}</span>
                       {highConflictCount > 0 && (
                         <>
                           <span className="project-dir-sep" aria-hidden="true">
@@ -335,7 +338,7 @@ function ProjectsDirectoryView() {
                     <span className="project-dir-empty-hint">空项目 · 点击进入导入材料</span>
                   )}
                 </div>
-              </button>
+              </motion.button>
             );
           })}
         </div>
@@ -1230,8 +1233,6 @@ export function ProjectVaultView() {
     getDraftsCard,
     toggleActionItem,
     jumpToPerson,
-    loadProjectsList,
-    loadProject,
     loadVaultOverview,
     completeOnboardingStep,
     setActiveNav,
@@ -1247,10 +1248,6 @@ export function ProjectVaultView() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [expandedSnapId, setExpandedSnapId] = useState<string | null>(null);
   const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set());
-  const [fillingParamId, setFillingParamId] = useState<string | null>(null);
-  const [paramValueInput, setParamValueInput] = useState("");
-  const [submittingParam, setSubmittingParam] = useState(false);
-  const [lastResolvedUndo, setLastResolvedUndo] = useState<ResolvedParamUndo | null>(null);
   const [knowledgeExpanded, setKnowledgeExpanded] = useState(false);
   const [showCompletedActions, setShowCompletedActions] = useState(false);
   const [loadingDemoTranscript, setLoadingDemoTranscript] = useState(false);
@@ -1303,9 +1300,6 @@ export function ProjectVaultView() {
     setExpandedRowIds(new Set());
     setMoreOpen(false);
     setHistoryOpen(false);
-    setFillingParamId(null);
-    setParamValueInput("");
-    setLastResolvedUndo(null);
     setKnowledgeExpanded(false);
     setShowCompletedActions(false);
   }, [currentProjectId]);
@@ -1349,7 +1343,6 @@ export function ProjectVaultView() {
   }, [stakeholder]);
 
   const actions = roadmap?.actions ?? [];
-  const missingParams = tech?.missingParameters ?? [];
   const materialCount = vaultOverview?.materials.length ?? 0;
   const completedActionsCount = actions.filter((a) => a.completed).length;
 
@@ -1358,7 +1351,6 @@ export function ProjectVaultView() {
       computeProjectProgress({
         stageText: truth?.projectStage || project?.currentStage || "",
         materialCount,
-        missingCount: missingParams.length,
         totalActions: actions.length,
         completedActions: completedActionsCount,
       }),
@@ -1366,7 +1358,6 @@ export function ProjectVaultView() {
       truth?.projectStage,
       project?.currentStage,
       materialCount,
-      missingParams.length,
       actions.length,
       completedActionsCount,
     ],
@@ -1397,7 +1388,6 @@ export function ProjectVaultView() {
     materialCount === 0 &&
     (truth?.conflicts.length ?? 0) === 0 &&
     (tech?.capabilityItems.length ?? 0) === 0 &&
-    missingParams.length === 0 &&
     actions.length === 0;
 
   const draftCount = drafts?.drafts.length ?? 0;
@@ -1447,94 +1437,6 @@ export function ProjectVaultView() {
       });
     } finally {
       setRawSaving(false);
-    }
-  };
-
-  const handleConfirmMissingParam = async (mp: {
-    id: string;
-    paramName: string;
-    whyCritical: string;
-    askWhom: string;
-    blockingStep: string;
-  }) => {
-    setSubmittingParam(true);
-    try {
-      const confirmedValue = paramValueInput.trim();
-      const res = await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
-        path: currentPaths.background,
-        expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
-          ?.version,
-        structuredPatch: {
-          resolveMissingParam: confirmedValue
-            ? { paramName: mp.paramName, confirmedValue }
-            : mp.paramName,
-        },
-        reason: confirmedValue
-          ? `补齐关键参数「${mp.paramName}」：${confirmedValue}`
-          : `标记关键参数「${mp.paramName}」已确认`,
-      });
-
-      setFillingParamId(null);
-      setParamValueInput("");
-      setLastResolvedUndo(
-        res.resolvedParam ?? {
-          paramName: mp.paramName,
-          whyCritical: mp.whyCritical,
-          askWhom: mp.askWhom,
-          blockingStep: mp.blockingStep,
-          confirmedValue: confirmedValue || undefined,
-        },
-      );
-      completeOnboardingStep("resolvedParam");
-      pushToast(
-        "success",
-        confirmedValue
-          ? `已补齐「${mp.paramName}」：${confirmedValue}，进度条已更新`
-          : `已确认「${mp.paramName}」，进度条已更新`,
-      );
-      await Promise.all([
-        loadProjectsList(),
-        loadProject(project?.id ?? DEFAULT_PROJECT_ID),
-        loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
-        selectVaultNote(currentPaths.background, "structured"),
-      ]);
-    } catch (err) {
-      pushToast("error", err instanceof Error ? err.message : "补齐参数失败");
-    } finally {
-      setSubmittingParam(false);
-    }
-  };
-
-  const handleUndoResolvedParam = async () => {
-    if (!lastResolvedUndo) return;
-    const item = lastResolvedUndo;
-    setLastResolvedUndo(null);
-    try {
-      await patchVaultNote({
-        projectId: project?.id ?? DEFAULT_PROJECT_ID,
-        path: currentPaths.background,
-        expectedVersion: vaultOverview?.notes.find((n) => n.path === currentPaths.background)
-          ?.version,
-        structuredPatch: {
-          upsertMissingParam: {
-            paramName: item.paramName,
-            whyCritical: item.whyCritical,
-            askWhom: item.askWhom,
-            blockingStep: item.blockingStep,
-          },
-        },
-        reason: `撤销恢复待补参数「${item.paramName}」`,
-      });
-      pushToast("info", `已恢复待补参数「${item.paramName}」`);
-      await Promise.all([
-        loadProjectsList(),
-        loadProject(project?.id ?? DEFAULT_PROJECT_ID),
-        loadVaultOverview(project?.id ?? DEFAULT_PROJECT_ID),
-        selectVaultNote(currentPaths.background, "structured"),
-      ]);
-    } catch (err) {
-      pushToast("error", err instanceof Error ? err.message : "撤销失败");
     }
   };
 
@@ -1639,26 +1541,33 @@ export function ProjectVaultView() {
 
             <div className="overview-kpi-strip num-tabular">
               <div className="overview-kpi">
-                <strong>{progress.readinessPct}%</strong>
+                <strong>
+                  <AnimatedNumber value={progress.readinessPct} suffix="%" />
+                </strong>
                 <span>就绪</span>
               </div>
-              <div className={`overview-kpi ${missingParams.length > 0 ? "is-warn" : ""}`}>
-                <strong>{missingParams.length}</strong>
-                <span>缺参</span>
-              </div>
               <div className="overview-kpi">
-                <strong>{pendingActions.length}</strong>
+                <strong>
+                  <AnimatedNumber value={pendingActions.length} />
+                </strong>
                 <span>待办</span>
               </div>
               <div className={`overview-kpi ${conflicts.length > 0 ? "is-danger" : ""}`}>
-                <strong>{conflicts.length}</strong>
+                <strong>
+                  <AnimatedNumber value={conflicts.length} />
+                </strong>
                 <span>冲突</span>
               </div>
             </div>
           </div>
 
           <div className="readiness-track" aria-hidden="true">
-            <div className="readiness-fill" style={{ width: `${progress.readinessPct}%` }} />
+            <motion.div
+              className="readiness-fill"
+              initial={false}
+              animate={{ width: `${progress.readinessPct}%` }}
+              transition={{ duration: 0.42, ease: EASE_OUT }}
+            />
           </div>
 
           {milestones.length > 0 && (
@@ -1743,145 +1652,7 @@ export function ProjectVaultView() {
           </section>
         )}
 
-        {/* 3. Missing Parameters (卡点) */}
-        {(missingParams.length > 0 || lastResolvedUndo) && (
-          <section id="project-missing-params" className="paper-section">
-            <div className="paper-section-head">
-              <h2 className="paper-h2">待补参数</h2>
-              <span className="section-count num-tabular">
-                {missingParams.length > 0 ? `${missingParams.length} 项卡点` : "已齐备"}
-              </span>
-            </div>
-
-            {lastResolvedUndo && (
-              <output className="undo-param-banner">
-                <div className="undo-param-text">
-                  <CheckCircle2 size={14} className="text-ok shrink-0" aria-hidden="true" />
-                  <span>
-                    已补齐「<strong>{lastResolvedUndo.paramName}</strong>」
-                    {lastResolvedUndo.confirmedValue ? `：${lastResolvedUndo.confirmedValue}` : ""}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => void handleUndoResolvedParam()}
-                >
-                  <RotateCcw size={13} aria-hidden="true" />
-                  撤销
-                </button>
-              </output>
-            )}
-
-            {missingParams.length > 0 && (
-              <div className="compact-list-rows">
-                {missingParams.map((mp) => {
-                  const rowId = `mp-${mp.id}`;
-                  const expanded = expandedRowIds.has(rowId);
-                  const isFilling = fillingParamId === mp.id;
-                  const firstEvidence = mp.evidence[0];
-
-                  return (
-                    <div
-                      key={mp.id}
-                      className={`compact-expand-row ${expanded || isFilling ? "is-open" : ""}`}
-                    >
-                      <div className="compact-row-bar">
-                        <button
-                          type="button"
-                          className="compact-row-trigger"
-                          aria-expanded={expanded}
-                          onClick={() => toggleRow(rowId)}
-                        >
-                          <ChevronRight
-                            size={14}
-                            className={`disclosure-caret ${expanded ? "is-open" : ""}`}
-                            aria-hidden="true"
-                          />
-                          <span className="compact-row-title">{mp.paramName}</span>
-                          <span className="muted-copy shrink-0">
-                            问 {mp.askWhom.split(/[（(]/)[0]?.trim() || mp.askWhom}
-                          </span>
-                        </button>
-
-                        {!isFilling && (
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm shrink-0"
-                            onClick={() => {
-                              setFillingParamId(mp.id);
-                              setParamValueInput("");
-                            }}
-                          >
-                            <PencilLine size={12} aria-hidden="true" />
-                            补齐
-                          </button>
-                        )}
-                      </div>
-
-                      {isFilling && (
-                        <div className="inline-param-fill-box">
-                          <input
-                            type="text"
-                            className="input"
-                            aria-label={`填入「${mp.paramName}」确认结果`}
-                            placeholder="填入确认值（可留空直接确认）…"
-                            value={paramValueInput}
-                            onChange={(e) => setParamValueInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") void handleConfirmMissingParam(mp);
-                              if (e.key === "Escape") setFillingParamId(null);
-                            }}
-                          />
-                          <div className="inline-param-fill-actions">
-                            <button
-                              type="button"
-                              className="btn btn-primary btn-sm"
-                              disabled={submittingParam}
-                              onClick={() => void handleConfirmMissingParam(mp)}
-                            >
-                              {submittingParam ? "保存中…" : "确认"}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm"
-                              onClick={() => setFillingParamId(null)}
-                            >
-                              取消
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {expanded && (
-                        <div className="compact-row-detail">
-                          <p className="muted-copy">{mp.whyCritical}</p>
-                          <span className="action-item-meta">
-                            阻塞：{mp.blockingStep} · <WikilinkText text={`[[${mp.askWhom}]]`} />
-                          </span>
-                          {firstEvidence && (
-                            <div className="evidence-link-row">
-                              <button
-                                type="button"
-                                className="anchor-jump-btn"
-                                onClick={() => void focusEvidenceQuote(firstEvidence, mp.paramName)}
-                              >
-                                <span>原话</span>
-                                <ArrowUpRight size={12} aria-hidden="true" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* 4. Pending Action List (completed collapsed) */}
+        {/* 3. Pending Action List (completed collapsed) */}
         {(remainingPendingActions.length > 0 || completedActions.length > 0) && (
           <section className="paper-section">
             <div className="paper-section-head">
@@ -2255,9 +2026,6 @@ export function ProjectVaultView() {
                       onClick={() => void jumpToPerson(matchedGlobal?.id ?? st.name)}
                     >
                       <div className="stakeholder-roster-top">
-                        {matchedGlobal?.hasUnreadUpdate && (
-                          <span className="dot-indicator dot-blue" aria-hidden="true" />
-                        )}
                         {matchedGlobal?.hasRedlineAlert && (
                           <span className="dot-indicator dot-red" aria-hidden="true" />
                         )}
@@ -2265,6 +2033,12 @@ export function ProjectVaultView() {
                         <span className={`badge ${roleBadgeClass(st.roleType)}`}>
                           {ROLE_LABELS[st.roleType]}
                         </span>
+                        {matchedGlobal?.hasUnreadUpdate && (
+                          <span className="badge badge-unread-solid">
+                            <span className="unread-pulse-dot-white" aria-hidden="true" />
+                            新信息
+                          </span>
+                        )}
                         <span className="stakeholder-roster-org">{st.org}</span>
                         {applicableForbiddenCount > 0 && (
                           <span className="badge badge-danger num-tabular">
@@ -2400,9 +2174,7 @@ export function ProjectVaultView() {
                 className="btn btn-secondary btn-sm"
                 onClick={() =>
                   openAgentWithPrompt(
-                    missingParams[0]
-                      ? `请围绕「${project?.name ?? ""}」当前卡点「${missingParams[0].paramName}」，帮我整理向 ${missingParams[0].askWhom} 追问的简洁话术。`
-                      : `请总结「${project?.name ?? ""}」当前最紧急的推进事项与风险提醒。`,
+                    `请总结「${project?.name ?? ""}」当前最紧急的推进事项与风险提醒。`,
                   )
                 }
               >
@@ -2422,40 +2194,38 @@ export function ProjectVaultView() {
                   <MoreHorizontal size={16} aria-hidden="true" />
                 </button>
 
-                {moreOpen && (
-                  <div className="more-menu-popover">
-                    <button
-                      type="button"
-                      className="more-menu-item"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setHistoryOpen(true);
-                      }}
-                    >
-                      <History size={14} aria-hidden="true" />
-                      <span>查看变更历史 ({snapshots.length})</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="more-menu-item"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        if (isMarkdownMode) {
-                          void selectVaultNote(currentTabNotePath, "structured");
-                        } else {
-                          void selectVaultNote(currentTabNotePath, "markdown");
-                        }
-                      }}
-                    >
-                      {isMarkdownMode ? (
-                        <LayoutList size={14} aria-hidden="true" />
-                      ) : (
-                        <FileCode2 size={14} aria-hidden="true" />
-                      )}
-                      <span>{isMarkdownMode ? "返回结构化视图" : "查看 Markdown 源码"}</span>
-                    </button>
-                  </div>
-                )}
+                <AnimatedPopover open={moreOpen} className="more-menu-popover" origin="top right">
+                  <button
+                    type="button"
+                    className="more-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setHistoryOpen(true);
+                    }}
+                  >
+                    <History size={14} aria-hidden="true" />
+                    <span>查看变更历史 ({snapshots.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="more-menu-item"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      if (isMarkdownMode) {
+                        void selectVaultNote(currentTabNotePath, "structured");
+                      } else {
+                        void selectVaultNote(currentTabNotePath, "markdown");
+                      }
+                    }}
+                  >
+                    {isMarkdownMode ? (
+                      <LayoutList size={14} aria-hidden="true" />
+                    ) : (
+                      <FileCode2 size={14} aria-hidden="true" />
+                    )}
+                    <span>{isMarkdownMode ? "返回结构化视图" : "查看 Markdown 源码"}</span>
+                  </button>
+                </AnimatedPopover>
               </div>
             </div>
           </div>
@@ -2488,6 +2258,14 @@ export function ProjectVaultView() {
                 onClick={() => setProjectTab("overview")}
               >
                 概览
+                {normalizedTab === "overview" && (
+                  <motion.span
+                    layoutId="vault-tab-indicator"
+                    className="vault-tab-indicator"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -2496,6 +2274,14 @@ export function ProjectVaultView() {
               >
                 草稿
                 {draftCount > 0 && <span className="tab-count num-tabular">{draftCount}</span>}
+                {normalizedTab === "drafts" && (
+                  <motion.span
+                    layoutId="vault-tab-indicator"
+                    className="vault-tab-indicator"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -2504,6 +2290,14 @@ export function ProjectVaultView() {
               >
                 边界
                 {capCount > 0 && <span className="tab-count num-tabular">{capCount}</span>}
+                {normalizedTab === "boundary" && (
+                  <motion.span
+                    layoutId="vault-tab-indicator"
+                    className="vault-tab-indicator"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
+                )}
               </button>
               <button
                 type="button"
@@ -2513,6 +2307,14 @@ export function ProjectVaultView() {
                 原话
                 {materialCount > 0 && (
                   <span className="tab-count num-tabular">{materialCount}</span>
+                )}
+                {normalizedTab === "materials" && (
+                  <motion.span
+                    layoutId="vault-tab-indicator"
+                    className="vault-tab-indicator"
+                    transition={SPRING_PILL}
+                    aria-hidden="true"
+                  />
                 )}
               </button>
             </nav>
@@ -2591,90 +2393,85 @@ export function ProjectVaultView() {
         </div>
       </div>
 
-      {historyOpen && (
-        <div className="backdrop">
+      <AnimatedModal
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        ariaLabel="变更历史"
+        dismissLabel="关闭变更历史"
+      >
+        <div className="overlay-header">
+          <div>
+            <h2>变更历史</h2>
+            <p className="overlay-sub">
+              {project?.code} · {snapshots.length} 条档案快照
+            </p>
+          </div>
           <button
             type="button"
-            className="backdrop-dismiss"
-            aria-label="关闭变更历史"
+            className="btn btn-ghost btn-sm btn-icon"
+            aria-label="关闭"
             onClick={() => setHistoryOpen(false)}
-          />
-          <dialog open className="modal" aria-label="变更历史">
-            <div className="overlay-header">
-              <div>
-                <h2>变更历史</h2>
-                <p className="overlay-sub">
-                  {project?.code} · {snapshots.length} 条档案快照
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm btn-icon"
-                aria-label="关闭"
-                onClick={() => setHistoryOpen(false)}
-              >
-                <X size={16} aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="overlay-body">
-              {snapshots.length === 0 ? (
-                <p className="muted-copy">暂无变更快照记录。</p>
-              ) : (
-                <div className="snapshot-timeline">
-                  {snapshots.map((snap) => {
-                    const expanded = expandedSnapId === snap.id;
-                    return (
-                      <article key={snap.id} className="snapshot-item">
-                        <button
-                          type="button"
-                          className="snapshot-head"
-                          aria-expanded={expanded}
-                          onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
-                        >
-                          <div className="snapshot-head-left">
-                            <span className="num-tabular snapshot-time">
-                              {formatDateTime(snap.createdAt)}
-                            </span>
-                            <span className="snapshot-reason">{snap.triggerReason}</span>
-                          </div>
-                          <div className="snapshot-head-right">
-                            {snap.policyViolationsIntercepted > 0 && (
-                              <span className="badge badge-warn num-tabular">
-                                <AlertTriangle size={11} aria-hidden="true" />
-                                拦截 {snap.policyViolationsIntercepted} 次
-                              </span>
-                            )}
-                            <ChevronRight
-                              size={14}
-                              className={`snapshot-caret ${expanded ? "is-open" : ""}`}
-                              aria-hidden="true"
-                            />
-                          </div>
-                        </button>
-                        {expanded && (
-                          <div className="snapshot-diff-body">
-                            {snap.diffSummary.length > 0 ? (
-                              snap.diffSummary.map((d) => (
-                                <div key={d.cardType} className="snapshot-diff-row">
-                                  <strong>{d.cardTitle}</strong>
-                                  <span className="muted-copy">{d.summary}</span>
-                                </div>
-                              ))
-                            ) : (
-                              <p className="muted-copy">初始基线快照。</p>
-                            )}
-                          </div>
-                        )}
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </dialog>
+          >
+            <X size={16} aria-hidden="true" />
+          </button>
         </div>
-      )}
+
+        <div className="overlay-body">
+          {snapshots.length === 0 ? (
+            <p className="muted-copy">暂无变更快照记录。</p>
+          ) : (
+            <div className="snapshot-timeline">
+              {snapshots.map((snap) => {
+                const expanded = expandedSnapId === snap.id;
+                return (
+                  <article key={snap.id} className="snapshot-item">
+                    <button
+                      type="button"
+                      className="snapshot-head"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedSnapId(expanded ? null : snap.id)}
+                    >
+                      <div className="snapshot-head-left">
+                        <span className="num-tabular snapshot-time">
+                          {formatDateTime(snap.createdAt)}
+                        </span>
+                        <span className="snapshot-reason">{snap.triggerReason}</span>
+                      </div>
+                      <div className="snapshot-head-right">
+                        {snap.policyViolationsIntercepted > 0 && (
+                          <span className="badge badge-warn num-tabular">
+                            <AlertTriangle size={11} aria-hidden="true" />
+                            拦截 {snap.policyViolationsIntercepted} 次
+                          </span>
+                        )}
+                        <ChevronRight
+                          size={14}
+                          className={`snapshot-caret ${expanded ? "is-open" : ""}`}
+                          aria-hidden="true"
+                        />
+                      </div>
+                    </button>
+                    <AnimatedCollapse open={expanded}>
+                      <div className="snapshot-diff-body">
+                        {snap.diffSummary.length > 0 ? (
+                          snap.diffSummary.map((d) => (
+                            <div key={d.cardType} className="snapshot-diff-row">
+                              <strong>{d.cardTitle}</strong>
+                              <span className="muted-copy">{d.summary}</span>
+                            </div>
+                          ))
+                        ) : (
+                          <p className="muted-copy">初始基线快照。</p>
+                        )}
+                      </div>
+                    </AnimatedCollapse>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </AnimatedModal>
     </div>
   );
 }

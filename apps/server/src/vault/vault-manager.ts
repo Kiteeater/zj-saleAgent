@@ -549,19 +549,6 @@ export function buildDeterministicFactsWithAnchors(
     });
   }
 
-  for (const m of vault.techBoundary.missingParameters) {
-    const combined = `${m.paramName} ${m.askWhom} ${m.whyCritical}`;
-    facts.push({
-      id: `fact-miss-${m.id}`,
-      category: "missing_param",
-      title: `缺失参数｜${m.paramName}`,
-      statement: `阻塞「${m.blockingStep}」；需追问：${m.askWhom}`,
-      severity: "high",
-      relatedPeople: extractRelatedPeopleFromText(combined),
-      anchors: anchorEvidenceList(m.evidence, materialMap),
-    });
-  }
-
   for (let i = 0; i < vault.techBoundary.asrCorrections.length; i++) {
     const asr = vault.techBoundary.asrCorrections[i];
     if (!asr) continue;
@@ -672,18 +659,6 @@ ${vault.techBoundary.capabilityItems
 ${vault.techBoundary.asrCorrections
   .map((a) => `| ${a.wrongTerm} | ${a.correctTerm} | ${a.context.replace(/\|/g, "\\|")} |`)
   .join("\n")}
-
-## 阻塞报价/评估的缺失参数
-${
-  vault.techBoundary.missingParameters.length === 0
-    ? "- 暂无阻塞项（已全部补齐）"
-    : vault.techBoundary.missingParameters
-        .map(
-          (m) =>
-            `- **${m.paramName}**（阻塞：${m.blockingStep}）— 追问对象：${m.askWhom}。原因：${m.whyCritical}`,
-        )
-        .join("\n")
-}
 
 ## 跨项目串台剥离区
 ${
