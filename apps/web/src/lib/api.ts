@@ -352,3 +352,37 @@ export async function fetchChatMessages(projectId: string) {
   }
   return (await res.json()) as { messages: unknown[] };
 }
+
+export interface CreateProjectInput {
+  name: string;
+  code?: string;
+  ownerOrg: string;
+  channelOrg?: string;
+  currentStage?: string;
+  estimatedAmount?: string;
+  sceneTag?: string;
+}
+
+export async function fetchProjectsList(): Promise<Array<Record<string, unknown>>> {
+  const res = await apiClient.api.projects.$get();
+  if (!res.ok) {
+    throw new Error(`加载项目列表失败 (${res.status})`);
+  }
+  const data = (await res.json()) as { projects: Array<Record<string, unknown>> };
+  return data.projects;
+}
+
+export async function createProjectApi(
+  input: CreateProjectInput,
+): Promise<Record<string, unknown>> {
+  const res = await fetch("/api/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = (await res.json()) as { project?: Record<string, unknown>; error?: string };
+  if (!res.ok || !data.project) {
+    throw new Error(data.error ?? `新建项目失败 (${res.status})`);
+  }
+  return data.project;
+}

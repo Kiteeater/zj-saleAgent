@@ -1,11 +1,87 @@
-import { Compass, FileText, Loader2, RotateCcw, Search, Settings, User, X } from "lucide-react";
+import {
+  Compass,
+  FileText,
+  Loader2,
+  Moon,
+  Search,
+  SlidersHorizontal,
+  Sun,
+  User,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AgentChatView } from "./components/AgentChatView";
+import { CreateProjectModal } from "./components/CreateProjectModal";
 import { ObsidianRail } from "./components/ObsidianRail";
 import { PeopleGraphView } from "./components/PeopleGraphView";
+import { PersonDetailDrawer } from "./components/PersonDetailDrawer";
 import { ProjectVaultView } from "./components/ProjectVaultView";
 import { SettingsModal } from "./components/SettingsModal";
-import { PROJECT_NOTE_PATHS, useWorkspaceStore } from "./store/useWorkspaceStore";
+import { DEFAULT_PROJECT_ID, useWorkspaceStore } from "./store/useWorkspaceStore";
+
+function readThemePref(): string | null {
+  try {
+    return localStorage.getItem("cangting_theme");
+  } catch {
+    return null;
+  }
+}
+
+function saveThemePref(theme: "light" | "dark") {
+  try {
+    localStorage.setItem("cangting_theme", theme);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function ThemeButton() {
+  const [theme, setTheme] = useState<"light" | "dark">(() => {
+    const saved = readThemePref();
+    if (saved === "light" || saved === "dark") return saved;
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => {
+      if (!readThemePref()) {
+        setTheme(media.matches ? "dark" : "light");
+      }
+    };
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  const dark = theme === "dark";
+  const label = dark ? "切换浅色模式" : "切换深色模式";
+
+  return (
+    <button
+      type="button"
+      className="nav-tool"
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        const next = dark ? "light" : "dark";
+        saveThemePref(next);
+        setTheme(next);
+      }}
+    >
+      {dark ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
+    </button>
+  );
+}
+
+const SEARCH_KIND_LABEL = {
+  person: "干系人",
+  material: "原始材料",
+  note: "项目笔记",
+} as const;
 
 export function App() {
   const {
@@ -18,9 +94,13 @@ export function App() {
     globalSearchQuery,
     globalSearchHits,
     isSearchingVault,
+    toasts,
+    dismissToast,
     loadWorkspaceAll,
+    setActiveNav,
+    setProjectsSubView,
+    openProjectDetail,
     setShowSettingsModal,
-    resetDemoProject,
     runGlobalSearch,
     clearGlobalSearch,
     jumpToPerson,
@@ -30,6 +110,7 @@ export function App() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const searchWrapRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     void loadWorkspaceAll("scene-c-yanhu");
@@ -41,8 +122,19 @@ export function App() {
         setSearchOpen(false);
       }
     };
+    const handleKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        setSearchOpen(true);
+      }
+    };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      window.removeEventListener("keydown", handleKey);
+    };
   }, []);
 
   const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
@@ -52,28 +144,30 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <div className="brand-mark">
-            <span className="brand-icon" aria-hidden="true">
-              <Compass size={16} />
+          <button
+            type="button"
+            className="brand-mark"
+            aria-label="沧汀工作台首页"
+            onClick={() => {
+              setActiveNav("projects");
+              setProjectsSubView("list");
+            }}
+          >
+            <span className="brand-emblem" aria-hidden="true">
+              <Compass size={15} />
             </span>
-            <span className="brand-name">沧汀 Vault</span>
-          </div>
-
-          {project && (
-            <div className="project-pill">
-              <span className="project-code num-tabular">{project.code}</span>
-              <span className="project-pill-name">{project.name}</span>
-            </div>
-          )}
+            <span className="brand-title">沧汀</span>
+          </button>
         </div>
 
         <div ref={searchWrapRef} className="global-search-wrap">
           <Search size={14} className="global-search-icon" aria-hidden="true" />
           <input
+            ref={searchInputRef}
             type="search"
             className="global-search-input"
-            aria-label="全局检索 Vault 笔记、对话原句和人物"
-            placeholder="搜索笔记、原对话、[[人物]]（支持栏屋山↔拦污栅）…"
+            aria-label="搜索项目结论、干系人或原始记录"
+            placeholder="搜索结论、干系人或原始记录…"
             value={globalSearchQuery}
             onFocus={() => setSearchOpen(true)}
             onChange={(e) => {
@@ -87,6 +181,7 @@ export function App() {
               }
             }}
           />
+          {!globalSearchQuery && <kbd className="global-search-kbd">⌘K</kbd>}
           {globalSearchQuery && (
             <button
               type="button"
@@ -104,7 +199,7 @@ export function App() {
           {searchOpen && globalSearchQuery.trim() && (
             <section className="global-search-popover" aria-label="检索结果">
               {isSearchingVault ? (
-                <div className="search-empty-row">正在检索知识库…</div>
+                <div className="search-empty-row">正在检索…</div>
               ) : globalSearchHits.length === 0 ? (
                 <div className="search-empty-row">未找到匹配内容。</div>
               ) : (
@@ -119,7 +214,11 @@ export function App() {
                         void jumpToPerson(hit.id);
                       } else if (hit.kind === "material") {
                         setSelectedMaterialId(hit.pathOrMaterialId);
-                        void jumpToVaultNote(PROJECT_NOTE_PATHS.facts, "structured");
+                        void openProjectDetail(
+                          hit.projectId ?? project?.id ?? DEFAULT_PROJECT_ID,
+                          "verify",
+                          "materials",
+                        );
                       } else {
                         void jumpToVaultNote(hit.pathOrMaterialId);
                       }
@@ -127,12 +226,12 @@ export function App() {
                   >
                     <div className="search-hit-top">
                       {hit.kind === "person" ? (
-                        <User size={12} aria-hidden="true" />
+                        <User size={13} aria-hidden="true" />
                       ) : (
-                        <FileText size={12} aria-hidden="true" />
+                        <FileText size={13} aria-hidden="true" />
                       )}
                       <span className="search-hit-title">{hit.title}</span>
-                      <span className="badge badge-neutral num-tabular">L{hit.lineStart}</span>
+                      <span className="badge badge-neutral">{SEARCH_KIND_LABEL[hit.kind]}</span>
                     </div>
                     <p className="search-hit-snippet">{hit.snippet}</p>
                   </button>
@@ -142,42 +241,23 @@ export function App() {
           )}
         </div>
 
-        <div className="topbar-actions">
-          <span
-            className={`status-pill ${llmReady ? "" : "is-warn"}`}
-            title="DeepSeek Harness 业务沙箱（已禁用 Shell 工具）"
-          >
-            <span className={`status-dot ${llmReady ? "" : "is-warn"}`} aria-hidden="true" />
-            <span className="status-pill-label">
-              {llmReady ? `Harness · ${effectiveModel}` : "离线解析态"}
-            </span>
-          </span>
-
+        <div className="topbar-right">
           <button
             type="button"
-            className="btn btn-sm"
-            aria-label="模型设置"
-            title="配置 OpenAI 兼容模型接口"
+            className="model-status-btn"
+            aria-label="模型与工作区设置"
+            title={llmReady ? `已连接 ${effectiveModel}` : "离线解析态（点击配置模型）"}
             onClick={() => setShowSettingsModal(true)}
           >
-            <Settings size={14} aria-hidden="true" />
-            <span className="btn-label-desktop">模型设置</span>
+            <span
+              className={`dot-indicator ${llmReady ? "dot-ok" : "dot-warn"}`}
+              aria-hidden="true"
+            />
+            <span className="model-status-label">{llmReady ? "模型已就绪" : "配置模型"}</span>
+            <SlidersHorizontal size={13} className="model-status-icon" aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            className="btn btn-sm"
-            aria-label="重置演示"
-            title="恢复场景 C 初始演示数据"
-            onClick={() => {
-              if (window.confirm("确定将场景 C 重置回初始 Vault 笔记、人物状态和 5 份材料吗？")) {
-                void resetDemoProject();
-              }
-            }}
-          >
-            <RotateCcw size={14} aria-hidden="true" />
-            <span className="btn-label-desktop">重置演示</span>
-          </button>
+          <ThemeButton />
         </div>
       </header>
 
@@ -188,7 +268,7 @@ export function App() {
           {loading && !project ? (
             <div className="center-state">
               <Loader2 size={18} className="spin" aria-hidden="true" />
-              <span>正在加载沧汀 Obsidian 知识库……</span>
+              <span>正在加载工作空间…</span>
             </div>
           ) : error ? (
             <div className="center-state is-error">加载失败：{error}</div>
@@ -200,9 +280,27 @@ export function App() {
             <ProjectVaultView />
           )}
         </main>
+
+        <PersonDetailDrawer />
       </div>
 
       <SettingsModal />
+      <CreateProjectModal />
+
+      {toasts.length > 0 && (
+        <output className="toast-stack" aria-live="polite">
+          {toasts.map((toast) => (
+            <button
+              key={toast.id}
+              type="button"
+              className={`toast toast--${toast.kind}`}
+              onClick={() => dismissToast(toast.id)}
+            >
+              {toast.text}
+            </button>
+          ))}
+        </output>
+      )}
     </div>
   );
 }

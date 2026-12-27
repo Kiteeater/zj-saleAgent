@@ -1,27 +1,25 @@
-import { FolderTree, MessageSquareText, Network } from "lucide-react";
+import { FolderKanban, Sparkles, Users } from "lucide-react";
 import { type ActiveNav, useWorkspaceStore } from "../store/useWorkspaceStore";
 
 const NAV_ITEMS: Array<{
   id: ActiveNav;
   label: string;
   desc: string;
-  icon: typeof Network;
+  icon: typeof FolderKanban;
 }> = [
-  { id: "people", label: "人物", desc: "人物组织网与动态蓝点", icon: Network },
-  { id: "chat", label: "聊天", desc: "导入会话材料与改稿对话", icon: MessageSquareText },
-  { id: "projects", label: "项目", desc: "Obsidian 结构化文件库", icon: FolderTree },
+  { id: "projects", label: "项目", desc: "项目管理、能力边界与分口径草稿", icon: FolderKanban },
+  { id: "chat", label: "Agent", desc: "材料导入归档、进度追问与纠错改稿", icon: Sparkles },
+  { id: "people", label: "人物", desc: "干系人关系网、新动态与口径红线", icon: Users },
 ];
 
 export function ObsidianRail() {
-  const { activeNav, setActiveNav, peopleGraph, isStreamingChat, vaultOverview } =
-    useWorkspaceStore();
+  const { activeNav, setActiveNav, peopleGraph, isStreamingChat } = useWorkspaceStore();
 
   const unreadCount = peopleGraph?.stats.unreadCount ?? 0;
   const redlineCount = peopleGraph?.stats.redlineAlertCount ?? 0;
-  const fileCount = vaultOverview?.notes.length ?? 0;
 
   return (
-    <nav className="obsidian-rail" aria-label="主导航">
+    <nav className="obsidian-rail" aria-label="主视图导航">
       <div className="rail-group">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -37,7 +35,7 @@ export function ObsidianRail() {
               onClick={() => setActiveNav(item.id)}
             >
               <span className="rail-icon-wrap">
-                <Icon size={20} strokeWidth={active ? 2.1 : 1.75} aria-hidden="true" />
+                <Icon size={19} strokeWidth={active ? 2.1 : 1.75} aria-hidden="true" />
                 {item.id === "people" && unreadCount > 0 && (
                   <span className="rail-badge-blue" aria-label={`${unreadCount} 位人物有新动态`}>
                     {unreadCount}
@@ -54,11 +52,6 @@ export function ObsidianRail() {
                 )}
               </span>
               <span className="rail-label">{item.label}</span>
-              {item.id === "projects" && fileCount > 0 && (
-                <span className="rail-meta-count" aria-hidden="true">
-                  {fileCount}
-                </span>
-              )}
             </button>
           );
         })}
