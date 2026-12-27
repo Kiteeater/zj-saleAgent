@@ -83,6 +83,7 @@ export function verifyDraftsAgainstPolicy(params: {
   drafts: IsolatedDraftItem[];
   stakeholderProtocol?: StakeholderProtocolPayload;
   truthReconciliation?: TruthReconciliationPayload;
+  forbidden?: string[];
 }): PolicyAuditOutcome {
   const redlines = params.stakeholderProtocol?.communicationRedlines ?? [];
   const crossProjectNoise = params.truthReconciliation?.crossProjectNoise ?? [];
@@ -93,6 +94,10 @@ export function verifyDraftsAgainstPolicy(params: {
     const violations: string[] = [];
     const checkedRules: string[] = [];
     const content = `${draft.title}\n${draft.content}`;
+    for (const term of params.forbidden ?? []) {
+      if (term.trim() && content.includes(term.trim()))
+        violations.push("触发收件人禁谈项，请修改相关句子");
+    }
     const isOwnerDraft = draft.audienceType === "owner";
 
     // 1. Check extracted redlines matching this audience

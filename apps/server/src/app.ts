@@ -7,6 +7,7 @@ import {
   BusinessCommandSchema,
   type ChatStreamEvent,
   ConfirmArchiveJobInputSchema,
+  DraftReviewInputSchema,
   type ParsedFileResult,
   PersonRoleTypeSchema,
   ProjectCreateInputSchema,
@@ -18,7 +19,6 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import { verifyDraftsAgainstPolicy } from "./agent/cangting-skill.js";
 import { computeVaultDiff } from "./agent/diff-engine.js";
 import {
   askVaultAdvisor,
@@ -52,6 +52,7 @@ import {
 } from "./vault/archive-jobs.js";
 import { prepareContact } from "./vault/contact-prep.js";
 import { decisionRoutes } from "./vault/decision-chain.js";
+import { reviewDraft } from "./vault/draft-review.js";
 import { parseRawTextImport, parseUploadedFileBuffer } from "./vault/file-parser.js";
 import { isVaultWriteFrozen, recordBlockedWriteAttempt } from "./vault/migration-service.js";
 import { decideBusiness } from "./vault/publish-service.js";
@@ -141,14 +142,6 @@ const patchVaultNoteBodySchema = z.object({
   heading: z.string().optional(),
   structuredPatch: z.record(z.unknown()).optional(),
   reason: z.string().min(1).max(300).default("用户手动编辑 Vault 笔记"),
-});
-
-const checkRedlinesBodySchema = z.object({
-  projectId: z.string().min(1),
-  audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
-  recipient: z.string().min(1),
-  title: z.string().default("沟通草稿"),
-  content: z.string(),
 });
 
 const createArchiveJobBodySchema = z
@@ -902,32 +895,22 @@ const apiRoutes = new Hono()
     }
     return c.json(result);
   })
-  .post("/vault/check-redlines", zValidator("json", checkRedlinesBodySchema), (c) => {
+  .post("/vault/check-redlines", zValidator("json", DraftReviewInputSchema), (c) => {
     const body = c.req.valid("json");
-    const vault = getLatestCompletedVault(body.projectId);
-    const audit = verifyDraftsAgainstPolicy({
-      drafts: [
-        {
-          id: "live-check",
-          audienceType: body.audienceType,
-          recipient: body.recipient,
-          channel: "wechat",
-          title: body.title,
-          purpose: "实时红线检测",
-          content: body.content,
-          policyCheck: { passed: true, checkedRules: [], violationsFound: [], autoRevised: false },
-        },
-      ],
-      stakeholderProtocol: vault?.stakeholderProtocol,
-      truthReconciliation: vault?.truthReconciliation,
-    });
-    const first = audit.draftResults[0];
-    return c.json({
-      passed: audit.passed,
-      checkedRules: first?.checkedRules ?? [],
-      violations: audit.allViolations,
-    });
+    return c.json(reviewDraft(getLatestCompletedVault(body.projectId), body));
   })
+  .post(
+    "/projects/:projectId/drafts/:id/prepare-copy",
+    zValidator("json", DraftReviewInputSchema.extend({ credential: z.string().min(1) })),
+    (c) => {
+      const body = c.req.valid("json");
+      if (body.projectId !== c.req.param("projectId") || body.draftId !== c.req.param("id"))
+        return c.json({ error: "草稿不匹配" }, 409);
+      const audit = reviewDraft(getLatestCompletedVault(body.projectId), body, body.credential);
+      if (!audit.passed) return c.json({ error: audit.violations.join("；") }, 422);
+      return c.json({ content: body.content });
+    },
+  )
   .get("/vault/search", (c) => {
     const q = c.req.query("q") ?? "";
     const projectId = c.req.query("projectId") || undefined;

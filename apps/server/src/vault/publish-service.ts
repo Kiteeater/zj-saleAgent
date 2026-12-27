@@ -46,6 +46,7 @@ import {
   vaultRevisions,
 } from "../db/schema.js";
 import { indexProjectDerivedData } from "./derived-index.js";
+import { invalidateDrafts } from "./draft-review.js";
 import {
   type ConfirmationResolution,
   attentionEnabled,
@@ -1984,6 +1985,10 @@ export function commitStagedRevision(revisionId: string): {
           projectStage: candidate.projectStage,
         };
       }
+      invalidateDrafts(
+        compatVault,
+        candidate.facts.filter((f) => businessFactIds.includes(f.id)).map((f) => f.predicate),
+      );
       const missing = compatVault.techBoundary.missingParameters;
       for (const f of candidate.facts) {
         if (f.category === "missing_param" && !missing.some((m) => m.id === f.id))
@@ -2039,6 +2044,15 @@ export function commitStagedRevision(revisionId: string): {
     }
 
     if (attentionEnabled(candidate.projectId)) {
+      db.update(knowledgeCards)
+        .set({ payload: compatVault.isolatedDrafts, runId, updatedAt: now })
+        .where(
+          and(
+            eq(knowledgeCards.projectId, candidate.projectId),
+            eq(knowledgeCards.cardType, "isolated_drafts"),
+          ),
+        )
+        .run();
       const payload = compatVault.techBoundary;
       const change = {
         runId,
@@ -2979,6 +2993,16 @@ export function decideBusiness(
         .where(eq(structuredFacts.id, event.after.factId))
         .run();
       snapshot.truthReconciliation.budgetStatus = result;
+      invalidateDrafts(snapshot, ["业务原话/新上限"]);
+      db.update(knowledgeCards)
+        .set({ payload: snapshot.isolatedDrafts, runId: revision, updatedAt: at })
+        .where(
+          and(
+            eq(knowledgeCards.projectId, projectId),
+            eq(knowledgeCards.cardType, "isolated_drafts"),
+          ),
+        )
+        .run();
       db.insert(agentRuns)
         .values({
           ...run,

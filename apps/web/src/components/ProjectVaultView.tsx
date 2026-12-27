@@ -36,7 +36,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type CheckRedlinesResponse, checkDraftRedlines, patchVaultNote } from "../lib/api";
+import { patchVaultNote } from "../lib/api";
 import {
   DEMO_SAMPLE_VISIT_TRANSCRIPT,
   PIPELINE_STAGES,
@@ -46,6 +46,7 @@ import {
   sanitizeDraftContent,
 } from "../lib/projectProgress";
 import { getProjectSalesKnowledge } from "../lib/salesKnowledgeBriefing";
+import { useDraftReview } from "../lib/useDraftReview";
 import {
   DEFAULT_PROJECT_ID,
   type ProjectDTO,
@@ -422,8 +423,11 @@ function DraftEditorPanel({
   );
 
   const [draftText, setDraftText] = useState(activeDraft?.content ?? "");
-  const [checkResult, setCheckResult] = useState<CheckRedlinesResponse | null>(null);
-  const [checking, setChecking] = useState(false);
+  const { checkResult, checking, credential, recheck, retry, copy, reset } = useDraftReview(
+    project?.id,
+    activeDraft,
+    draftText,
+  );
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(
     null,
@@ -436,45 +440,24 @@ function DraftEditorPanel({
   useEffect(() => {
     if (!activeDraftId) return;
     setDraftText(activeDraftContent);
+    setCopied(false);
     setSaveFeedback(null);
     setPendingSwitchId(null);
     setCopiedActionPromptId(null);
   }, [activeDraftId, activeDraftContent]);
-
-  useEffect(() => {
-    if (!activeDraft) return;
-    let cancelled = false;
-    setChecking(true);
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await checkDraftRedlines({
-          projectId: project?.id ?? DEFAULT_PROJECT_ID,
-          audienceType: activeDraft.audienceType,
-          recipient: activeDraft.recipient,
-          title: activeDraft.title,
-          content: draftText,
-        });
-        if (!cancelled) setCheckResult(res);
-      } catch {
-        if (!cancelled) setCheckResult(null);
-      } finally {
-        if (!cancelled) setChecking(false);
-      }
-    }, 160);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [draftText, activeDraft, project?.id]);
 
   if (!activeDraft) return <p className="muted-copy">暂无沟通草稿。</p>;
 
   const isDirty = draftText !== activeDraft.content;
   const violatesPolicy = checkResult ? !checkResult.passed : false;
   // Poka-yoke: lock BOTH Copy and Save on ANY audience violation
-  const isLockedByRedline = violatesPolicy;
-  const currentPaths = getProjectNotePaths(project);
+  const isLockedByRedline = !credential;
+  const currentPaths = {
+    ...getProjectNotePaths(project),
+    progress:
+      findProjectModuleNote(vaultOverview?.notes, project?.id ?? null, "progress")?.path ??
+      getProjectNotePaths(project).progress,
+  };
   const forbiddenSample = applicableForbiddenTerms[0] ?? "16万打包清干净方案";
   const matchedPendingAction = matchPendingActionForDraft(activeDraft, actions);
 
@@ -512,12 +495,15 @@ function DraftEditorPanel({
           ?.version,
         structuredPatch: {
           updateDraft: {
+            credential,
+            recheck,
             draftIdOrRecipient: activeDraft.id,
             newContent: draftText,
           },
         },
         reason: `在线修订「${activeDraft.title}」草稿`,
       });
+      reset();
       if (res.policyBlocked) {
         setSaveFeedback({
           kind: "error",
@@ -537,6 +523,7 @@ function DraftEditorPanel({
         ]);
       }
     } catch (err) {
+      reset();
       setSaveFeedback({
         kind: "error",
         text: err instanceof Error ? err.message : String(err),
@@ -552,7 +539,7 @@ function DraftEditorPanel({
       return;
     }
     try {
-      await navigator.clipboard.writeText(draftText);
+      if (!(await copy())) return;
       setCopied(true);
       completeOnboardingStep("copiedSafeDraft");
       pushToast("success", "已通过红线体检并安全复制到剪贴板");
@@ -561,8 +548,8 @@ function DraftEditorPanel({
       }
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      completeOnboardingStep("copiedSafeDraft");
-      pushToast("info", "草稿已就绪（浏览器剪贴板受限时请手动全选复制）");
+      reset();
+      pushToast("error", "未复制，请重新审核并检查剪贴板权限");
     }
   };
 
@@ -611,12 +598,12 @@ function DraftEditorPanel({
 
       {/* Compact 1-Line Expandable Safety Shield */}
       <section
-        className={`safety-shield-bar ${violatesPolicy ? "is-blocked" : "is-safe"}`}
+        className={`safety-shield-bar ${isLockedByRedline ? "is-blocked" : "is-safe"}`}
         aria-label="口径安全盾"
       >
         <div className="safety-shield-top">
           <div className="safety-shield-status">
-            {violatesPolicy ? (
+            {isLockedByRedline ? (
               <ShieldAlert size={16} className="shrink-0" aria-hidden="true" />
             ) : (
               <ShieldCheck size={16} className="shrink-0" aria-hidden="true" />
@@ -624,10 +611,12 @@ function DraftEditorPanel({
             <div className="safety-shield-copy">
               <strong>
                 {violatesPolicy
-                  ? `口径安全盾拦截：命中 ${checkResult?.violations.length ?? 1} 处红线（已锁定复制与保存）`
+                  ? `审核未通过 · ${checkResult?.violations.length ?? 1} 项需处理（已锁定复制与保存）`
                   : checking
                     ? "口径安全盾正在实时体检…"
-                    : `口径安全盾已守护 · 通过 ${checkResult?.checkedRules.length ?? 0} 项红线检验`}
+                    : isLockedByRedline
+                      ? "审核未通过或已过期，已锁定复制与保存"
+                      : `口径安全盾已守护 · 通过 ${checkResult?.checkedRules.length ?? 0} 项红线检验`}
               </strong>
               {!violatesPolicy && applicableRedlines.length > 0 && (
                 <span className="safety-shield-meta">
@@ -641,7 +630,12 @@ function DraftEditorPanel({
           </div>
 
           <div className="safety-shield-actions">
-            {violatesPolicy && (
+            {isLockedByRedline && !checking && (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={retry}>
+                重新审核
+              </button>
+            )}
+            {violatesPolicy && checkResult?.checkedRules.length !== 0 && (
               <button type="button" className="btn btn-primary btn-sm" onClick={handleSanitize}>
                 <Wand2 size={13} aria-hidden="true" />
                 一键清理违禁词
@@ -733,8 +727,18 @@ function DraftEditorPanel({
           className={`draft-textarea ${violatesPolicy ? "is-invalid" : ""}`}
           rows={11}
           aria-label={`编辑发给${activeDraft.recipient}的沟通草稿`}
+          onCopy={(e) => {
+            e.preventDefault();
+            if (!isLockedByRedline) void handleCopy();
+          }}
+          onCut={(e) => e.preventDefault()}
+          onDragStart={(e) => e.preventDefault()}
           value={draftText}
-          onChange={(e) => setDraftText(e.target.value)}
+          onChange={(e) => {
+            setCopied(false);
+            setSaveFeedback(null);
+            setDraftText(e.target.value);
+          }}
         />
 
         {copiedActionPromptId &&
@@ -2314,6 +2318,7 @@ export function ProjectVaultView() {
       <div className="doc-paper">
         {draftItems.length > 0 ? (
           <DraftEditorPanel
+            key={project?.id}
             drafts={draftItems}
             redlines={stakeholder?.communicationRedlines ?? []}
             actions={actions}

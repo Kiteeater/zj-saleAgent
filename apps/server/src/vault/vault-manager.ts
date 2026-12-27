@@ -44,7 +44,9 @@ import {
 } from "../db/schema.js";
 import { persistVaultCards } from "../db/seed.js";
 import { indexProjectDerivedData, queryScopedVaultIndex } from "./derived-index.js";
+import { invalidateDrafts, reviewDraft } from "./draft-review.js";
 import { inferMaterialMetadata } from "./file-parser.js";
+import { attentionEnabled } from "./impact-planner.js";
 import {
   assertNoSymlinkEscape,
   assertSafeVaultRelativePath,
@@ -61,6 +63,8 @@ const MANUAL_ANNOTATION_MARKER = "## 手动补充批注";
 
 export interface StructuredVaultPatch {
   updateDraft?: {
+    credential?: string;
+    recheck?: boolean;
     draftIdOrRecipient: string;
     newContent: string;
     newTitle?: string;
@@ -1971,7 +1975,28 @@ export function getPersonDetail(personIdOrSlug: string): {
   for (const lp of person.linkedProjects) {
     const v = getLatestCompletedVault(lp.projectId);
     if (!v) continue;
+    if (
+      attentionEnabled(lp.projectId) &&
+      !db
+        .select()
+        .from(personProjectMemberships)
+        .where(
+          and(
+            eq(personProjectMemberships.personId, person.id),
+            eq(personProjectMemberships.projectId, lp.projectId),
+          ),
+        )
+        .get()
+    )
+      continue;
     for (const d of getDraftsForPerson(v, person)) {
+      if (
+        attentionEnabled(lp.projectId) &&
+        (d.memberId
+          ? d.memberId !== person.id
+          : ![person.name, ...person.aliases].includes(d.recipient.split(/[（(]/)[0].trim()))
+      )
+        continue;
       const key = `${lp.projectId}:${d.id}`;
       if (seenDraftIds.has(key)) continue;
       seenDraftIds.add(key);
@@ -2299,57 +2324,57 @@ function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
     const sp = params.structuredPatch;
 
     if (sp.updateDraft) {
-      const targetKey = sp.updateDraft.draftIdOrRecipient.trim();
-      const idx = nextVault.isolatedDrafts.drafts.findIndex(
-        (d) =>
-          d.id === targetKey ||
-          d.recipient.includes(targetKey) ||
-          d.title.includes(targetKey) ||
-          (targetKey === "owner" && d.audienceType === "owner") ||
-          (targetKey === "channel" && d.audienceType === "channel_partner"),
-      );
-      if (idx === -1) {
-        return {
-          ok: false,
-          policyBlocked: false,
-          violations: [],
-          error: `未找到匹配的草稿对象：${targetKey}`,
-          affectedPeople: [],
-        };
-      }
-      const prevDraft = nextVault.isolatedDrafts.drafts[idx];
-      if (prevDraft) {
-        nextVault.isolatedDrafts.drafts[idx] = {
-          ...prevDraft,
-          title: sp.updateDraft.newTitle ?? prevDraft.title,
-          content: sp.updateDraft.newContent,
-        };
-      }
-
-      const audit = verifyDraftsAgainstPolicy({
-        drafts: nextVault.isolatedDrafts.drafts,
-        stakeholderProtocol: nextVault.stakeholderProtocol,
-        truthReconciliation: nextVault.truthReconciliation,
+      const change = sp.updateDraft;
+      const draft = nextVault.isolatedDrafts.drafts.find((d) => d.id === change.draftIdOrRecipient);
+      const blocked = (reason: string) => ({
+        ok: false,
+        policyBlocked: true,
+        error: reason,
+        affectedPeople: [],
+        violations: [reason],
       });
-      if (!audit.passed) {
-        return {
-          ok: false,
-          policyBlocked: true,
-          violations: audit.allViolations,
-          error: "口径红线自检拦截：修改后的草稿违反了业务红线，未写入仓库。",
-          affectedPeople: [],
-        };
-      }
-      const refreshed = nextVault.isolatedDrafts.drafts[idx];
-      if (refreshed) {
-        const res = audit.draftResults.find((r) => r.draftId === refreshed.id);
-        refreshed.policyCheck = {
-          passed: true,
-          checkedRules: res?.checkedRules ?? refreshed.policyCheck.checkedRules,
-          violationsFound: [],
-          autoRevised: false,
-        };
-      }
+      if (
+        !draft ||
+        !existingNote ||
+        existingNote.projectId !== params.projectId ||
+        existingNote.frozen ||
+        existingNote.moduleKey !== "progress" ||
+        typeof change.newContent !== "string" ||
+        Object.keys(sp).length !== 1 ||
+        params.newText !== undefined ||
+        params.oldText !== undefined
+      )
+        return blocked("请先对当前项目、收件人和正文重新审核");
+      const audit = reviewDraft(
+        latestVault,
+        {
+          projectId: params.projectId,
+          draftId: draft.id,
+          recipient: draft.recipient,
+          audienceType: draft.audienceType,
+          content: change.newContent,
+          title: change.newTitle ?? draft.title,
+          recheck: change.recheck,
+        },
+        typeof change.credential === "string" ? change.credential : "",
+      );
+      if (!audit.passed)
+        return { ...blocked(audit.violations.join("；")), violations: audit.violations };
+      if (
+        existingNote.manualOverride &&
+        existingNote.content.includes("## 分口径隔离沟通草稿") &&
+        !existingNote.content.includes(draft.content)
+      )
+        return blocked("人工稿已修改，请先重新比较");
+      draft.content = change.newContent;
+      draft.editVersion = crypto.randomUUID();
+      draft.invalidReason = undefined;
+      draft.policyCheck = {
+        passed: true,
+        checkedRules: audit.checkedRules,
+        violationsFound: [],
+        autoRevised: false,
+      };
     }
 
     let resolvedParamMeta: ApplyVaultPatchResult["resolvedParam"];
@@ -2366,8 +2391,11 @@ function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
           ? sp.resolveMissingParam.confirmedValue?.trim()
           : undefined;
       const id = typeof sp.resolveMissingParam === "object" ? sp.resolveMissingParam.id : undefined;
-      const matches = nextVault.techBoundary.missingParameters.filter(
-        (m) => m.paramName === kw && (!id || id === m.id),
+      const matches = nextVault.techBoundary.missingParameters.filter((m) =>
+        id
+          ? m.id === id && m.paramName === kw
+          : m.paramName === kw ||
+            (!attentionEnabled(params.projectId) && kw.length > 0 && m.paramName.includes(kw)),
       );
       if (matches.length !== 1)
         return {
@@ -2507,6 +2535,10 @@ function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
         affectedPeople: [],
         error: "参数基线已变化",
       };
+    if (paramId && attentionEnabled(params.projectId))
+      invalidateDrafts(nextVault, [
+        resolvedParamMeta?.paramName ?? sp.upsertMissingParam?.paramName ?? "",
+      ]);
     const { diffSummary, changeMap } = computeVaultDiff(latestVault, nextVault);
     const runId = `run-patch-${crypto.randomUUID().slice(0, 8)}`;
     const now = Date.now();
@@ -2543,6 +2575,31 @@ function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
       changeMap,
     });
 
+    if (sp.updateDraft && existingNote) {
+      const original = latestVault.isolatedDrafts.drafts.find(
+        (d) => d.id === sp.updateDraft?.draftIdOrRecipient,
+      );
+      const old = original?.content;
+      const start = existingNote.content.indexOf(
+        `### ${original?.title}（受众：${original?.recipient}｜`,
+      );
+      const end = existingNote.content.indexOf("\n##", start + 1);
+      const section = existingNote.content.slice(start, end < 0 ? undefined : end);
+      const next =
+        start >= 0 && old && section.includes(old)
+          ? existingNote.content.replace(section, () =>
+              section.replace(old, () => sp.updateDraft?.newContent ?? ""),
+            )
+          : existingNote.content;
+      reviseBlock(existingNote, next, params.reason);
+      return {
+        ok: true,
+        policyBlocked: false,
+        violations: [],
+        affectedPeople: [],
+        note: getVaultNote(normalizedPath) ?? undefined,
+      };
+    }
     if (paramId && existingNote) {
       const content = sp.upsertMissingParam
         ? existingNote.content
@@ -2707,6 +2764,15 @@ function applyPatch(params: ApplyVaultPatchParams): ApplyVaultPatchResult {
 
   // Deterministic guardrail if editing owner draft text directly in 02-项目进展与快照.md
   if (latestVault && normalizedPath.endsWith("02-项目进展与快照.md")) {
+    const draftSection = (text: string) =>
+      text.match(/## 分口径隔离沟通草稿[\s\S]*?(?=\n## |$)/)?.[0];
+    if (draftSection(nextContent) !== draftSection(baseNote.content))
+      return {
+        ok: false,
+        policyBlocked: true,
+        violations: ["请在发消息页审核后保存草稿"],
+        affectedPeople: [],
+      };
     const check = checkRawOwnerDraftSectionPolicy(nextContent, latestVault);
     if (!check.passed) {
       return {

@@ -1,4 +1,5 @@
 import type { AppType } from "@cangting/server/src/app";
+import { DraftReviewSchema } from "@cangting/shared";
 import type {
   AgentTraceEvent,
   ArchiveJobEventItem,
@@ -137,11 +138,7 @@ export interface PatchVaultNoteResponse {
   };
 }
 
-export interface CheckRedlinesResponse {
-  passed: boolean;
-  checkedRules: string[];
-  violations: string[];
-}
+export type CheckRedlinesResponse = import("@cangting/shared").DraftReview;
 
 export interface SubmitArchiveJobResponse {
   taskId: string;
@@ -694,22 +691,36 @@ export async function patchVaultNote(body: {
   return data;
 }
 
-export async function checkDraftRedlines(body: {
-  projectId: string;
-  audienceType: IsolatedDraftItem["audienceType"];
-  recipient: string;
-  title: string;
-  content: string;
-}): Promise<CheckRedlinesResponse> {
+export async function checkDraftRedlines(
+  body: import("@cangting/shared").DraftReviewInput,
+): Promise<CheckRedlinesResponse> {
   const res = await fetch("/api/vault/check-redlines", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(6000),
   });
-  if (!res.ok) {
-    throw new Error(`红线校验失败 (${res.status})`);
-  }
-  return (await res.json()) as CheckRedlinesResponse;
+  if (!res.ok) throw new Error("审核失败");
+  return DraftReviewSchema.parse(await res.json());
+}
+
+export async function prepareCopy(
+  body: import("@cangting/shared").DraftReviewInput,
+  credential: string,
+) {
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(body.projectId)}/drafts/${encodeURIComponent(body.draftId)}/prepare-copy`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...body, credential }),
+      signal: AbortSignal.timeout(6000),
+    },
+  );
+  if (!res.ok) throw new Error("复核失败");
+  const { content } = await res.json();
+  if (content !== body.content) throw new Error("稿件已变化");
+  return content as string;
 }
 
 export async function searchVaultApi(

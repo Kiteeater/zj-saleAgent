@@ -160,7 +160,30 @@ export const PolicyCheckResultSchema = z.object({
 });
 export type PolicyCheckResult = z.infer<typeof PolicyCheckResultSchema>;
 
+export const DraftReviewInputSchema = z.object({
+  projectId: z.string().min(1),
+  draftId: z.string().min(1),
+  audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
+  recipient: z.string().min(1),
+  title: z.string(),
+  content: z.string().refine((s) => s.trim().length > 0),
+  recheck: z.boolean().optional(),
+});
+export type DraftReviewInput = z.infer<typeof DraftReviewInputSchema>;
+export const DraftReviewSchema = z.object({
+  passed: z.boolean(),
+  checkedRules: z.array(z.string()),
+  violations: z.array(z.string()),
+  credential: z.string().optional(),
+  expiresAt: z.number().optional(),
+});
+export type DraftReview = z.infer<typeof DraftReviewSchema>;
 export const IsolatedDraftItemSchema = z.object({
+  memberId: z.string().optional(),
+  dependencies: z.array(z.string()).optional(),
+  invalidReason: z.string().optional(),
+  editVersion: z.string().optional(),
+  dependencyVersion: z.string().optional(),
   id: z.string(),
   audienceType: z.enum(["owner", "channel_partner", "internal_rd", "internal_eng", "internal_biz"]),
   recipient: z.string(),

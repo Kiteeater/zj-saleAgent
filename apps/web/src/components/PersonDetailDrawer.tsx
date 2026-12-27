@@ -435,7 +435,11 @@ export function PersonDetailDrawer() {
                             <span
                               className={`badge ${draft.policyCheck.passed ? "badge-ok" : "badge-danger"}`}
                             >
-                              {draft.policyCheck.passed ? "合规" : "违规"}
+                              {draft.invalidReason
+                                ? "需重审"
+                                : draft.policyCheck.passed
+                                  ? "已检查"
+                                  : "违规"}
                             </span>
                           </div>
                         </div>

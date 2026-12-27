@@ -116,7 +116,7 @@ try {
   assert.equal((await read(other, late.id)).businessEvents?.[0].deltaCny, -300000);
   await api(`${other}/${budget.id}`, undefined, 404);
   console.log("SA-01 passed");
-  if (process.argv[2] !== "SA-01") {
+  if (process.argv[2] === "SA-02") {
     process.env.SALES_ATTENTION_PROJECT = base.split("/")[1];
     const projectId = base.split("/")[1];
     const { getLatestCompletedVault, getVaultTree, getVaultNote } = await import(
@@ -207,6 +207,147 @@ try {
     );
     assert.match(note("progress").content, /人工修订/);
     console.log("SA-02 passed");
+  }
+  if (process.argv[2] === "SA-03") {
+    const jobs = await create("SA3");
+    const projectId = jobs.split("/")[1];
+    await paste(jobs, "吕师傅：进水口水深 11–12 米，露出旧绳，有缠绕风险。");
+    await paste(jobs, m1);
+    const { db } = await import("../db/index.js");
+    const { agentRuns, personProjectMemberships } = await import("../db/schema.js");
+    const { persistVaultCards } = await import("../db/seed.js");
+    const { eq, desc } = await import("drizzle-orm");
+    const { getLatestCompletedVault, getVaultTree } = await import("../vault/vault-manager.js");
+    const run = db
+      .select()
+      .from(agentRuns)
+      .where(eq(agentRuns.projectId, projectId))
+      .orderBy(desc(agentRuns.createdAt))
+      .get();
+    const vault = run?.vaultSnapshot;
+    assert(run && vault);
+    const member = db
+      .select()
+      .from(personProjectMemberships)
+      .where(eq(personProjectMemberships.projectId, projectId))
+      .get();
+    assert(member);
+    const draft = (id: string, title: string, content: string) => ({
+      id,
+      title,
+      content,
+      memberId: member.personId,
+      audienceType: "owner" as const,
+      recipient: "吕师傅",
+      purpose: title,
+      channel: "wechat" as const,
+      policyCheck: {
+        passed: true,
+        checkedRules: ["旧规则"],
+        violationsFound: [],
+        autoRevised: false,
+      },
+    });
+    const quote = draft("d1", "报价", "原估 180 万。");
+    const dam = draft("d2", "查坝", "请核对查坝方案。");
+    const manual = { ...draft("d3", "清理", "人工稿：清理安排。"), editVersion: "manual" };
+    vault.isolatedDrafts.drafts = [quote, dam, manual];
+    db.update(agentRuns).set({ vaultSnapshot: vault }).where(eq(agentRuns.id, run.id)).run();
+    persistVaultCards({ projectId, runId: run.id, vault });
+    const request = async (url: string, body: unknown, status = 200) => {
+      const r = await app.request(`/api${url}`, {
+        method: url === "/vault/note" ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const response = await r.json();
+      assert.equal(r.status, status, JSON.stringify(response).slice(0, 300));
+      return response;
+    };
+    const input = (d: typeof quote) => ({
+      projectId,
+      draftId: d.id,
+      recipient: d.recipient,
+      audienceType: d.audienceType,
+      title: d.title,
+      content: d.content,
+    });
+    const check = "/vault/check-redlines";
+    const copy = `/projects/${projectId}/drafts/d2/prepare-copy`;
+    const before = await request(check, input(quote));
+    assert(before.credential);
+    const verified = await request(check, input(dam));
+    assert(verified.credential);
+    const body = { ...input(dam), credential: verified.credential };
+    const proposal = await paste(jobs, m2);
+    assert.equal((await request(check, { ...input(quote), recheck: true })).passed, false);
+    const event = proposal.businessEvents?.[0];
+    assert(event);
+    await api(`${jobs}/${proposal.id}/decide`, {
+      eventId: event.id,
+      base: event.base,
+      key: "reject",
+      action: "reject",
+      reason: "保留原估",
+    });
+    assert.equal((await request(check, input(quote))).passed, false);
+    assert.equal((await request(check, { ...input(quote), recheck: true })).passed, true);
+    await request(
+      copy.replace("d2/", "d1/"),
+      { ...input(quote), credential: before.credential, recheck: true },
+      422,
+    );
+    assert.deepEqual(await request(copy, body), { content: dam.content });
+    await request(copy, { ...body, content: "另一个版本" }, 422);
+    await request(copy, { ...body, recipient: "王工" }, 422);
+    await request(copy, { ...body, projectId: "other" }, 409);
+    await request(copy, { ...body, credential: "1.expired" }, 422);
+    assert.equal((await request(check, { ...input(dam), content: "保证清干净" })).passed, false);
+    const change = "请再次核对查坝方案。";
+    const reviewed = await request(check, { ...input(dam), content: change });
+    const save = (credential: string, status: number) =>
+      request(
+        "/vault/note",
+        {
+          projectId,
+          path: getVaultTree(projectId).find((n) => n.moduleKey === "progress")?.path,
+          structuredPatch: {
+            updateDraft: { draftIdOrRecipient: dam.id, newContent: change, credential },
+          },
+        },
+        status,
+      );
+    await save(verified.credential, 422);
+    await save(reviewed.credential, 200);
+    await request(copy, body, 422);
+    await paste(jobs, "清理先暂缓，查坝独立推进。");
+    const current = getLatestCompletedVault(projectId)?.isolatedDrafts.drafts;
+    assert.equal(current?.[2].content, manual.content);
+    assert.match(current?.[2].invalidReason ?? "", /清理/);
+    assert.equal(current?.[1].content, change);
+    assert.equal(current?.[1].invalidReason, undefined);
+    const next = { ...input(dam), content: change, recheck: true };
+    const allowed = await request(check, next);
+    assert(allowed.credential);
+    db.delete(personProjectMemberships).where(eq(personProjectMemberships.id, member.id)).run();
+    await request(copy, { ...next, credential: allowed.credential }, 422);
+    db.insert(personProjectMemberships).values(member).run();
+    if (process.argv.includes("--browser")) {
+      const { serve } = await import("@hono/node-server");
+      const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+      try {
+        await new Promise<void>((resolve) => server.once("listening", resolve));
+        const address = server.address();
+        assert(address && typeof address !== "string");
+        const driver = await import(
+          new URL("../../../web/eval/draft-review.mjs", import.meta.url).href
+        );
+        await driver.run(address.port);
+      } finally {
+        server.close();
+      }
+    }
+    console.log("SA-03 passed");
   }
 } finally {
   sqlite.close();
