@@ -1,5 +1,6 @@
 import type { EvidenceQuote, TechBoundaryPayload } from "@cangting/shared";
-import { ArrowUpRight, BookOpen, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, BookOpen, ChevronDown, ChevronRight, ShieldCheck } from "lucide-react";
+import { useState } from "react";
 import { S2_PRODUCT_BASELINE, getProjectSalesKnowledge } from "../lib/salesKnowledgeBriefing";
 import type { ProjectDTO } from "../store/useWorkspaceStore";
 
@@ -17,35 +18,59 @@ export function CapabilityBoundaryPanel({
   capabilityItems: TechBoundaryPayload["capabilityItems"];
   onJumpQuote: (quote: EvidenceQuote, labelHint?: string) => void;
 }) {
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [baselineOpen, setBaselineOpen] = useState(false);
+
+  const toggle = (id: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   return (
     <div className="doc-paper reference-paper">
       <section className="paper-section">
         <div className="paper-section-head">
-          <h2 className="paper-h2">本项目需求能力边界与内部归口</h2>
-          <span className="section-count num-tabular">{capabilityItems.length} 项定性</span>
+          <h2 className="paper-h2">需求边界与归口</h2>
+          <span className="section-count num-tabular">{capabilityItems.length} 项</span>
         </div>
 
         {capabilityItems.length === 0 ? (
-          <p className="muted-copy">
-            当前项目尚未提炼具体需求边界，导入沟通记录后将自动对照汐眼 S2
-            标定归口部门；下方为沧汀通用产品与提单基准。
-          </p>
+          <p className="muted-copy">导入沟通记录后自动标定能力边界。</p>
         ) : (
-          <div className="capability-list">
+          <div className="compact-list-rows">
             {capabilityItems.map((item) => {
               const boundary = BOUNDARY_LABELS[item.boundaryStatus] ?? {
                 label: item.boundaryStatus,
                 cls: "badge-neutral",
               };
+              const expanded = expandedIds.has(item.id);
               const firstEvidence = item.evidence[0];
 
               return (
-                <article key={item.id} className="capability-row">
-                  <div className="capability-row-head">
-                    <div className="capability-row-badges">
-                      <span className={`badge ${boundary.cls}`}>{boundary.label}</span>
-                      <span className="capability-dept">归口：{item.ownerDept}</span>
-                    </div>
+                <article
+                  key={item.id}
+                  className={`compact-expand-row ${expanded ? "is-open" : ""}`}
+                >
+                  <div className="compact-row-bar">
+                    <button
+                      type="button"
+                      className="compact-row-trigger"
+                      aria-expanded={expanded}
+                      onClick={() => toggle(item.id)}
+                    >
+                      <ChevronRight
+                        size={14}
+                        className={`disclosure-caret ${expanded ? "is-open" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span className={`badge shrink-0 ${boundary.cls}`}>{boundary.label}</span>
+                      <span className="compact-row-title">{item.customerPhrase}</span>
+                      <span className="muted-copy shrink-0">{item.ownerDept}</span>
+                    </button>
                     {firstEvidence && (
                       <button
                         type="button"
@@ -58,18 +83,18 @@ export function CapabilityBoundaryPanel({
                     )}
                   </div>
 
-                  <h3 className="capability-phrase">{item.customerPhrase}</h3>
-
-                  <div className="capability-details">
-                    <p className="verify-detail-line">
-                      <span className="verify-detail-label">专业转译：</span>
-                      <span>{item.plainTranslation}</span>
-                    </p>
-                    <p className="verify-detail-line">
-                      <span className="verify-detail-label">执行边界：</span>
-                      <span>{item.explanation}</span>
-                    </p>
-                  </div>
+                  {expanded && (
+                    <div className="compact-row-detail">
+                      <p className="verify-detail-line">
+                        <span className="verify-detail-label">转译：</span>
+                        <span>{item.plainTranslation}</span>
+                      </p>
+                      <p className="verify-detail-line">
+                        <span className="verify-detail-label">边界：</span>
+                        <span>{item.explanation}</span>
+                      </p>
+                    </div>
+                  )}
                 </article>
               );
             })}
@@ -77,27 +102,45 @@ export function CapabilityBoundaryPanel({
         )}
       </section>
 
-      <section className="paper-section">
-        <div className="paper-section-head">
-          <h2 className="paper-h2">
-            <ShieldCheck size={16} aria-hidden="true" />
-            <span>{S2_PRODUCT_BASELINE.productName} · 标准包与协同基准</span>
-          </h2>
-          <span className="section-count">沧汀通用规则</span>
-        </div>
+      <div className="knowledge-drawer-card">
+        <button
+          type="button"
+          className="knowledge-drawer-toggle"
+          aria-expanded={baselineOpen}
+          onClick={() => setBaselineOpen((v) => !v)}
+        >
+          <span className="knowledge-drawer-left">
+            <ShieldCheck size={15} aria-hidden="true" />
+            <strong>{S2_PRODUCT_BASELINE.productName} · 通用基准</strong>
+            <span className="badge badge-neutral num-tabular">
+              {S2_PRODUCT_BASELINE.items.length} 条
+            </span>
+          </span>
+          <span className="knowledge-drawer-cta">
+            {baselineOpen ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
+          </span>
+        </button>
 
-        <div className="s2-baseline-grid">
-          {S2_PRODUCT_BASELINE.items.map((rule) => (
-            <article key={rule.id} className="s2-baseline-card">
-              <div className="s2-baseline-head">
-                <h3 className="s2-baseline-title">{rule.title}</h3>
-                <span className={`badge ${rule.badgeClass}`}>{rule.tag}</span>
-              </div>
-              <p className="s2-baseline-desc">{rule.description}</p>
-            </article>
-          ))}
-        </div>
-      </section>
+        {baselineOpen && (
+          <div className="knowledge-drawer-body">
+            <div className="s2-baseline-grid">
+              {S2_PRODUCT_BASELINE.items.map((rule) => (
+                <article key={rule.id} className="s2-baseline-card">
+                  <div className="s2-baseline-head">
+                    <h3 className="s2-baseline-title">{rule.title}</h3>
+                    <span className={`badge ${rule.badgeClass}`}>{rule.tag}</span>
+                  </div>
+                  <p className="s2-baseline-desc">{rule.description}</p>
+                </article>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -118,8 +161,8 @@ export function SalesTechKnowledgePanel({
       {asrCorrections.length > 0 && (
         <section className="paper-section">
           <div className="paper-section-head">
-            <h2 className="paper-h2">现场术语与传话纠偏</h2>
-            <span className="section-count num-tabular">{asrCorrections.length} 条还原</span>
+            <h2 className="paper-h2">术语纠偏</h2>
+            <span className="section-count num-tabular">{asrCorrections.length} 条</span>
           </div>
 
           <div className="asr-correction-list">
@@ -130,7 +173,7 @@ export function SalesTechKnowledgePanel({
                 <article key={asr.wrongTerm} className="asr-correction-row">
                   <div className="asr-correction-head">
                     <div className="asr-term-pair">
-                      <span className="asr-term-wrong">「{asr.wrongTerm}」</span>
+                      <span className="asr-term-wrong">{asr.wrongTerm}</span>
                       <span className="asr-term-arrow" aria-hidden="true">
                         →
                       </span>
@@ -158,8 +201,8 @@ export function SalesTechKnowledgePanel({
       <section className="paper-section">
         <div className="paper-section-head">
           <h2 className="paper-h2">
-            <BookOpen size={16} aria-hidden="true" />
-            <span>销售必备技术与行业业务知识</span>
+            <BookOpen size={15} aria-hidden="true" />
+            <span>场景速查</span>
           </h2>
           <span className="badge badge-neutral">{sceneLabel}</span>
         </div>
@@ -169,7 +212,6 @@ export function SalesTechKnowledgePanel({
             <article key={card.id} className="knowledge-brief-card">
               <span className="knowledge-cat-label">{card.category}</span>
               <h3 className="knowledge-card-title">{card.title}</h3>
-              <p className="knowledge-card-summary">{card.summary}</p>
               <ul className="compact-list knowledge-point-list">
                 {card.keyPoints.map((pt) => (
                   <li key={pt}>{pt}</li>

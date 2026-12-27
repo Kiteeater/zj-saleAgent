@@ -1,6 +1,7 @@
 import type { AgentTraceEvent, ArchiveJobItem, ChatMessage } from "@cangting/shared";
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -12,11 +13,9 @@ import {
   Loader2,
   Paperclip,
   Send,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Upload,
-  Wrench,
   X,
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
@@ -164,18 +163,22 @@ function AgentTurn({ message }: { message: ChatMessage }) {
 
       {(message.updatedNotes.length > 0 || message.affectedPeople.length > 0) && (
         <div className="agent-receipts">
-          {message.updatedNotes.map((note) => (
-            <button
-              key={`${note.notePath}-${note.action}`}
-              type="button"
-              className="receipt-chip"
-              onClick={() => void jumpToVaultNote(note.notePath)}
-            >
-              <FilePlus2 size={12} aria-hidden="true" />
-              <span>{note.notePath.split("/").pop()?.replace(/\.md$/, "")}</span>
-            </button>
-          ))}
-          {message.affectedPeople.map((p) => (
+          {message.updatedNotes.slice(0, 3).map((note) => {
+            const rawName = note.notePath.split("/").pop()?.replace(/\.md$/, "") ?? note.notePath;
+            const cleanName = rawName.replace(/^\d+-/, "");
+            return (
+              <button
+                key={`${note.notePath}-${note.action}`}
+                type="button"
+                className="receipt-chip"
+                onClick={() => void jumpToVaultNote(note.notePath)}
+              >
+                <FilePlus2 size={12} aria-hidden="true" />
+                <span>{cleanName}</span>
+              </button>
+            );
+          })}
+          {message.affectedPeople.slice(0, 4).map((p) => (
             <button
               key={p.personId}
               type="button"
@@ -245,9 +248,11 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
           ) : (
             <AlertCircle size={14} className="text-danger" aria-hidden="true" />
           )}
-          <span className="archive-job-id num-tabular">{job.id}</span>
           <span className={`badge ${meta.cls}`}>{meta.label}</span>
-          {impactDecision && <span className="badge badge-neutral">决策：{impactDecision}</span>}
+          {summary && (
+            <span className="muted-copy num-tabular">归档 {summary.factIds.length} 条事实</span>
+          )}
+          {impactDecision && <span className="badge badge-neutral">{impactDecision}</span>}
         </div>
         <span className="chat-time num-tabular">{formatClock(job.updatedAt)}</span>
       </div>
@@ -434,12 +439,6 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
         </div>
       )}
 
-      <div className="archive-job-meta-row num-tabular">
-        <span>原料：{job.materialId}</span>
-        {job.publishedRevisionId && <span>版本：{job.publishedRevisionId}</span>}
-        {summary && <span>事实：{summary.factIds.length} 条</span>}
-      </div>
-
       {job.status === "succeeded" && (
         <div className="chat-effects">
           <button
@@ -448,7 +447,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
             onClick={() => void jumpToVaultNote("background", "structured")}
           >
             <FilePlus2 size={12} aria-hidden="true" />
-            <span>项目背景 (01)</span>
+            <span>项目概览</span>
           </button>
           <button
             type="button"
@@ -456,7 +455,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
             onClick={() => void jumpToVaultNote("facts", "structured")}
           >
             <FileText size={12} aria-hidden="true" />
-            <span>事实索引与原话 (04)</span>
+            <span>原话核对</span>
           </button>
           {(summary?.affectedPeople ?? []).map((p) => (
             <button
@@ -466,7 +465,7 @@ function ArchiveJobCard({ job }: { job: ArchiveJobItem }) {
               onClick={() => void jumpToPerson(p.personId)}
             >
               {p.hasUnreadUpdate && <span className="dot-indicator dot-blue" aria-hidden="true" />}
-              <span>[[{p.name}]] · 查看人物档案</span>
+              <span>{p.name}</span>
             </button>
           ))}
         </div>
@@ -528,11 +527,10 @@ export function AgentChatView() {
     streamingNotes,
     streamingPeople,
     chatError,
-    health,
-    llmOverride,
     sendChatTurn,
     cancelChatTurn,
     switchProject,
+    openProjectDetail,
     setShowSettingsModal,
     jumpToPerson,
     jumpToVaultNote,
@@ -544,7 +542,6 @@ export function AgentChatView() {
   const [supplementText, setSupplementText] = useState("");
 
   const [stagedFiles, setStagedFiles] = useState<File[]>([]);
-  const [mode, setMode] = useState<"auto" | "ingest" | "chat">("auto");
   const [dragActive, setDragActive] = useState(false);
   const [confirmName, setConfirmName] = useState("");
   const [confirmCode, setConfirmCode] = useState("");
@@ -567,12 +564,18 @@ export function AgentChatView() {
     setConfirmName(pendingProjectCreation.suggestedName);
     setConfirmCode(pendingProjectCreation.suggestedCode);
   }, [pendingProjectCreation]);
-  const llmReady = Boolean(llmOverride.apiKey || health?.llmConfigured);
-  const effectiveModel = llmOverride.model || health?.model || "离线解析态";
+
   const unreadPeople = (peopleGraph?.people ?? []).filter(
     (p) => p.hasUnreadUpdate && p.linkedProjects.some((link) => link.projectId === project?.id),
   );
   const isSceneC = project?.id === "scene-c-yanhu";
+  const activeProjectMeta = projectsList.find((p) => p.id === project?.id);
+  const isInitialWelcomeOnly =
+    chatMessages.length === 1 &&
+    chatMessages[0]?.role === "assistant" &&
+    archiveJobs.length === 0 &&
+    !isStreamingChat &&
+    (chatMessages[0].content.includes("已初始化") || chatMessages[0].content.includes("已切换到"));
 
   const autoScrollKey = `${archiveJobs.length}:${!!pendingProjectCreation}:${chatMessages.length}:${streamingText.length}:${streamingTrace.length}`;
   useEffect(() => {
@@ -618,7 +621,7 @@ export function AgentChatView() {
     setSupplementText("");
     setStagedFiles([]);
     draftIdempotencyKeyRef.current = null;
-    await sendChatTurn({ message: msg, supplementNote, files, mode, idempotencyKey });
+    await sendChatTurn({ message: msg, supplementNote, files, mode: "auto", idempotencyKey });
   };
 
   const handleConfirmProjectCreation = async () => {
@@ -664,7 +667,7 @@ export function AgentChatView() {
                 <FolderKanban size={13} className="agent-project-icon" aria-hidden="true" />
                 <select
                   className="agent-project-select"
-                  aria-label="选择 Agent 作用项目"
+                  aria-label="选择当前项目"
                   value={project.id}
                   onChange={(e) => {
                     setInputText("");
@@ -683,77 +686,99 @@ export function AgentChatView() {
             )}
           </div>
 
-          <button
-            type="button"
-            className="agent-model-pill"
-            onClick={() => setShowSettingsModal(true)}
-            title="点击调整模型配置"
-          >
-            <span
-              className={`dot-indicator ${llmReady ? "dot-ok" : "dot-warn"}`}
-              aria-hidden="true"
-            />
-            <span>{llmReady ? effectiveModel : "离线解析态"}</span>
-            <SlidersHorizontal size={12} aria-hidden="true" />
-          </button>
-        </div>
-        <fieldset className="seg-group fieldset-bare" aria-label="消息处理模式">
-          {(
-            [
-              { id: "auto", label: "自动识别" },
-              { id: "ingest", label: "材料入库" },
-              { id: "chat", label: "问答 / 纠错" },
-            ] as const
-          ).map((m) => (
+          {project && (
             <button
-              key={m.id}
               type="button"
-              className={`seg-tab ${mode === m.id ? "seg-tab--active" : ""}`}
-              aria-pressed={mode === m.id}
-              onClick={() => setMode(m.id)}
+              className="btn btn-ghost btn-sm"
+              onClick={() => void openProjectDetail(project.id, "overview")}
             >
-              {m.label}
+              项目概览
+              <ArrowRight size={13} aria-hidden="true" />
             </button>
-          ))}
-        </fieldset>
-        <DailyBriefing />
+          )}
+        </div>
       </header>
 
-      {(stagedFiles.length > 0 || mode === "ingest") && (
-        <input
-          className="input"
-          placeholder="补充说明（不计入原话）"
-          value={supplementText}
-          onChange={(e) => setSupplementText(e.target.value)}
-        />
-      )}
       <div className="agent-stream">
         <div className="agent-stream-inner">
-          {unreadPeople.length > 0 && (
-            <div className="agent-unread-strip">
-              <span className="agent-unread-label">待查阅人物动态：</span>
-              <div className="chip-wrap">
-                {unreadPeople.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="receipt-chip is-person"
-                    onClick={() => void jumpToPerson(p.id)}
-                  >
-                    <span className="dot-indicator dot-blue" aria-hidden="true" />
-                    <span>{p.name}</span>
-                  </button>
-                ))}
+          <DailyBriefing />
+
+          {isInitialWelcomeOnly && project ? (
+            <section className="agent-welcome-card" aria-label="当前项目速览">
+              <div className="agent-welcome-top">
+                <span className="project-switcher-code num-tabular">{project.code}</span>
+                {activeProjectMeta?.stats?.stageLabel && (
+                  <span className="badge badge-owner">
+                    {activeProjectMeta.stats.stageLabel} · {activeProjectMeta.stats.stageIndex ?? 2}
+                    /5
+                  </span>
+                )}
               </div>
-            </div>
+              <h2 className="agent-welcome-title">{project.name}</h2>
+
+              {activeProjectMeta?.stats && (
+                <div className="agent-welcome-kpis num-tabular">
+                  <span>
+                    <strong>{activeProjectMeta.stats.pendingActionCount ?? 0}</strong> 待办
+                  </span>
+                  <span className={activeProjectMeta.stats.missingParamCount ? "is-warn" : ""}>
+                    <strong>{activeProjectMeta.stats.missingParamCount ?? 0}</strong> 缺参
+                  </span>
+                  <span className={activeProjectMeta.stats.highConflictCount ? "is-danger" : ""}>
+                    <strong>{activeProjectMeta.stats.highConflictCount ?? 0}</strong> 冲突
+                  </span>
+                  <span>
+                    <strong>{activeProjectMeta.stats.materialCount ?? 0}</strong> 材料
+                  </span>
+                </div>
+              )}
+
+              {unreadPeople.length > 0 && (
+                <div className="agent-welcome-unread">
+                  <span className="muted-copy">待阅</span>
+                  {unreadPeople.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="receipt-chip is-person"
+                      onClick={() => void jumpToPerson(p.id)}
+                    >
+                      <span className="dot-indicator dot-blue" aria-hidden="true" />
+                      <span>{p.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          ) : (
+            <>
+              {unreadPeople.length > 0 && (
+                <div className="agent-unread-strip">
+                  <span className="agent-unread-label">待阅</span>
+                  <div className="chip-wrap">
+                    {unreadPeople.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className="receipt-chip is-person"
+                        onClick={() => void jumpToPerson(p.id)}
+                      >
+                        <span className="dot-indicator dot-blue" aria-hidden="true" />
+                        <span>{p.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {chatMessages.map((msg) => (
+                <AgentTurn key={msg.id} message={msg} />
+              ))}
+            </>
           )}
 
-          {chatMessages.map((msg) => (
-            <AgentTurn key={msg.id} message={msg} />
-          ))}
-
           {!project && !pendingProjectCreation && (
-            <p className="muted-copy">暂无项目。粘贴原话或添加附件，确认新建项目后开始归档。</p>
+            <p className="muted-copy">粘贴记录或拖入文件，即可新建项目并归档。</p>
           )}
           {archiveJobs.map((job) => (
             <ArchiveJobCard key={job.id} job={job} />
@@ -877,7 +902,7 @@ export function AgentChatView() {
 
       <div className="agent-composer-wrap">
         <div className="agent-composer-inner">
-          {!isStreamingChat && (
+          {!isStreamingChat && isInitialWelcomeOnly && (
             <div className="agent-prompt-chips" aria-label="快捷指令">
               {isSceneC ? (
                 <>
@@ -886,7 +911,7 @@ export function AgentChatView() {
                     className="prompt-chip"
                     onClick={() => void handlePresetUploadDepth()}
                   >
-                    模拟导入：吕师傅补报 12 米水深
+                    导入演示：补报 12 米水深
                   </button>
                   <button
                     type="button"
@@ -895,7 +920,7 @@ export function AgentChatView() {
                       setInputText("周五中午前我该先推进哪些事？分别要守住什么口径红线？")
                     }
                   >
-                    梳理周五前待办与口径红线
+                    周五前先做什么？
                   </button>
                   <button
                     type="button"
@@ -906,7 +931,7 @@ export function AgentChatView() {
                       )
                     }
                   >
-                    纠错：更新水深参数与研发草稿
+                    补水深并改研发草稿
                   </button>
                 </>
               ) : (
@@ -916,14 +941,14 @@ export function AgentChatView() {
                     className="prompt-chip"
                     onClick={() => setInputText("帮我总结这个项目当前的推进卡点与缺失信息")}
                   >
-                    总结当前卡点与缺失信息
+                    当前卡点与缺参
                   </button>
                   <button
                     type="button"
                     className="prompt-chip"
                     onClick={() => setInputText("梳理本项目对外沟通需要注意的口径红线")}
                   >
-                    检查对外口径红线
+                    对外口径红线
                   </button>
                 </>
               )}
@@ -942,7 +967,7 @@ export function AgentChatView() {
             {dragActive && (
               <div className="drop-overlay">
                 <Upload size={22} aria-hidden="true" />
-                <span>松开以导入 .docx / .xlsx / .csv / .txt / .md 材料</span>
+                <span>松开导入文件</span>
               </div>
             )}
 
@@ -969,11 +994,20 @@ export function AgentChatView() {
               </div>
             )}
 
+            {stagedFiles.length > 0 && (
+              <input
+                className="agent-supplement-inline"
+                placeholder="补充说明（可选，不计入原话）"
+                value={supplementText}
+                onChange={(e) => setSupplementText(e.target.value)}
+              />
+            )}
+
             <textarea
               className="agent-textarea"
               rows={2}
               aria-label="向 Agent 输入指令或粘贴材料"
-              placeholder={`向 Agent 提问「${project?.name ?? "当前项目"}」进度、纠错改稿，或直接拖入/粘贴新沟通材料…`}
+              placeholder="问进度、改草稿，或拖入文件…"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               onKeyDown={(e) => {
@@ -1001,12 +1035,13 @@ export function AgentChatView() {
                 <button
                   type="button"
                   className="btn btn-ghost btn-sm"
+                  title="支持 .docx / .xlsx / .csv / .txt / .md"
                   onClick={() => fileInputRef.current?.click()}
                 >
                   <Paperclip size={14} aria-hidden="true" />
-                  导入文件
+                  添加文件
                 </button>
-                <span className="composer-hint">支持 docx / xlsx / txt / md · ⌘Enter 发送</span>
+                <span className="composer-hint">⌘↵</span>
               </div>
 
               {isStreamingChat ? (

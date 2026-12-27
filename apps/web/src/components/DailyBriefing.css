@@ -1,77 +1,166 @@
 .daily-brief {
-  max-width: 780px;
-  margin: 6px auto 0;
+  width: 100%;
   color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 0.8125rem;
+  line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.daily-line,
-.daily-links,
-.daily-brief button,
-.daily-brief strong {
+
+.daily-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.daily-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.daily-toggle:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-control);
+  color: var(--text-primary);
+}
+
+.daily-toggle-title {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.daily-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.daily-clean-tag {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.daily-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.daily-refresh:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.daily-body {
+  margin-top: 8px;
+  max-height: min(36dvh, 320px);
+  overflow: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.daily-group-head {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-.daily-line,
-.daily-links {
-  flex-wrap: wrap;
-}
-.daily-brief button {
-  color: var(--accent-solid);
-  padding: 4px;
-  border-radius: 5px;
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-.daily-brief button:hover,
-.daily-brief summary:hover {
-  background: var(--bg-hover);
-}
-.daily-brief button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-.daily-line span,
-.daily-brief small {
-  font-size: 12px;
+  font-size: 0.75rem;
+  font-weight: 600;
   color: var(--text-muted);
+  margin-bottom: 4px;
 }
-.daily-line span {
-  margin-right: auto;
+
+.daily-urgent .daily-group-head {
+  color: var(--status-danger);
 }
-.daily-body {
-  max-height: min(30dvh, 300px);
-  overflow: auto;
-  background: var(--bg-surface);
-  border-radius: 8px;
-  padding-inline: 12px;
-}
-.daily-brief strong,
-.daily-body p {
-  padding: 6px 0;
-  white-space: pre-wrap;
-}
-.daily-urgent strong {
-  color: var(--crimson-600);
-}
-.daily-brief summary {
-  cursor: pointer;
-  padding: 5px 0;
-  color: var(--text-primary);
-}
-.daily-brief details {
+
+.daily-row {
   border-top: 1px solid var(--border-subtle);
 }
-.daily-brief details[open] {
-  padding-bottom: 6px;
+
+.daily-row summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+  padding: 7px 2px;
+  color: var(--text-primary);
+  list-style: none;
 }
-.daily-brief blockquote {
-  border-left: 2px solid var(--border-input);
-  padding-left: 8px;
+
+.daily-row summary::-webkit-details-marker {
+  display: none;
 }
+
+.daily-row summary:hover {
+  color: var(--accent-solid);
+}
+
+.daily-row-proj {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.daily-row-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.daily-row-reason {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.daily-row-detail {
+  padding: 0 2px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.daily-row-detail blockquote {
+  padding-left: 10px;
+  border-left: 2px solid var(--border-control);
+  color: var(--text-muted);
+}
+
 .daily-links {
-  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.daily-links button,
+.daily-more-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--accent-solid);
+  padding: 3px 0;
+}
+
+.daily-links button:hover,
+.daily-more-btn:hover {
+  text-decoration: underline;
 }

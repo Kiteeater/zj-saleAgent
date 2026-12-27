@@ -1,7 +1,6 @@
 import {
   Compass,
   FileText,
-  HelpCircle,
   Loader2,
   Moon,
   Search,
@@ -103,7 +102,6 @@ export function App() {
     setProjectsSubView,
     openProjectDetail,
     setShowSettingsModal,
-    replayOnboarding,
     runGlobalSearch,
     clearGlobalSearch,
     jumpToPerson,
@@ -169,8 +167,8 @@ export function App() {
             ref={searchInputRef}
             type="search"
             className="global-search-input"
-            aria-label="搜索项目结论、干系人或原始记录"
-            placeholder="搜索结论、干系人或原始记录…"
+            aria-label="搜索项目、干系人或原话"
+            placeholder="搜索…"
             value={globalSearchQuery}
             onFocus={() => setSearchOpen(true)}
             onChange={(e) => {
@@ -246,35 +244,16 @@ export function App() {
         <div className="topbar-right">
           <button
             type="button"
-            className="nav-tool"
-            aria-label="重新打开新手上手指南"
-            title="30 秒上手指南"
-            onClick={() => {
-              replayOnboarding();
-              setActiveNav("projects");
-            }}
-          >
-            <HelpCircle size={16} aria-hidden="true" />
-          </button>
-
-          <button
-            type="button"
             className="model-status-btn"
             aria-label="模型与工作区设置"
-            title={
-              llmReady
-                ? `已连接 ${effectiveModel}`
-                : "当前可使用离线解析与知识库；点击可接入大模型获得更强分析"
-            }
+            title={llmReady ? `已连接 ${effectiveModel}` : "离线可用，点击配置模型"}
             onClick={() => setShowSettingsModal(true)}
           >
             <span
               className={`dot-indicator ${llmReady ? "dot-ok" : "dot-neutral"}`}
               aria-hidden="true"
             />
-            <span className="model-status-label">
-              {llmReady ? "模型已就绪" : "离线可用 · 模型设置"}
-            </span>
+            <span className="model-status-label">{llmReady ? "模型就绪" : "离线模式"}</span>
             <SlidersHorizontal size={13} className="model-status-icon" aria-hidden="true" />
           </button>
 

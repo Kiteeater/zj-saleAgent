@@ -108,12 +108,12 @@ export function parseTimelineMilestones(timelineOverview: string): TimelineMiles
 
   return parts.map((segment, idx) => {
     const timeMatch =
-      /^((?:\d+月\d+日|周[一二三四五六日天]|元旦节后|下周[初一二三四五]?|\d+号那周|明天|今天|本周)(?:[（(][^）)]+[）)])?(?:\s*(?:上午|下午|中午前?|午饭前|下班前|\d{1,2}:\d{2}前?|前))?)[：:\s]*(.*)$/.exec(
+      /^((?:\d{1,2}[月/]\d{1,2}日?|周[一二三四五六日天]|元旦节后|下周[初一二三四五]?|\d+号那周|明天|今天|本周)(?:[（(][^）)]+[）)])?(?:\s*(?:上午|下午|中午前?|午饭前|下班前|\d{1,2}:\d{2}前?|前))?)[：:\s]*(.*)$/.exec(
         segment,
       );
-    const timeLabel = timeMatch?.[1]?.trim() || `节点 ${idx + 1}`;
+    const timeLabel = timeMatch?.[1]?.trim() || "";
     const detail = timeMatch?.[2]?.trim() || segment;
-    const isUrgent = /(周[一三四五]|今天|明天|12月2[345]日)/.test(timeLabel);
+    const isUrgent = /(周[一三四五]|今天|明天|12[月/]2[345])/.test(timeLabel || segment);
     return {
       id: `ms-${idx}`,
       timeLabel,

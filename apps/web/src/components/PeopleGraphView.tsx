@@ -6,11 +6,7 @@ import type {
 } from "@cangting/shared";
 import {
   ArrowLeft,
-  ArrowUpRight,
   CheckCheck,
-  Eye,
-  EyeOff,
-  FolderKanban,
   LayoutGrid,
   Maximize2,
   Minus,
@@ -185,8 +181,8 @@ function computeDualModeLayout(params: {
         y: 66,
         w: ownerZoneW,
         h: 530,
-        title: "业主方阵营",
-        subtitle: "决策层 → 一线实操",
+        title: "业主方",
+        subtitle: "",
         tone: "owner",
       });
 
@@ -239,8 +235,8 @@ function computeDualModeLayout(params: {
         y: 66,
         w: rightW,
         h: rightH,
-        title: hasChannel ? "渠道代理阵营" : "内部协同阵营",
-        subtitle: hasChannel ? "双层口径严格隔离" : "评估与排期支持",
+        title: hasChannel ? "渠道代理" : "内部协同",
+        subtitle: "",
         tone: "channel",
       });
 
@@ -264,8 +260,8 @@ function computeDualModeLayout(params: {
         y: isoY,
         w: isoW,
         h: isoH,
-        title: "跨项目串台隔离区",
-        subtitle: "禁止混入当前项目对外草稿",
+        title: "跨项目隔离",
+        subtitle: "",
         tone: "alert",
       });
 
@@ -353,7 +349,7 @@ function computeDualModeLayout(params: {
         w: spec.w,
         h: spec.h,
         title: `${pn.code} · ${shortProjectName(pn.name)}`,
-        subtitle: "点击进入单项目阵营视图",
+        subtitle: "",
         tone: spec.tone,
         clickableProjectId: pn.projectId,
       });
@@ -411,7 +407,7 @@ function computeDualModeLayout(params: {
         w: cellW,
         h: cellH,
         title: `${pn.code} · ${shortProjectName(pn.name)}`,
-        subtitle: "点击进入单项目阵营视图",
+        subtitle: "",
         tone: `cluster-${idx % 3}` as TerritoryHalo["tone"],
         clickableProjectId: pn.projectId,
       });
@@ -665,8 +661,6 @@ export function PeopleGraphView() {
       graphFilters.q,
   );
 
-  const activeProjectMeta = projectsList.find((p) => p.id === activeProjectId);
-
   return (
     <div className="people-view">
       <div className="people-main-col">
@@ -679,20 +673,20 @@ export function PeopleGraphView() {
                 onClick={() => void setGraphFilters({ projectId: "" })}
               >
                 <ArrowLeft size={13} aria-hidden="true" />
-                返回全项目星系
+                全部
               </button>
             )}
 
             <select
               className="select filter-select"
-              aria-label="按项目筛选人物关系网"
+              aria-label="按项目筛选人物"
               value={graphFilters.projectId}
               onChange={(e) => void setGraphFilters({ projectId: e.target.value })}
             >
-              <option value="">全部项目（多项目星系图）</option>
+              <option value="">全部项目</option>
               {projectsList.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.code} {p.name}
+                  {p.code} · {shortProjectName(p.name)}
                 </option>
               ))}
             </select>
@@ -708,31 +702,7 @@ export function PeopleGraphView() {
                 void setGraphFilters({ roleType: "", onlyUnread: false, onlyAlert: false })
               }
             >
-              全部 ({stats.totalPeople})
-            </button>
-
-            <button
-              type="button"
-              className={`chip ${graphFilters.roleType === "owner_decision" ? "active" : ""}`}
-              onClick={() =>
-                void setGraphFilters({
-                  roleType: graphFilters.roleType === "owner_decision" ? "" : "owner_decision",
-                })
-              }
-            >
-              决策人
-            </button>
-
-            <button
-              type="button"
-              className={`chip ${graphFilters.roleType === "channel_partner" ? "active" : ""}`}
-              onClick={() =>
-                void setGraphFilters({
-                  roleType: graphFilters.roleType === "channel_partner" ? "" : "channel_partner",
-                })
-              }
-            >
-              渠道代理
+              全部 {stats.totalPeople}
             </button>
 
             <button
@@ -742,7 +712,7 @@ export function PeopleGraphView() {
               onClick={() => void setGraphFilters({ onlyUnread: !graphFilters.onlyUnread })}
             >
               <span className="dot-indicator dot-blue" aria-hidden="true" />
-              新动态 ({stats.unreadCount})
+              新动态 {stats.unreadCount}
             </button>
 
             <button
@@ -752,7 +722,7 @@ export function PeopleGraphView() {
               onClick={() => void setGraphFilters({ onlyAlert: !graphFilters.onlyAlert })}
             >
               <span className="dot-indicator dot-red" aria-hidden="true" />
-              红线 ({stats.redlineAlertCount})
+              红线 {stats.redlineAlertCount}
             </button>
           </div>
 
@@ -763,26 +733,11 @@ export function PeopleGraphView() {
                 type="search"
                 className="input input--with-icon toolbar-search-input"
                 aria-label="筛选人物"
-                placeholder="搜姓名、单位或诉求…"
+                placeholder="搜姓名或单位…"
                 value={searchDraft}
                 onChange={(e) => setSearchDraft(e.target.value)}
               />
             </div>
-
-            <button
-              type="button"
-              className={`chip ${!graphFilters.excludeSales ? "active" : ""}`}
-              title={graphFilters.excludeSales ? "点击显示我方经办销售" : "点击隐藏我方经办销售"}
-              aria-pressed={!graphFilters.excludeSales}
-              onClick={() => void setGraphFilters({ excludeSales: !graphFilters.excludeSales })}
-            >
-              {graphFilters.excludeSales ? (
-                <EyeOff size={12} aria-hidden="true" />
-              ) : (
-                <Eye size={12} aria-hidden="true" />
-              )}
-              我方销售
-            </button>
 
             <fieldset className="seg-group fieldset-bare" aria-label="人物展示模式">
               <button
@@ -792,7 +747,7 @@ export function PeopleGraphView() {
                 onClick={() => setViewMode("graph")}
               >
                 <Network size={13} aria-hidden="true" />
-                关系网
+                图谱
               </button>
               <button
                 type="button"
@@ -801,18 +756,18 @@ export function PeopleGraphView() {
                 onClick={() => setViewMode("cards")}
               >
                 <LayoutGrid size={13} aria-hidden="true" />
-                名录
+                列表
               </button>
             </fieldset>
 
             {stats.unreadCount > 0 && (
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="btn btn-ghost btn-sm"
                 onClick={() => void markAllRead()}
               >
                 <CheckCheck size={14} aria-hidden="true" />
-                全部已读
+                全已读
               </button>
             )}
           </div>
@@ -863,8 +818,6 @@ export function PeopleGraphView() {
                           <span>{person.unreadSummary}</span>
                         </div>
                       )}
-
-                      <p className="directory-stance">{person.stance}</p>
 
                       <div className="directory-card-foot">
                         <div className="chip-wrap">
@@ -927,26 +880,6 @@ export function PeopleGraphView() {
           </div>
         ) : (
           <div className="graph-canvas-wrap">
-            {/* Mode status pill */}
-            <div className="graph-mode-banner">
-              <span className="graph-mode-pill">
-                <Network size={13} aria-hidden="true" />
-                {isSingleProject
-                  ? `单项目阵营拓扑 · ${activeProjectMeta?.code ?? ""} ${shortProjectName(activeProjectMeta?.name ?? "")}`
-                  : `全项目星系图 · ${projectNodes.length} 个项目 · ${people.length} 位关键人`}
-              </span>
-              {isSingleProject && activeProjectId && (
-                <button
-                  type="button"
-                  className="graph-mode-action"
-                  onClick={() => void openProjectDetail(activeProjectId, "overview")}
-                >
-                  进入项目进度
-                  <ArrowUpRight size={12} aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
             {/* Floating zoom / fit controls */}
             <div className="graph-controls" aria-label="图谱缩放控制">
               <button
@@ -1445,26 +1378,17 @@ export function PeopleGraphView() {
               <div className="legend-group">
                 <span className="legend-item">
                   <span className="dot-indicator dot-blue" aria-hidden="true" />
-                  新动态待阅
+                  新动态
                 </span>
                 <span className="legend-item">
                   <span className="dot-indicator dot-red" aria-hidden="true" />
-                  口径红线告警
+                  红线
                 </span>
                 <span className="legend-item">
                   <span className="legend-dash" aria-hidden="true" />
-                  口径冲突 / 跨项目隔离
-                </span>
-                <span className="legend-item">
-                  <FolderKanban size={12} aria-hidden="true" />
-                  {isSingleProject ? "单项目分阵营模式" : "多项目星系模式"}
+                  冲突 / 隔离
                 </span>
               </div>
-              <span className="legend-hint">
-                {isSingleProject
-                  ? "拖拽空白处平移 · 悬停聚焦关联 · 点击卡片看档案"
-                  : "点击任意项目星系钻取阵营图 · 点击人物卡片看档案"}
-              </span>
             </div>
           </div>
         )}

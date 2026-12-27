@@ -27,21 +27,24 @@ const icons = {
   汇报: ArrowUpRight,
   协作: Handshake,
 };
-const directions = { 审批: "提交人 → 审批人", 汇报: "汇报人 → 接收人", 协作: "协作双方 ↔ 无方向" };
+const directions = { 审批: "提交 → 审批", 汇报: "汇报 → 接收", 协作: "协作 ↔" };
 
 export function DecisionChainView({ projectId }: { projectId: string }) {
   const [chain, setChain] = useState<DecisionChain>();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [reload, setReload] = useState(0);
+  const [showEmptyKinds, setShowEmptyKinds] = useState(false);
   const [editing, setEditing] = useState<{ kind: Item["kind"]; item?: Item }>();
   const focus = useWorkspaceStore((s) => s.focusFactAnchor);
   const url = `/api/projects/${encodeURIComponent(projectId)}/decision-chain`;
+
   useEffect(() => {
     const controller = new AbortController();
     setError("");
     setChain(undefined);
     setEditing(undefined);
+    setShowEmptyKinds(false);
     fetch(url, { cache: reload ? "reload" : "default", signal: controller.signal })
       .then(async (r) => {
         if (!r.ok) throw new Error();
@@ -53,6 +56,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
       });
     return () => controller.abort();
   }, [url, reload]);
+
   const retry = error && (
     <div role="alert">
       {error}{" "}
@@ -65,12 +69,14 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
       </button>
     </div>
   );
-  if (!chain) return <div className="muted-copy">{retry || "正在读取决策链…"}</div>;
+
+  if (!chain) return <div className="muted-copy">{retry || "读取决策链…"}</div>;
   const { people, items, roles, relations, version } = chain;
   const label = (id: string) => {
     const p = people.find((p) => p.id === id);
-    return p?.ambiguous ? `${p.name} · ${p.org} · ${p.id}` : p?.name;
+    return p?.ambiguous ? `${p.name} · ${p.org}` : p?.name;
   };
+
   async function save(form: FormData) {
     setSaving(true);
     setError("");
@@ -88,32 +94,30 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
       setChain(data);
       setEditing(undefined);
     } catch {
-      setError("保存结果未知，请刷新核对");
+      setError("保存失败，请刷新核对");
     } finally {
       setSaving(false);
     }
   }
+
   const pending = items.filter((i) => /冲突|已变/.test(i.status)).length;
+  const allKinds = [...roles, ...relations];
+  const populatedKinds = allKinds.filter((k) => items.some((i) => i.kind === k));
+  const emptyKinds = allKinds.filter((k) => !items.some((i) => i.kind === k));
+  const visibleKinds = showEmptyKinds || populatedKinds.length === 0 ? allKinds : populatedKinds;
+
   return (
-    <details className="decision-chain" open>
+    <details className="decision-chain">
       <summary>
-        <Network size={16} aria-hidden /> 项目决策链{" "}
-        <small>
-          {pending
-            ? `${pending} 项需复核`
-            : `${roles.filter((k) => !items.some((i) => i.kind === k && i.value === "成立")).length} 类角色待明确`}
-        </small>
+        <Network size={14} aria-hidden="true" />
+        <span>决策链</span>
+        <small>{pending ? `${pending} 项待复核` : `${items.length} 条关系`}</small>
       </summary>
       {!people.length ? (
-        <p>尚无已归档的项目成员。</p>
+        <p className="muted-copy">尚无项目成员。</p>
       ) : (
-        <>
-          <p>仅按项目关系和归档原话做规则推断。展开查看依据，人工修订仅在本项目生效。</p>
-          {people.some((p) => p.ambiguous) && (
-            <p>同名成员已按编号区分，原话仅凭姓名无法归属，请人工核实。</p>
-          )}
-          {chain.invalid > 0 && <p>{chain.invalid} 处引用无法核对，已排除。</p>}
-          {[...roles, ...relations].map((kind) => {
+        <div className="dc-body">
+          {visibleKinds.map((kind) => {
             const Icon = icons[kind];
             const rows = items.filter((i) => i.kind === kind);
             const direction =
@@ -127,13 +131,13 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                     {label(p.id)} · {p.label}
                   </option>
                 ));
+
             return (
               <section key={kind}>
                 <div className="dc-kind">
-                  <Icon size={15} aria-hidden />
+                  <Icon size={14} aria-hidden="true" />
                   <strong>{kind}</strong>
-                  {direction && <small>{direction}</small>}
-                  {!rows.length && <small>未知</small>}
+                  {!rows.length && <small>待补充</small>}
                   {(!direction || people.length > 1) && (
                     <button
                       disabled={saving}
@@ -141,7 +145,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                       className="btn btn-ghost btn-sm"
                       onClick={() => setEditing({ kind })}
                     >
-                      补充{direction ? "关系" : "人员"}
+                      + 补充
                     </button>
                   )}
                 </div>
@@ -158,12 +162,6 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                           {item.status}
                         </span>
                       </summary>
-                      {item.history.map((h, i) => (
-                        <p key={JSON.stringify([h.at, h.source, h.value, h.reason])}>
-                          {i === 0 ? "最新修订" : "历史修订"} · {new Date(h.at).toLocaleString()} ·{" "}
-                          {h.value} · {h.reason}
-                        </p>
-                      ))}
                       {item.basis.map(({ reason, anchor, value, disputed }) => (
                         <div
                           key={JSON.stringify([
@@ -175,7 +173,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                         >
                           <p>
                             {reason} · {value}
-                            {disputed ? " · 原事实有争议" : ""}
+                            {disputed ? " · 有争议" : ""}
                           </p>
                           {anchor && (
                             <blockquote>
@@ -198,21 +196,19 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                                   )
                                 }
                               >
-                                查看原话 · {anchor.materialTitle}
-                                {anchor.lineStart ? ` 第${anchor.lineStart}行` : ""}
+                                原话
                               </button>
                             </blockquote>
                           )}
                         </div>
                       ))}
-                      {!item.basis.some((b) => b.anchor) && <p>暂无可核对的原话。</p>}
                       <button
                         type="button"
                         disabled={saving}
                         className="btn btn-ghost btn-sm"
                         onClick={() => setEditing({ kind, item })}
                       >
-                        确认或纠错
+                        纠错
                       </button>
                     </details>
                   );
@@ -227,7 +223,7 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                   >
                     <input type="hidden" name="kind" value={kind} />
                     <label>
-                      {direction?.split(" ")[0] || "角色人选"}
+                      {direction?.split(" ")[0] || "成员"}
                       <select name="person" required defaultValue={edit.item?.person || ""}>
                         <option value="">选择成员</option>
                         {options(edit.item?.person)}
@@ -252,17 +248,17 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
                       </select>
                     </label>
                     <label>
-                      修订依据
+                      依据
                       <input
                         name="reason"
                         maxLength={300}
                         required
-                        placeholder="填写核实来源或纠错原因"
+                        placeholder="核实来源或纠错原因"
                       />
                     </label>
                     <div>
                       <button type="submit" className="btn btn-primary btn-sm" disabled={saving}>
-                        保存判断
+                        保存
                       </button>{" "}
                       <button
                         type="button"
@@ -282,7 +278,17 @@ export function DecisionChainView({ projectId }: { projectId: string }) {
               </section>
             );
           })}
-        </>
+
+          {emptyKinds.length > 0 && populatedKinds.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm dc-toggle-empty"
+              onClick={() => setShowEmptyKinds((v) => !v)}
+            >
+              {showEmptyKinds ? "隐藏待补充角色" : `显示其余 ${emptyKinds.length} 类待补充角色`}
+            </button>
+          )}
+        </div>
       )}
     </details>
   );
